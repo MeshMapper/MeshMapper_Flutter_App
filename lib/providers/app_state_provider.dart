@@ -123,6 +123,9 @@ import '../utils/radio_filter.dart' as radio_filter;
 import '../utils/zone_group.dart';
 import '../services/wakelock_service.dart';
 import '../utils/debug_logger_io.dart';
+import '../services/pendant/pendant_bridge_service.dart';
+import '../services/pendant/pendant_coverage_service.dart';
+import '../services/pendant/pendant_protocol.dart';
 
 /// Auto-ping mode (matches MeshMapper_WebClient behavior)
 enum AutoMode {
@@ -453,6 +456,16 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   final LiveActivityService _liveActivityService = LiveActivityService();
   final WatchBridgeService _watchBridge = WatchBridgeService();
+
+  /// Round ESP32-S3 pendant display (Android). Mirrors the watch snapshot
+  /// plus the coverage grid around the fix. See docs/PENDANT_DISPLAY.md.
+  final PendantBridgeService _pendantBridge = PendantBridgeService();
+  late final PendantCoverageService _pendantCoverage = PendantCoverageService(
+    fetchTile: _apiService.fetchCoverageTile,
+    onChanged: () => _pendantBridge.schedule(),
+  );
+  int _pendantCoverageRevision = -1;
+  ({double lat, double lon})? _pendantCoverageAt;
   final AppIntentBridgeService _appIntentBridge = AppIntentBridgeService();
   bool _hasEverPairedWatch = false;
 
@@ -1799,6 +1812,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   bool get onboardingGuideStateLoaded => _onboardingGuideProgress.isLoaded;
   bool get shouldShowOnboardingGuide => _onboardingGuideProgress.isDue;
   WatchBridgeService get watchBridge => _watchBridge;
+  PendantBridgeService get pendantBridge => _pendantBridge;
   bool get shouldShowWatchDiagnostics {
     final status = _watchBridge.diagnostics.value;
     return resolveShouldShowWatchDiagnostics(
@@ -2858,7 +2872,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   void _scheduleWatchSync(
       {bool immediate = false, bool forceDelivery = false}) {
-    if (_isDisposed || !_watchBridge.canSync) return;
+    if (_isDisposed) return;
+    // The pendant rides every trigger the watch gets; its bridge debounces
+    // and holds unchanged state to one send every 2 s.
+    _pendantBridge.schedule();
+    if (!_watchBridge.canSync) return;
     _watchBridge.schedule(
       _buildWatchSnapshot,
       urgencyKeyBuilder: _buildWatchUrgencyKey,
@@ -2937,6 +2955,95 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       cue: _presentableWatchCue,
       phaseDurationMs: phaseDurationMs,
       updatedAt: now,
+    );
+  }
+
+  /// Builds one round of pendant messages. Pings and repeaters are deduped by
+  /// the bridge; coverage is only rebuilt when tiles changed or the fix moved.
+  PendantFrame? _buildPendantFrame({required bool full}) {
+    if (_isDisposed) return null;
+    final phase = _resolveWatchPhase();
+    final geo = _buildWatchGeo(includeMapGeo: true);
+    final endsAt = phase.endsAt;
+    final remainingMs = endsAt == null
+        ? 0
+        : endsAt.difference(DateTime.now()).inMilliseconds.clamp(0, 0x7FFFFFFF);
+
+    final status = PendantEncoder.status(PendantStatus(
+      companionConnected: isConnected,
+      sessionActive: _buildWatchControls().isSessionActive,
+      phaseIndex: phase.phase.index,
+      phaseTitle: phase.title,
+      mode: _resolvedWatchSessionModeTitle,
+      zone: shortZoneCode ?? _sessionZoneCode ?? _preferences.iataCode ?? '',
+      pingColor: _resolveWatchPingColor(),
+      phaseRemainingMs: remainingMs,
+      phaseDurationMs: _phaseDurationMsFor(endsAt) ?? 0,
+      txCount: _pingStats.txCount,
+      rxCount: _pingStats.rxCount,
+      discCount: _pingStats.discCount,
+      queueSize: _queueSize,
+      you: geo.you,
+      heard: geo.heard,
+    ));
+
+    _syncPendantCoverage();
+    Uint8List? coverage;
+    final you = geo.you;
+    if (you != null) {
+      final last = _pendantCoverageAt;
+      final moved = last == null ||
+          WatchWire.distanceMeters(last.lat, last.lon, you.lat, you.lon) > 150;
+      if (full ||
+          moved ||
+          _pendantCoverage.revision != _pendantCoverageRevision) {
+        coverage = PendantEncoder.coverage(
+          _pendantCoverage.palette,
+          _pendantCoverage.cellsNear(you.lat, you.lon,
+              max: PendantWire.maxCells),
+        );
+        _pendantCoverageRevision = _pendantCoverage.revision;
+        _pendantCoverageAt = (lat: you.lat, lon: you.lon);
+      }
+    }
+
+    return PendantFrame(
+      status: status,
+      pings: PendantEncoder.pings(geo.pings),
+      repeaters: PendantEncoder.repeaters(geo.repeaters),
+      coverage: coverage,
+    );
+  }
+
+  /// What the pendant must show promptly: the watch's urgency key plus the
+  /// ping counters, so a new result goes out at once. Anything else waits
+  /// for the bridge's 2 s floor.
+  String _buildPendantUrgencyKey() {
+    final phase = _resolveWatchPhase();
+    final watchKey = WatchSnapshot.buildUrgencyKey(
+      sessionId: _liveActivitySessionId ?? 'idle',
+      mode: _resolvedWatchSessionModeTitle,
+      phase: phase.phase,
+      phaseTitle: phase.title,
+      phaseDetail: phase.detail,
+      phaseEndsAt: phase.endsAt,
+      isConnected: isConnected,
+      controls: _buildWatchControls(),
+      cue: _presentableWatchCue,
+    );
+    return '$watchKey|${_pingStats.txCount}|${_pingStats.rxCount}'
+        '|${_pingStats.discCount}';
+  }
+
+  /// Point the pendant's coverage fetcher at the same tiles the map paints.
+  void _syncPendantCoverage() {
+    _pendantCoverage.configure(
+      enabled: _pendantBridge.isConnected && !_preferences.offlineMode,
+      zone: coverageHostCode?.toLowerCase(),
+      gridSize: _preferences.coverageGridSize,
+      days: coverageOverlayDays,
+      radioKey: radioFilterKey,
+      cvdMode: _preferences.colorVisionType,
     );
   }
 
@@ -4355,6 +4462,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (_appIntentBridge.isSupportedPlatform) {
       _appIntentBridge.attachCommandHandler(_handleSiriCommand);
     }
+    unawaited(_pendantBridge.init(
+      _buildPendantFrame,
+      urgencyKey: _buildPendantUrgencyKey,
+    ));
 
     // Initialize debug logging (enabled by default, respects user preference)
     await _initDebugLogs();
@@ -4587,6 +4698,13 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       // inside the service (100 m), so this is cheap per tick.
       unawaited(
           _recentCoverage.onPosition(position.latitude, position.longitude));
+
+      // Pendant display: keep its coverage tiles loaded and move its puck.
+      if (_pendantBridge.isConnected) {
+        _syncPendantCoverage();
+        _pendantCoverage.onPosition(position.latitude, position.longitude);
+        _pendantBridge.schedule();
+      }
 
       // Diagnostic: catch a stuck countdown timer (the intermittent ping-control
       // lockout) in the foreground. Throttled to 5s; logs only when stuck.
@@ -15571,6 +15689,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _appIntentBridge.dispose();
     _watchBridge.diagnostics.removeListener(_handleWatchDiagnosticsChanged);
     _watchBridge.dispose();
+    _pendantBridge.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _adapterStateSubscription?.cancel();
     _connectionSubscription?.cancel();

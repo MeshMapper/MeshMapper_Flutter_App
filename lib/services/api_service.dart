@@ -2016,6 +2016,44 @@ class ApiService {
     }
   }
 
+  /// Fetch one coverage tile exactly as the map overlay paints it (every
+  /// status, the map's recent-days window, the radio preset filter). Used by
+  /// the pendant display. Same return contract as [fetchRecentCoverageTile]:
+  /// bytes on 200, empty on 204, null on failure.
+  Future<Uint8List?> fetchCoverageTile({
+    required String zone,
+    required int z,
+    required int x,
+    required int y,
+    required int gsize,
+    int? recentDays,
+  }) async {
+    final url = Uri.https(ServerConfig.regionHost(zone), '/vector_tile.php', {
+      'z': '$z',
+      'x': '$x',
+      'y': '$y',
+      'gsize': '$gsize',
+      'cf': '$kCoverageTileFormat',
+      if (recentDays != null) 'f_days': '$recentDays',
+      ..._radioFilterParams(),
+    });
+    try {
+      final response = await _send(
+        'GET /vector_tile.php?z=$z&x=$x&y=$y (pendant)',
+        () => _client.get(url).timeout(const Duration(seconds: 8)),
+      );
+      if (response.statusCode == 204) return Uint8List(0);
+      if (response.statusCode != 200) {
+        debugWarn('[PENDANT] Tile $z/$x/$y HTTP ${response.statusCode}');
+        return null;
+      }
+      return response.bodyBytes;
+    } catch (e) {
+      debugWarn('[PENDANT] Tile $z/$x/$y fetch failed: $e');
+      return null;
+    }
+  }
+
   /// Fetch one z13 coverage tile filtered to the cells that have a green
   /// (bidir / TX heard) or cyan (disc / trace) result inside the last [days]
   /// days. Smart Pinging decodes it into "recently covered" grid cells

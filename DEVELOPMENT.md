@@ -2800,6 +2800,34 @@ says the app may still be connecting rather than that the request was cancelled.
 Starting does not silently change companions or reconnect; ask to connect first
 when MeshMapper is disconnected.
 
+### Pendant Display (Android)
+
+An optional read-only Bluetooth LE display: a round ESP32-S3 board that
+mirrors the watch's state plus the coverage grid around the fix. Same rule as
+the Apple surfaces: it is a **projection of phone-owned state** and sends
+nothing back except its battery level and a request to resend everything.
+`docs/PENDANT_DISPLAY.md` has the BLE protocol and the details.
+
+- **Dormant until paired.** `PendantBridgeService.init` reads the remembered
+  address and does nothing without one: no scanning, no connection, no tile
+  fetches.
+- **Never scans by itself.** Scanning is shared flutter_blue_plus state that
+  belongs to the companion flow; only the pairing page scans, and it refuses
+  while another scan is running. After that the bridge uses Android
+  `autoConnect` to the remembered address.
+- **Rate-limited like the watch.** `_scheduleWatchSync` also calls
+  `_pendantBridge.schedule()`. A 600 ms debounce, then
+  `_buildPendantUrgencyKey` (the watch's `WatchSnapshot.buildUrgencyKey`
+  plus the ping counters) is read before any frame is built; while it is unchanged, sends are held to
+  one per 2 s (`PendantBridgeService.minInterval`). The pendant renders the
+  countdown from the deadline, so the ~2 Hz countdown ticks don't each build
+  a frame.
+- **Coverage** comes from `PendantCoverageService`, which fetches the same
+  z13 tiles the overlay paints (`ApiService.fetchCoverageTile`) only while a
+  pendant is connected and offline mode is off: tiles within 1.5 km, each at
+  most every 5 minutes.
+- Logs use `[PENDANT]`.
+
 ### BLE Service UUIDs (MeshCore Companion Protocol)
 - Service: `6E400001-B5A3-F393-E0A9-E50E24DCCA9E`
 - RX Characteristic: `6E400002-B5A3-F393-E0A9-E50E24DCCA9E` (write to device)
@@ -2973,6 +3001,7 @@ debugError('[API] Failed to post batch: $error');
 | `[ZONE]` | Zone checks, the visible zone transfer and the hidden handoff between members of a region group |
 | `[LIVE ACTIVITY]` | ActivityKit bridge: sync, end, authorization failures, one line per publish and per held window |
 | `[ACCOUNT]` | MyMeshMapper portal sign-in and companion device linking |
+| `[PENDANT]` | Pendant display bridge: pairing, connection, sends, coverage tiles |
 
 Never log without a tag.
 

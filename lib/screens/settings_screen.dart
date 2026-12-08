@@ -13,6 +13,7 @@ import 'settings/data_settings_page.dart';
 import 'settings/developer_settings_page.dart';
 import 'settings/general_settings_page.dart';
 import 'settings/map_settings_page.dart';
+import 'settings/pendant_settings_page.dart';
 import 'settings/settings_section_card.dart';
 import 'settings/support_kofi_tile.dart';
 import 'settings/wardriving_settings_page.dart';
@@ -97,6 +98,13 @@ class SettingsScreen extends StatelessWidget {
               subtitle: 'MeshMapper and custom endpoints',
               builder: (_) => const ApiEndpointsSettingsPage(),
             ),
+            if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+              _FolderTile(
+                icon: Icons.watch_outlined,
+                title: 'Pendant Display',
+                subtitle: 'Round Bluetooth map display',
+                builder: (_) => const PendantSettingsPage(),
+              ),
             // Visibility is one-way on purpose: after an unpair the row
             // stays reachable, because that failure is when it is most useful.
             if (appState.shouldShowWatchDiagnostics)
