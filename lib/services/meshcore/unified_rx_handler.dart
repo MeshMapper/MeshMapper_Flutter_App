@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import '../../utils/debug_logger_io.dart';
+import 'advert_collector.dart';
 import 'packet_metadata.dart';
 import 'packet_validator.dart';
 import 'rx_logger.dart';
@@ -21,6 +22,10 @@ class UnifiedRxHandler {
 
   /// Trace tracker for targeted ping mode (set by PingService when active)
   TraceTracker? traceTracker;
+
+  /// Collects repeater adverts heard while wardriving (set by the provider;
+  /// null leaves adverts to the RX logger alone, as before).
+  AdvertCollector? advertCollector;
 
   /// Channel key for message decryption (injected for TX validation)
   Uint8List? channelKey;
@@ -109,6 +114,11 @@ class UnifiedRxHandler {
 
       // Route to RX wardriving if active
       if (rxLogger.isWardriving) {
+        // An advert is offered to the collector first, on its own terms: a
+        // zero-hop one has no path, so the RX logger below drops it, yet it
+        // is the one that says a repeater was heard directly. The RX logger
+        // still sees every packet exactly as before.
+        if (metadata.isAdvert) advertCollector?.handlePacket(metadata);
         debugLog('[UNIFIED RX] RX wardriving active - logging observation');
         await rxLogger.handlePacket(metadata, validator);
       }

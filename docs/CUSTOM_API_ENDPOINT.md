@@ -32,7 +32,7 @@ Every ping object contains a `type` field that determines which additional field
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `type` | `string` | Ping type: `"TX"`, `"RX"`, `"DISC"`, `"TRACE"`, `"DEFER"`, or `"SCOPES"`. A `DEFER` carries only the common `lat`, `lon`, `timestamp`, `contact`, `iata` and `radio_freq` fields plus `held` (see below); it has no `external_antenna`, `noisefloor`, `altitude`, `altitude_ref`, `altitude_acc` or `power`. A `SCOPES` carries only the common `timestamp`, `lat`, `lon`, `contact`, `iata` and `radio_freq` fields plus `public_key` and `scopes` (see below); it has no `external_antenna`, `noisefloor`, `altitude`, `altitude_ref`, `altitude_acc` or `power` either. |
+| `type` | `string` | Ping type: `"TX"`, `"RX"`, `"DISC"`, `"TRACE"`, `"DEFER"`, `"SCOPES"`, or `"ADVERT"`. A `DEFER` carries only the common `lat`, `lon`, `timestamp`, `contact`, `iata` and `radio_freq` fields plus `held` (see below); it has no `external_antenna`, `noisefloor`, `altitude`, `altitude_ref`, `altitude_acc` or `power`. A `SCOPES` carries only the common `timestamp`, `lat`, `lon`, `contact`, `iata` and `radio_freq` fields plus `public_key` and `scopes` (see below); it has no `external_antenna`, `noisefloor`, `altitude`, `altitude_ref`, `altitude_acc` or `power` either. |
 | `lat` | `number` | Latitude (WGS84, decimal degrees) |
 | `lon` | `number` | Longitude (WGS84, decimal degrees) |
 | `timestamp` | `integer` | Unix timestamp in seconds |
@@ -273,9 +273,62 @@ A repeater's answer to a direct scope discovery question, sent after a discovery
 }
 ```
 
+### ADVERT (type: "ADVERT")
+
+A repeater or room server advert the wardriver's radio heard on air. An advert is the packet a MeshCore node broadcasts to announce itself: its public key, its own clock, its name and (if set) its position, signed with its key. Reporting it lets a repeater that no fixed observer can hear be identified from a drive past it. Adverts from companions and sensors are never reported. Each advert (public key plus `advert_timestamp`) is reported once per connection, the first copy heard.
+
+`ADVERT` items are only sent while the MeshMapper server offers advert collection. If the offer is withdrawn, queued `ADVERT` items are dropped and never forwarded.
+
+**The decoded fields are unverified.** The app does not check the signature. `packet` is the evidence: verify the Ed25519 signature inside it before trusting `public_key`, `name`, `advert_lat`, `advert_lon` or `advert_timestamp`. The payload starts after the header byte, the path length byte and the path (plus 4 bytes of transport codes when the header's route type is 0 or 3), and is `[32 public key][4 timestamp, little-endian][64 signature][app data]`; the signature covers the public key, the timestamp and the app data (at most 32 bytes), in that order.
+
+**An advert proves what a repeater said, not always when.** `advert_timestamp` is the repeater's own clock, which is wrong on a radio whose clock was never set. A contact shared from a phone by zero-hop advert replays an advert the phone saved earlier, byte for byte, and arrives with `hops: 0` like a fresh one. Compare `advert_timestamp` with `timestamp` before treating an `ADVERT` as "this repeater was on the air here just now".
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `packet` | `string` | The whole packet as heard (header, path, payload), upper-case hex. |
+| `public_key` | `string` | Full 32-byte public key of the advertising node (64 hex chars, upper case). |
+| `advert_timestamp` | `integer` | The advertising node's own clock when it built the advert (Unix seconds). |
+| `node_type` | `string` | `"REPEATER"` or `"ROOM"`. |
+| `name` | `string\|absent` | The advertised name. Absent when the advert carries none. |
+| `advert_lat`, `advert_lon` | `number\|absent` | The position the node advertises, decimal degrees. Absent when the advert carries none, carries exactly 0,0, or carries one out of range. |
+| `hops` | `integer` | How many repeaters the advert passed through before it was heard. `0` means the radio heard the advertising node itself. |
+| `heard_via` | `string\|absent` | ID of the last hop, the repeater the radio actually heard (upper-case hex, 2 to 8 chars). Absent when `hops` is `0`, and when the last hop was a CARpeater. |
+| `snr` | `number\|null` | SNR (dB) of the transmission the radio heard: the advertising node when `hops` is `0`, otherwise `heard_via`. `null` when the last hop was a CARpeater. |
+| `rssi` | `integer\|null` | RSSI (dBm) of the same transmission. `null` when the last hop was a CARpeater. |
+
+`lat`, `lon` and `timestamp` are where and when the phone heard the packet. `power` is not present on an `ADVERT` item.
+
+**Example (heard directly):**
+
+```json
+{
+  "type": "ADVERT",
+  "lat": 45.26980,
+  "lon": -75.77750,
+  "timestamp": 1768763050,
+  "packet": "1200A3B2C1D4...",
+  "public_key": "A3B2C1D4E5F6A7B8C9D0E1F2A3B4C5D6E7F8A9B0C1D2E3F4A5B6C7D8E9F0A1B2",
+  "advert_timestamp": 1768763048,
+  "node_type": "REPEATER",
+  "name": "Hilltop Repeater",
+  "advert_lat": 45.27120,
+  "advert_lon": -75.78010,
+  "hops": 0,
+  "snr": 9.5,
+  "rssi": -92,
+  "noisefloor": -104,
+  "external_antenna": false,
+  "altitude": 84,
+  "altitude_ref": "msl",
+  "radio_freq": "910.525,62.5,7,5",
+  "contact": "D873B1F2",
+  "iata": "YOW"
+}
+```
+
 ## Batch Examples
 
-A batch is whatever the app uploaded to MeshMapper in that round, so one request can mix every type above. `DEFER` items only appear while the user has Smart Pinging on (the default) in Active or Hybrid mode, or in Passive mode with Delay only flood pings turned off, so your endpoint must accept batches both with and without them. `SCOPES` items only appear while scope discovery is on, either enforced by the region or switched on by the user, so your endpoint must accept batches with and without them too. Dispatch on `type` and ignore any value you do not handle rather than rejecting the batch: a `4xx` is shown to the user as an error.
+A batch is whatever the app uploaded to MeshMapper in that round, so one request can mix every type above. `DEFER` items only appear while the user has Smart Pinging on (the default) in Active or Hybrid mode, or in Passive mode with Delay only flood pings turned off, so your endpoint must accept batches both with and without them. `SCOPES` items only appear while scope discovery is on, either enforced by the region or switched on by the user, so your endpoint must accept batches with and without them too. `ADVERT` items only appear while the MeshMapper server offers advert collection and a repeater or room server advert was heard. Dispatch on `type` and ignore any value you do not handle rather than rejecting the batch: a `4xx` is shown to the user as an error.
 
 **Batch without a DEFER** (a TX ping and a passive RX observation):
 

@@ -58,6 +58,7 @@ import '../services/gps_simulator_service.dart';
 import '../services/idle_session.dart';
 import '../services/link_decision.dart';
 import '../services/location_consent.dart';
+import '../services/meshcore/advert_collector.dart';
 import '../services/meshcore/channel_service.dart';
 import '../services/meshcore/connection.dart';
 import '../services/meshcore/scope_lease.dart' show ScopeCancelToken;
@@ -4212,6 +4213,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _apiQueueService.autoModeGetter = () => wireAutoMode;
     _apiQueueService.radioConfigGetter = () => liveRadioConfig;
     _apiQueueService.scopesAllowedGetter = () => _apiService.scopeDiscoveryOffered;
+    _apiQueueService.advertsAllowedGetter =
+        () => _apiService.advertCollectionOffered;
 
     // MyMeshMapper portal account. Mobile only — the sign-in flow needs an
     // OS-registered URL scheme, which the web build cannot have.
@@ -6932,6 +6935,16 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Create and wire up unified RX handler
+  /// True when [idHex] (a path hop or a full key) is the user's own
+  /// CARpeater and its switch is on.
+  bool _isOwnCarpeater(String idHex) {
+    final own = _preferences.carpeaterPublicKey;
+    if (!_preferences.ignoreCarpeater || own == null || own.isEmpty) {
+      return false;
+    }
+    return PacketValidator.isCarpeaterIdMatch(idHex, own);
+  }
+
   Future<void> _createUnifiedRxHandler() async {
     debugLog('[APP] Creating unified RX handler');
 
@@ -7205,6 +7218,41 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       txTracker: _txTracker!,
       rxLogger: _rxLogger!,
       validator: validator,
+    );
+
+    // Repeater and room server adverts heard on air (see AdvertCollector).
+    // Live, only once the server has offered advert collection; Offline Mode
+    // records them and the upload decides.
+    _unifiedRxHandler!.advertCollector = AdvertCollector(
+      isEnabled: () => offlineMode || _apiService.advertCollectionOffered,
+      getGpsLocation: () {
+        final pos = _gpsService.lastPosition;
+        if (pos == null) return null;
+        return (
+          lat: pos.latitude,
+          lon: pos.longitude,
+          altitude: _gpsService.fixAltitudeOf(pos),
+        );
+      },
+      isCarpeaterKey: (keyHex) =>
+          _isOwnCarpeater(keyHex) ||
+          _regionalCarpeaterFilter.matchesKey(keyHex),
+      isCarpeaterHop: (hopHex) =>
+          _isOwnCarpeater(hopHex) ||
+          _regionalCarpeaterFilter.matchesHop(hopHex),
+      onAdvert: (observation) {
+        _apiQueueService.enqueueAdvert(
+          advertFields: observation.toWireFields(),
+          latitude: observation.lat,
+          longitude: observation.lon,
+          timestamp: observation.heardAt.millisecondsSinceEpoch ~/ 1000,
+          externalAntenna: _preferences.externalAntenna,
+          noiseFloor: _meshCoreConnection?.lastNoiseFloor,
+          altitude: observation.altitude.meters,
+          altitudeRef: observation.altitude.wireReference,
+          altitudeAccuracy: observation.altitude.accuracy,
+        );
+      },
     );
 
     // Subscribe to LogRxData stream
@@ -11098,6 +11146,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     final chunkedResult = await runOfflineChunkedUpload(
       pings,
       scopeDiscoveryOffered: effectiveAuth.containsKey('scope_discovery'),
+      advertCollectionOffered: effectiveAuth.containsKey('advert_collection'),
       batchSize: 50,
       persistRows: (orderedRows) =>
           _offlineSessionService.replacePings(filename, orderedRows),
@@ -11161,6 +11210,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       debugLog(
           '[OFFLINE] Stripped ${chunkedResult.removedScopesCount} SCOPES '
           'item(s): the upload auth did not offer scope discovery');
+    }
+    if (chunkedResult.removedAdvertCount > 0) {
+      debugLog(
+          '[OFFLINE] Stripped ${chunkedResult.removedAdvertCount} ADVERT '
+          'item(s): the upload auth did not offer advert collection');
     }
 
     // Delay after posting before disconnect

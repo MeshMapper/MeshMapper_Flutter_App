@@ -1162,6 +1162,33 @@ Off by default until a region turns it on.
   (`statusBarSharedSlot` in `lib/widgets/status_bar.dart`): Trace while `autoMode` is
   `targeted`, else Scope while `scopeDiscoveryActive` or once `scopeCount > 0`, else no chip.
 
+### Advert Collection
+
+A wardriver's radio hears every packet in range, adverts included. An advert carries a
+repeater's full public key, name and advertised position, signed by the repeater, so one heard
+on a drive identifies a repeater that no fixed observer can hear. The app reports each repeater
+or room server advert as an `ADVERT` item; it does not verify the signature, the server does.
+
+- **Decoder** (`lib/services/meshcore/advert_decoder.dart`): `decodeAdvertPayload` reads
+  `[32 key][4 timestamp][64 signature][flags][lat,lon][feat1][feat2][name]`, the layout of
+  MeshCore's `AdvertDataParser`. A 0,0 or out-of-range position is reported as none.
+- **Collector** (`lib/services/meshcore/advert_collector.dart`): `UnifiedRxHandler` offers it
+  every advert heard while RX wardriving is on, before the RX logger, which still sees every
+  packet as before. That order matters: a zero-hop advert has no path, so the RX logger drops
+  it, yet it is the one that proves a repeater was heard directly. The collector reports
+  repeaters and room servers only (never companions or sensors), each advert once per
+  connection (public key plus the advert's own timestamp, first copy wins), never a CARpeater's
+  own advert, and blanks the signal and the hop when a CARpeater delivered it. A direct-routed
+  advert that still has a path is ignored: that path is its remaining route.
+- **The gate**: the `/auth` key `advert_collection`. Its PRESENCE is the gate, the scope
+  discovery precedent (`ApiService.advertCollectionOffered`): a server that predates the type
+  is never sent one. Live, nothing is collected or queued without it, and a queued `ADVERT` is
+  dropped at the upload door if the offer is withdrawn. Offline Mode records adverts without
+  knowing, and `runOfflineChunkedUpload` strips them when the upload auth lacks the key.
+- **The ADVERT item** (`ApiQueueItem.fromAdvert`, no new Hive field): the collector's fields
+  ride JSON-encoded in `heardRepeats`. Shape: see `docs/CUSTOM_API_ENDPOINT.md`. Not stamped
+  with the auto mode or the TX power. Logged under `[RX]` and `[API QUEUE]`.
+
 ### Top Status Bar
 
 `lib/widgets/status_bar.dart`: region chip, then TX, RX, DISC, the shared Trace/Scope slot
@@ -3161,6 +3188,7 @@ All API endpoints may return maintenance mode:
 - `lib/services/meshcore/connection.dart` - 9-step connection workflow, MeshCore protocol
 - `lib/services/meshcore/unified_rx_handler.dart` - Packet routing (TX vs RX)
 - `lib/services/meshcore/tx_tracker.dart` - Repeater echo detection (5s window)
+- `lib/services/meshcore/advert_collector.dart` - Repeater adverts heard on air, reported once each (`advert_decoder.dart` reads the payload)
 - `lib/services/meshcore/disc_tracker.dart` - Discovery response tracking (7s window)
 - `lib/services/meshcore/wire_tag_codec.dart` - TX wire-tag codec (keyed Feistel, byte-identical to PHP `wireTagEncode`)
 - `lib/services/scope_discovery/scope_regions_codec.dart` - Repeater scope reply codec: builds the regions request, parses the byte-faithful reply, the server's token rule

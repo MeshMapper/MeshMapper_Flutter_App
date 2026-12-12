@@ -190,6 +190,7 @@ class ApiService {
   int _apiSmartPingDays = 14;
   bool _apiSmartPingFloodOnly = true;
   bool _scopeDiscoveryOffered = false;
+  bool _advertCollectionOffered = false;
   bool _enforceScopeDiscovery = false;
   int _apiScopeRefreshDays = 14;
 
@@ -247,6 +248,12 @@ class ApiService {
   /// sends it, and the app must never ask a repeater for its scopes without
   /// it, whatever the user's own switch says.
   bool get scopeDiscoveryOffered => _scopeDiscoveryOffered;
+
+  /// Whether the last live auth carried the `advert_collection` key at all.
+  /// The key's PRESENCE is the gate, the scope discovery precedent: a server
+  /// that predates the feature never sends it and would not know what to do
+  /// with an ADVERT item, so none is queued or uploaded without it.
+  bool get advertCollectionOffered => _advertCollectionOffered;
 
   /// Whether scope discovery is forced on by the regional admin.
   bool get enforceScopeDiscovery => _enforceScopeDiscovery;
@@ -936,6 +943,9 @@ class ApiService {
           // awaited: a lookup already out could otherwise complete and send
           // its scope request while the queue cleanup below runs.
           _applyScopeDiscovery(data, withdrawOnly: true);
+          if (!data.containsKey('advert_collection')) {
+            _advertCollectionOffered = false;
+          }
           if (previousSessionId != null &&
               newSessionId != null &&
               previousSessionId != newSessionId) {
@@ -1052,6 +1062,8 @@ class ApiService {
           // server that predates the feature would store a SCOPES item as a
           // TX row.
           _applyScopeDiscovery(data);
+          // Advert collection: the same presence-is-the-gate rule.
+          _advertCollectionOffered = data.containsKey('advert_collection');
           final sdDays = data['scope_refresh_days'];
           _apiScopeRefreshDays = sdDays is num && sdDays.isFinite
               ? (sdDays.toInt() < 7 ? 7 : sdDays.toInt())
@@ -1810,6 +1822,7 @@ class ApiService {
       final scopeWasOffered = _scopeDiscoveryOffered;
       final scopeWasEnforced = _enforceScopeDiscovery;
       _scopeDiscoveryOffered = false;
+      _advertCollectionOffered = false;
       _enforceScopeDiscovery = false;
       _apiScopeRefreshDays = 14;
       if (scopeWasOffered || scopeWasEnforced) onScopeDiscoveryChanged?.call();

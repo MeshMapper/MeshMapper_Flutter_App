@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:hive/hive.dart';
 
 import '../utils/public_key.dart';
@@ -19,7 +21,7 @@ part 'api_queue_item.g.dart';
 @HiveType(typeId: 3)
 class ApiQueueItem extends HiveObject {
   @HiveField(0)
-  final String type; // 'TX', 'RX', 'DISC', 'TRACE', 'DEFER' or 'SCOPES'
+  final String type; // 'TX', 'RX', 'DISC', 'TRACE', 'DEFER', 'SCOPES', 'ADVERT'
 
   @HiveField(1)
   final double latitude;
@@ -382,6 +384,40 @@ class ApiQueueItem extends HiveObject {
     );
   }
 
+  /// A repeater or room server advert heard while wardriving. [advertFields]
+  /// is `AdvertObservation.toWireFields()`: the packet as heard plus what it
+  /// decodes to and how it arrived. It rides JSON-encoded in [heardRepeats]
+  /// (the DISC/DEFER packing precedent), so no stored field is added. Never
+  /// stamped with the auto mode or the TX power, the SCOPES precedent: this
+  /// is a repeater fact heard passively.
+  factory ApiQueueItem.fromAdvert({
+    required Map<String, dynamic> advertFields,
+    required double latitude,
+    required double longitude,
+    required int timestamp,
+    required bool externalAntenna,
+    int? noiseFloor,
+    double? altitude,
+    String? altitudeRef,
+    double? altitudeAccuracy,
+    String? radioFreq,
+  }) {
+    return ApiQueueItem(
+      type: 'ADVERT',
+      latitude: latitude,
+      longitude: longitude,
+      timestamp: DateTime.fromMillisecondsSinceEpoch(timestamp * 1000),
+      heardRepeats: json.encode(advertFields),
+      canUploadAfter: DateTime.now().millisecondsSinceEpoch, // Immediate
+      externalAntenna: externalAntenna,
+      noiseFloor: noiseFloor,
+      altitude: altitude,
+      altitudeRef: altitudeRef,
+      altitudeAccuracy: altitudeAccuracy,
+      radioFreq: radioFreq,
+    );
+  }
+
   /// Convert to API JSON format (matches WebClient exactly)
   /// The altitude trio, or nothing. An altitude is never emitted without its
   /// reference, and the accuracy only beside both and when usable. The
@@ -412,6 +448,23 @@ class ApiQueueItem extends HiveObject {
         'timestamp': timestamp.millisecondsSinceEpoch ~/ 1000,
         'lat': latitude,
         'lon': longitude,
+        if (radioFreq != null) 'radio_freq': radioFreq,
+      };
+    }
+
+    // An advert heard on air: the fields the collector packed, plus where
+    // and when the phone heard it.
+    if (type == 'ADVERT') {
+      final decoded = json.decode(heardRepeats);
+      return {
+        'type': type,
+        'lat': latitude,
+        'lon': longitude,
+        'timestamp': timestamp.millisecondsSinceEpoch ~/ 1000,
+        if (decoded is Map) ...decoded.cast<String, dynamic>(),
+        'noisefloor': noiseFloor,
+        'external_antenna': externalAntenna,
+        ..._altitudeFields,
         if (radioFreq != null) 'radio_freq': radioFreq,
       };
     }
