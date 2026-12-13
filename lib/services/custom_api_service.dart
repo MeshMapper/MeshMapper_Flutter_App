@@ -5,7 +5,7 @@ import 'package:http/http.dart' as http;
 
 import '../models/user_preferences.dart';
 import '../utils/debug_logger_io.dart';
-import 'api_queue_service.dart' show kAltitudeReferences;
+import 'api_queue_service.dart' show kAltitudeReferences, withoutAdvertItems;
 import 'server_config.dart';
 
 /// Service for forwarding wardrive ping payloads to a user-configured
@@ -51,6 +51,8 @@ class CustomApiService {
     String? iataOverride,
     String source = 'online',
   }) {
+    // Keep raw radio packets out of third-party requests on every path.
+    pings = withoutAdvertItems(pings);
     if (pings.isEmpty) return;
 
     final prefs = _prefsGetter();

@@ -22,6 +22,8 @@ class UnifiedRxHandler {
   /// Trace tracker for targeted ping mode (set by PingService when active)
   TraceTracker? traceTracker;
 
+  void Function(PacketMetadata)? onAdvert;
+
   /// Channel key for message decryption (injected for TX validation)
   Uint8List? channelKey;
 
@@ -91,6 +93,8 @@ class UnifiedRxHandler {
         }
         return; // Trace packets don't go to TX tracker or RX logger
       }
+
+      if (metadata.isAdvert && rxLogger.isWardriving) onAdvert?.call(metadata);
 
       // Route to TX tracking if active (during 5s echo window)
       if (txTracker.isListening) {

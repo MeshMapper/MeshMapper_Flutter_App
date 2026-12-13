@@ -19,7 +19,7 @@ part 'api_queue_item.g.dart';
 @HiveType(typeId: 3)
 class ApiQueueItem extends HiveObject {
   @HiveField(0)
-  final String type; // 'TX', 'RX', 'DISC', 'TRACE', 'DEFER' or 'SCOPES'
+  final String type; // 'TX', 'RX', 'DISC', 'TRACE', 'DEFER', 'SCOPES' or 'ADVERT'
 
   @HiveField(1)
   final double latitude;
@@ -382,6 +382,24 @@ class ApiQueueItem extends HiveObject {
     );
   }
 
+  /// Store the complete on-air packet in the existing type-specific slot.
+  factory ApiQueueItem.fromAdvert({
+    required String packet,
+    required double latitude,
+    required double longitude,
+    required int timestamp,
+    String? radioFreq,
+  }) => ApiQueueItem(
+    type: 'ADVERT',
+    latitude: latitude,
+    longitude: longitude,
+    timestamp: DateTime.fromMillisecondsSinceEpoch(timestamp * 1000),
+    heardRepeats: packet,
+    radioFreq: radioFreq,
+    externalAntenna: false,
+    canUploadAfter: DateTime.now().millisecondsSinceEpoch,
+  );
+
   /// Convert to API JSON format (matches WebClient exactly)
   /// The altitude trio, or nothing. An altitude is never emitted without its
   /// reference, and the accuracy only beside both and when usable. The
@@ -400,6 +418,17 @@ class ApiQueueItem extends HiveObject {
   }
 
   Map<String, dynamic> toApiJson() {
+    if (type == 'ADVERT') {
+      return {
+        'type': type,
+        'packet': heardRepeats,
+        'lat': latitude,
+        'lon': longitude,
+        'timestamp': timestamp.millisecondsSinceEpoch ~/ 1000,
+        if (radioFreq != null) 'radio_freq': radioFreq,
+      };
+    }
+
     // A repeater's scope answer: public key, the scopes exactly as heard,
     // when the answer arrived, and where the discovery that found it was
     // made. Never the mode stamp and never external_antenna/noisefloor/

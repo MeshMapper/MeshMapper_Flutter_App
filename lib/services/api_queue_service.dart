@@ -111,7 +111,7 @@ String altitudeLabelSummary(List<Map<String, dynamic>> entries) {
   var total = 0;
   for (final e in entries) {
     final type = e['type']?.toString() ?? '?';
-    if (type == 'DEFER' || type == 'SCOPES') continue;
+    if (type == 'DEFER' || type == 'SCOPES' || type == 'ADVERT') continue;
     final has = kAltitudeReferences.contains(e['altitude_ref']);
     total++;
     if (has) labelled++;
@@ -158,12 +158,15 @@ List<Map<String, dynamic>> withoutScopesItems(
   return rows.where((r) => r['type'] != 'SCOPES').toList();
 }
 
+/// Raw packets are private to the MeshMapper upload.
+List<Map<String, dynamic>> withoutAdvertItems(
+    List<Map<String, dynamic>> rows) {
+  return rows.where((r) => r['type'] != 'ADVERT').toList();
+}
+
 /// Result of [runOfflineChunkedUpload].
 class OfflineChunkedUploadResult {
-  /// The rows actually offered for upload, after the SCOPES strip and the
-  /// DISC-before-SCOPES reorder. This is also what was handed to
-  /// `persistRows` whenever the original rows held any SCOPES row, so it is
-  /// what the caller's prefix-by-uploaded-count cleanup must read against.
+  /// Stored order for prefix cleanup, including any deferred adverts.
   final List<Map<String, dynamic>> orderedRows;
 
   /// How many of [orderedRows], counting from the start, were successfully
@@ -191,9 +194,7 @@ class OfflineChunkedUploadResult {
 /// chunk is built: the caller's partial-upload cleanup later removes a
 /// PREFIX of the stored rows by uploaded count, and that prefix only lines
 /// up with what was actually sent when the stored file holds the same order
-/// that was chunked. A session with no SCOPES rows at all skips the write
-/// (the stored order already matches, since stripping and reordering are
-/// both no-ops with nothing to strip or reorder).
+/// that was chunked.
 ///
 /// [uploadChunk] is called once per fixed-size chunk, in order, with the
 /// chunk's rows, its 1-based number and the total chunk count; it must
@@ -202,9 +203,13 @@ class OfflineChunkedUploadResult {
 /// so every row from that chunk on is left un-uploaded.
 ///
 /// This function, not [uploadChunk], decides what reaches the custom API:
-/// [forwardChunk] is called once for each chunk that uploaded, right after
-/// it did, with exactly that chunk's rows. A chunk that failed and every
+/// [forwardChunk] gets each uploaded chunk without adverts, skipping empty
+/// results. A chunk that failed and every
 /// chunk after it are never forwarded, and no chunk is forwarded twice.
+///
+/// Keep unsupported adverts after the sendable prefix. The caller removes
+/// only the successfully uploaded prefix, leaving even advert-only sessions
+/// available for a later retry.
 ///
 /// Every row also loses a bare altitude first (`withoutUnlabelledAltitude`),
 /// so a session saved by an older build never uploads or forwards an
@@ -212,6 +217,7 @@ class OfflineChunkedUploadResult {
 Future<OfflineChunkedUploadResult> runOfflineChunkedUpload(
   List<Map<String, dynamic>> rows, {
   required bool scopeDiscoveryOffered,
+  bool advertCollectionOffered = false,
   required int batchSize,
   required Future<void> Function(List<Map<String, dynamic>> orderedRows)
       persistRows,
@@ -224,29 +230,34 @@ Future<OfflineChunkedUploadResult> runOfflineChunkedUpload(
       forwardChunk,
 }) async {
   final cleaned = withoutUnlabelledAltitude(rows);
-  final stripped =
+  final scopesStripped =
       scopeDiscoveryOffered ? cleaned : withoutScopesItems(cleaned);
-  final removedScopesCount = rows.length - stripped.length;
-  final ordered = orderDiscBeforeScopes(stripped);
-
-  if (rows.any((r) => r['type'] == 'SCOPES')) {
-    await persistRows(ordered);
+  final removedScopesCount = rows.length - scopesStripped.length;
+  // Keep adverts last, even when enabled. Their transient ingest errors
+  // can then retry without resubmitting any accepted coverage.
+  final ordered = orderDiscBeforeScopes(withoutAdvertItems(scopesStripped));
+  final adverts = scopesStripped.where((row) => row['type'] == 'ADVERT').toList();
+  final stored = [...ordered, ...adverts];
+  if (adverts.isNotEmpty || rows.any((r) => r['type'] == 'SCOPES')) {
+    await persistRows(stored);
   }
 
-  final totalChunks =
-      ordered.isEmpty ? 0 : (ordered.length + batchSize - 1) ~/ batchSize;
+  final chunks = <List<Map<String, dynamic>>>[];
+  for (final group in [ordered, if (advertCollectionOffered) adverts]) {
+    for (var i = 0; i < group.length; i += batchSize) {
+      chunks.add(group.sublist(i, (i + batchSize).clamp(0, group.length)));
+    }
+  }
   var uploadedCount = 0;
-  for (var i = 0; i < ordered.length; i += batchSize) {
-    final chunkNumber = (i ~/ batchSize) + 1;
-    final chunk = ordered.skip(i).take(batchSize).toList();
-    final ok = await uploadChunk(chunk, chunkNumber, totalChunks);
+  for (final (index, chunk) in chunks.indexed) {
+    final ok = await uploadChunk(chunk, index + 1, chunks.length);
     if (!ok) break;
     uploadedCount += chunk.length;
-    forwardChunk(chunk, chunkNumber);
+    if (chunk.first['type'] != 'ADVERT') forwardChunk(chunk, index + 1);
   }
 
   return OfflineChunkedUploadResult(
-    orderedRows: ordered,
+    orderedRows: stored,
     uploadedCount: uploadedCount,
     removedScopesCount: removedScopesCount,
   );
@@ -272,6 +283,7 @@ class ApiQueueService {
   static const Duration _pingFlushTimeout = Duration(seconds: 5);
   static const Duration _pingFlushTimeoutConstrained = Duration(seconds: 60);
   static const int _maxRetries = 5;
+  static const int maxQueuedAdverts = 512;
   static const int _maxRxPerRepeater = 4;
 
   final ApiService _apiService;
@@ -369,6 +381,18 @@ class ApiQueueService {
   /// allowed; the batch builder drops every queued SCOPES item the moment
   /// this returns `false`, whatever the queue holds.
   bool Function()? scopesAllowedGetter;
+
+  /// Bound live outage storage without limiting coverage or offline drives.
+  bool get canRecordAdvert {
+    if (offlineMode) return !_offlineRecordingPaused;
+    if (_scheduledUploadsPaused || !_apiService.advertCollectionOffered) {
+      return false;
+    }
+    if (queueSize < maxQueuedAdverts) return true;
+    bool advert(ApiQueueItem item) => item.type == 'ADVERT';
+    final persisted = _safeRead((box) => box.values.where(advert).length, 0);
+    return persisted + _memoryQueue.where(advert).length < maxQueuedAdverts;
+  }
 
   /// Number of pings accumulated in current offline session
   int get offlinePingCount => _offlinePings.length;
@@ -901,6 +925,34 @@ class ApiQueueService {
     _schedulePingFlush();
   }
 
+  Future<bool> enqueueAdvert({
+    required String packet,
+    required double latitude,
+    required double longitude,
+    required int timestamp,
+    String? radioFreq,
+    required int expectedGeneration,
+  }) async {
+    if (!canRecordAdvert || !latitude.isFinite || !longitude.isFinite ||
+        latitude.abs() > 90 || longitude.abs() > 180) {
+      return false;
+    }
+    final item = ApiQueueItem.fromAdvert(
+      packet: packet,
+      latitude: latitude,
+      longitude: longitude,
+      timestamp: timestamp,
+      radioFreq: radioFreq,
+    );
+    final session = _apiService.sessionId;
+    final offline = offlineMode;
+    return _enqueueGuarded(item, expectedGeneration,
+        stillAllowed: () => offlineMode == offline &&
+            session == _apiService.sessionId &&
+            (offline || (!_scheduledUploadsPaused &&
+                _apiService.advertCollectionOffered)));
+  }
+
   /// Queue a repeater's scope discovery answer. The public key rides in the
   /// heardRepeats slot, the DISC/DEFER packing precedent, with the answer
   /// itself in [ApiQueueItem.scopes]. Modelled on [enqueueDefer]: offline
@@ -947,22 +999,30 @@ class ApiQueueService {
       radioFreq: radioFreq ?? radioConfigGetter?.call(),
     );
 
+    return _enqueueGuarded(item, expectedGeneration);
+  }
+
+  Future<bool> _enqueueGuarded(ApiQueueItem item, int expectedGeneration,
+      {bool Function()? stillAllowed}) async {
+    bool valid() => expectedGeneration == _generation &&
+        (stillAllowed?.call() ?? true);
+
     // In offline mode, accumulate to offline pings list instead of queue
     if (offlineMode) {
       if (_dropOfflineRowIfPaused()) return false;
-      if (expectedGeneration != _generation) {
+      if (!valid()) {
         debugWarn(
-            '[API QUEUE] SCOPES dropped: queue generation changed (queue was cleared)');
+            '[API QUEUE] ${item.type} dropped: queue or session changed');
         return false;
       }
       _offlinePings.add(item.toApiJson());
-      debugLog('[API QUEUE] SCOPES enqueued (offline)');
+      debugLog('[API QUEUE] ${item.type} enqueued (offline)');
       return true;
     }
 
-    if (expectedGeneration != _generation) {
+    if (!valid()) {
       debugWarn(
-          '[API QUEUE] SCOPES dropped: queue generation changed before write (queue was cleared)');
+          '[API QUEUE] ${item.type} dropped: queue or session changed before write');
       return false;
     }
 
@@ -974,11 +1034,11 @@ class ApiQueueService {
         wrote = true;
       } catch (e) {
         debugError(
-            '[API QUEUE] SCOPES write failed: $e - attempting recovery');
+            '[API QUEUE] ${item.type} write failed: $e - attempting recovery');
         await _recoverBox();
-        if (expectedGeneration != _generation) {
+        if (!valid()) {
           debugWarn(
-              '[API QUEUE] SCOPES dropped: queue generation changed during recovery (queue was cleared)');
+              '[API QUEUE] ${item.type} dropped: queue or session changed during recovery');
           return false;
         }
         final retryBox = _box;
@@ -987,14 +1047,14 @@ class ApiQueueService {
             await retryBox.add(item);
             wrote = true;
           } catch (e2) {
-            debugError('[API QUEUE] SCOPES write failed after recovery: $e2');
+            debugError('[API QUEUE] ${item.type} write failed after recovery: $e2');
           }
         }
       }
     }
 
     if (wrote) {
-      if (expectedGeneration != _generation) {
+      if (!valid()) {
         // The clear that bumped the generation may have run while the write
         // above (or its retry) was in flight. What landed belongs to a queue
         // that no longer exists, so undo it rather than leave it queued.
@@ -1002,21 +1062,21 @@ class ApiQueueService {
           await item.delete();
         } catch (_) {}
         debugWarn(
-            '[API QUEUE] SCOPES dropped: queue generation changed during write (queue was cleared)');
+            '[API QUEUE] ${item.type} dropped: queue or session changed during write');
         return false;
       }
-      debugLog('[API QUEUE] SCOPES enqueued (queue size: $queueSize)');
+      debugLog('[API QUEUE] ${item.type} enqueued (queue size: $queueSize)');
     } else {
       // Every Hive attempt failed. A clear may have landed while the last
       // of them was failing, so check again before the memory fallback.
-      if (expectedGeneration != _generation) {
+      if (!valid()) {
         debugWarn(
-            '[API QUEUE] SCOPES dropped: queue generation changed before memory fallback (queue was cleared)');
+            '[API QUEUE] ${item.type} dropped: queue or session changed before memory fallback');
         return false;
       }
       _memoryQueue.add(item);
       debugLog(
-          '[API QUEUE] SCOPES enqueued (memory fallback) (queue size: $queueSize)');
+          '[API QUEUE] ${item.type} enqueued (memory fallback) (queue size: $queueSize)');
     }
     onQueueUpdated?.call(queueSize);
     _schedulePingFlush();
@@ -1127,28 +1187,37 @@ class ApiQueueService {
   /// discovery (the key was absent from the live /auth answer). Called at
   /// the top of every upload attempt so a queue built before the app learned
   /// this never tries to send rows the server will refuse.
-  Future<void> _dropDisallowedScopesItems() async {
-    if (scopesAllowedGetter?.call() != false) return;
+  Future<void> _dropDisallowedScopesItems() => _dropDisallowedItems(
+      'SCOPES', scopesAllowedGetter, 'scope discovery not offered');
 
-    final hiveScopes = _safeRead(
-      (box) => box.values.where((i) => i.type == 'SCOPES').toList(),
+  /// The same for ADVERT items when the server has not offered advert
+  /// collection.
+  Future<void> _dropDisallowedAdvertItems() => _dropDisallowedItems(
+      'ADVERT', () => _apiService.advertCollectionOffered, 'advert collection not offered');
+
+  Future<void> _dropDisallowedItems(
+      String type, bool Function()? allowedGetter, String why) async {
+    if (allowedGetter?.call() != false) return;
+
+    final hiveItems = _safeRead(
+      (box) => box.values.where((i) => i.type == type).toList(),
       <ApiQueueItem>[],
     );
-    for (final item in hiveScopes) {
+    for (final item in hiveItems) {
       try {
         await item.delete();
       } catch (e) {
-        debugError('[API QUEUE] Failed to drop disallowed SCOPES item: $e');
+        debugError('[API QUEUE] Failed to drop disallowed $type item: $e');
       }
     }
 
     final beforeMemory = _memoryQueue.length;
-    _memoryQueue.removeWhere((i) => i.type == 'SCOPES');
-    final dropped = hiveScopes.length + (beforeMemory - _memoryQueue.length);
+    _memoryQueue.removeWhere((i) => i.type == type);
+    final dropped = hiveItems.length + (beforeMemory - _memoryQueue.length);
 
     if (dropped > 0) {
       debugWarn(
-          '[API QUEUE] Dropped $dropped SCOPES item(s): scope discovery not offered');
+          '[API QUEUE] Dropped $dropped $type item(s): $why');
       onQueueUpdated?.call(queueSize);
     }
   }
@@ -1159,7 +1228,10 @@ class ApiQueueService {
   /// already report the depth themselves (the periodic timers). Every other
   /// caller keeps it: on the disconnect flush, "queue empty" is the line that
   /// distinguishes a drained queue from an upload that never ran.
-  Future<void> _uploadBatch({bool silentWhenEmpty = false}) async {
+  Future<void> _uploadBatch({
+    bool silentWhenEmpty = false,
+    bool prioritizePings = false,
+  }) async {
     if (_isUploading) {
       debugLog('[API QUEUE] Upload skipped: already uploading');
       return;
@@ -1175,6 +1247,7 @@ class ApiQueueService {
 
     try {
       await _dropDisallowedScopesItems();
+      await _dropDisallowedAdvertItems();
 
       final hiveEmpty = _safeRead((box) => box.isEmpty, true);
       final memoryEmpty = _memoryQueue.isEmpty;
@@ -1221,21 +1294,32 @@ class ApiQueueService {
       // (logged there) must not let a disallowed SCOPES item back into the
       // batch, or the custom-API forward that rides the same `pings` list.
       final scopesBlocked = scopesAllowedGetter?.call() == false;
-      final eligible = scopesBlocked
-          ? [...eligibleHive, ...eligibleMemory]
-              .where((item) => item.type != 'SCOPES')
-              .toList()
-          : [...eligibleHive, ...eligibleMemory];
+      final advertsBlocked = !_apiService.advertCollectionOffered;
+      final eligible = [...eligibleHive, ...eligibleMemory]
+          .where((item) =>
+              !(scopesBlocked && item.type == 'SCOPES') &&
+              !(advertsBlocked && item.type == 'ADVERT'))
+          .toList();
 
-      final items = selectBatchWithScopesDependency(
-        eligible: eligible,
+      // An outage can leave hundreds of adverts ahead of the last TX.
+      // Give pings the first request during bounded session teardown.
+      final pingsReady = selectBatchWithScopesDependency(
+        eligible: eligible.where((item) => item.type != 'ADVERT').toList(),
         allQueued: allQueued,
         batchSize: _batchSize,
       );
-
+      final adverts = eligible.where((item) => item.type == 'ADVERT')
+          .take(_batchSize).toList();
+      final sendAdverts = pingsReady.isEmpty ||
+          (!prioritizePings && adverts.isNotEmpty &&
+              eligible.indexOf(adverts.first) < eligible.indexOf(pingsReady.first));
+      final items = sendAdverts ? adverts : pingsReady;
       if (items.isEmpty) {
         debugLog('[API QUEUE] Upload skipped: no items ready for upload');
         return;
+      }
+      if (adverts.isNotEmpty && pingsReady.isNotEmpty && !prioritizePings) {
+        _schedulePingFlush();
       }
 
       final hiveItems = items.where((item) => item.isInBox).toList();
@@ -1272,9 +1356,10 @@ class ApiQueueService {
         // no longer takes them, but they were never sent, so they are not
         // counted as uploaded, handed on, or forwarded.
         final strippedScopes = _apiService.lastUploadDroppedScopes > 0;
-        final sentItems = strippedScopes
-            ? items.where((item) => item.type != 'SCOPES').toList()
-            : items;
+        // Adverts never count as ping uploads, even on a successful POST.
+        final sentItems = items.where((item) =>
+            item.type != 'ADVERT' &&
+            !(strippedScopes && item.type == 'SCOPES')).toList();
         final uploadedCount = sentItems.length;
         // Remove successful Hive items
         for (final item in hiveItems) {
@@ -1286,20 +1371,16 @@ class ApiQueueService {
         for (final item in memoryItems) {
           _memoryQueue.remove(item);
         }
-        debugLog('[API QUEUE] Upload SUCCESS: deleted ${items.length} items'
-            '${strippedScopes ? ' ($uploadedCount sent, ${items.length - uploadedCount} SCOPES dropped by the replay)' : ''}');
-        // The network is demonstrably back, so give anything the ladder has
-        // already written off one more chance.
+        debugLog('[API QUEUE] Upload SUCCESS: deleted ${items.length} items');
         _reviveFailedItems();
-        onUploadSuccess?.call(uploadedCount, sentItems);
-        // Fire-and-forget: forward to custom API endpoint. A withdrawal
-        // that landed while this batch was in flight made the replay leave
-        // its SCOPES out (ApiService.submitWardriveData), so leave them out
-        // here too: a withdrawn answer is never forwarded.
-        customApiService?.forwardPings(
-            strippedScopes || scopesAllowedGetter?.call() == false
-                ? withoutScopesItems(pings)
-                : pings);
+        if (sentItems.isNotEmpty) {
+          onUploadSuccess?.call(uploadedCount, sentItems);
+          final forwardable = withoutAdvertItems(pings);
+          customApiService?.forwardPings(
+              strippedScopes || scopesAllowedGetter?.call() == false
+                  ? withoutScopesItems(forwardable)
+                  : forwardable);
+        }
       } else if (result == UploadResult.nonRetryable) {
         // Data is permanently invalid — discard
         for (final item in hiveItems) {
@@ -1423,7 +1504,18 @@ class ApiQueueService {
   Future<void> forceUploadWithHoldWait() async {
     _pingFlushTimer?.cancel();
     await _flushRxBuffer();
-    await _uploadBatch();
+    final session = _apiService.sessionId;
+    final generation = _generation;
+    final before = queueSize;
+    await _uploadBatch(prioritizePings: true);
+    // A successful mixed flush now takes two requests. Only follow up
+    // when there is still an advert and the same session owns the queue.
+    if (_generation == generation && _apiService.sessionId == session &&
+        queueSize < before && queueSize > 0 &&
+        (_memoryQueue.any((item) => item.type == 'ADVERT') ||
+            _safeRead((box) => box.values.any((item) => item.type == 'ADVERT'), false))) {
+      await _uploadBatch(prioritizePings: true);
+    }
   }
 
   /// Clear all queued items

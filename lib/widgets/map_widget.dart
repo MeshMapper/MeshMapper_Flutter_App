@@ -9115,7 +9115,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       Future<RepeaterStats?> statsFuture, String? clockSkew, bool isImperial) {
     final clockOk = clockSkew == null;
     final lastHeard =
-        repeater.lastHeard > 0 ? daysAgo(repeater.lastHeard) : 'N/A';
+        repeater.heardAt > 0 ? daysAgo(repeater.heardAt) : 'N/A';
     return FutureBuilder<RepeaterStats?>(
       future: statsFuture,
       builder: (context, snap) {
@@ -11195,14 +11195,33 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                         style: const TextStyle(fontSize: 13),
                       ),
                     ),
-                    // Last heard (schedule)
-                    if (repeater.lastHeard > 0)
+                    if (repeater.heardAt > 0)
                       _repRow(
                         context,
                         Icons.schedule,
-                        Text(formatDateWithAgo(repeater.lastHeard),
+                        Text('Last Heard: ${formatDateWithAgo(repeater.heardAt)}',
                             style: const TextStyle(fontSize: 13)),
                       ),
+                    if (repeater.lastActivity != null) ...[
+                      _repRow(
+                        context,
+                        Icons.campaign_outlined,
+                        Text('Last Advert: ${repeater.lastHeard > 0 ? formatDateWithAgo(repeater.lastHeard) : "N/A"}',
+                            style: const TextStyle(fontSize: 13)),
+                      ),
+                      _repRow(
+                        context,
+                        Icons.radar,
+                        Text('Last Discovery: ${repeater.lastDiscovery != null ? formatDateWithAgo(repeater.lastDiscovery!) : "N/A"}',
+                            style: const TextStyle(fontSize: 13)),
+                      ),
+                      _repRow(
+                        context,
+                        Icons.explore_outlined,
+                        Text('Discovered via: ${repeater.discoveredVia == "wardriver" ? "Wardriver" : repeater.discoveredVia == "share" ? "Companion share" : "Observer"}',
+                            style: const TextStyle(fontSize: 13)),
+                      ),
+                    ],
                     // Clock-skew warning — single compact row, e.g. "Clock is
                     // 1.2 days ahead" (was two rows / a long sentence).
                     if (clockSkew != null)

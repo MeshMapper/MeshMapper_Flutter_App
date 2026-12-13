@@ -5,7 +5,8 @@ import '../models/api_queue_item.dart';
 /// A DEFER is kept in a server table nothing renders, and a SCOPES is a
 /// repeater's answer about its scopes, not a coverage row. Neither moves a
 /// cell, so neither is worth a fresh-tile check.
-bool changesCoverage(String type) => type != 'DEFER' && type != 'SCOPES';
+bool changesCoverage(String type) =>
+    type != 'DEFER' && type != 'SCOPES' && type != 'ADVERT';
 
 /// What an uploaded batch asks of the post-upload fresh-tile check:
 /// whether it arms one at all, and which fixes to add to the pending list

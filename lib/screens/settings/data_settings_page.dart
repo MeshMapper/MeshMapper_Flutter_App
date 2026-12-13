@@ -254,6 +254,10 @@ class DataSettingsPage extends StatelessWidget {
           message = 'GPS required - enable location services to upload';
           backgroundColor = Colors.red;
           break;
+        case OfflineUploadResult.advertsDeferred:
+          message = 'This server is not accepting adverts. Saved for later.';
+          backgroundColor = Colors.orange;
+          break;
         case OfflineUploadResult.partialFailure:
           message = 'Partial upload - tap again to retry remaining pings';
           backgroundColor = Colors.orange;

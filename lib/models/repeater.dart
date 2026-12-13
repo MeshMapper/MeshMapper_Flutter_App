@@ -28,6 +28,13 @@ class Repeater {
   /// Last heard timestamp (Unix seconds)
   final int lastHeard;
 
+  /// Latest advert or successful full-key discovery. Older feeds only report lastHeard.
+  final int? lastActivity;
+  final int? lastDiscovery;
+  final String? discoveredVia;
+
+  int get heardAt => lastActivity ?? lastHeard;
+
   /// Enabled status (1 = enabled, 0 = disabled)
   final int enabled;
 
@@ -157,6 +164,9 @@ class Repeater {
     required this.lat,
     required this.lon,
     required this.lastHeard,
+    this.lastActivity,
+    this.lastDiscovery,
+    this.discoveredVia,
     required this.enabled,
     this.iata,
     this.createdAt,
@@ -290,6 +300,9 @@ class Repeater {
       name: json['name'] as String? ?? 'Unknown',
       lat: (json['lat'] as num).toDouble(),
       lon: (json['lon'] as num).toDouble(),
+      lastActivity: json['last_activity'] as int?,
+      lastDiscovery: json['last_discovery'] as int?,
+      discoveredVia: text('discovered_via'),
       lastHeard: json['last_heard'] as int? ?? 0,
       enabled: json['enabled'] as int? ?? 0,
       iata: json['iata'] as String?,
@@ -326,6 +339,9 @@ class Repeater {
       'lat': lat,
       'lon': lon,
       'last_heard': lastHeard,
+      if (lastActivity != null) 'last_activity': lastActivity,
+      if (lastDiscovery != null) 'last_discovery': lastDiscovery,
+      if (discoveredVia != null) 'discovered_via': discoveredVia,
       'enabled': enabled,
       'iata': iata,
       'created_at': createdAt,
@@ -360,8 +376,8 @@ class Repeater {
 
   /// Get formatted last heard date/time (locale-aware)
   String get lastHeardFormatted {
-    if (lastHeard == 0) return 'Never';
-    final date = DateTime.fromMillisecondsSinceEpoch(lastHeard * 1000);
+    if (heardAt == 0) return 'Never';
+    final date = DateTime.fromMillisecondsSinceEpoch(heardAt * 1000);
     return DateFormat.yMMMd().add_jm().format(date);
   }
 
@@ -393,8 +409,9 @@ class Repeater {
       final nowSeconds = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       return nowSeconds < staleTime!;
     }
-    if (lastHeard == 0) return false;
-    final heard = DateTime.fromMillisecondsSinceEpoch(lastHeard * 1000);
+    final activity = heardAt;
+    if (activity == 0) return false;
+    final heard = DateTime.fromMillisecondsSinceEpoch(activity * 1000);
     return DateTime.now().difference(heard).inHours < staleHoursFallback;
   }
 
@@ -456,11 +473,11 @@ class Repeater {
   }
 
   /// True if the repeater has been heard within the past 30 days. Used by
-  /// the map to hide long-stale repeaters. Returns false when [lastHeard]
-  /// is 0 (never heard).
+  /// the map to hide long-stale repeaters. Includes successful discoveries.
   bool get isHeardRecently {
-    if (lastHeard == 0) return false;
-    final heard = DateTime.fromMillisecondsSinceEpoch(lastHeard * 1000);
+    final activity = heardAt;
+    if (activity == 0) return false;
+    final heard = DateTime.fromMillisecondsSinceEpoch(activity * 1000);
     return DateTime.now().difference(heard).inDays < 30;
   }
 
@@ -488,6 +505,9 @@ class Repeater {
     double? lat,
     double? lon,
     int? lastHeard,
+    int? lastActivity,
+    int? lastDiscovery,
+    String? discoveredVia,
     int? enabled,
     String? iata,
     int? createdAt,
@@ -520,6 +540,9 @@ class Repeater {
         lat: lat ?? this.lat,
         lon: lon ?? this.lon,
         lastHeard: lastHeard ?? this.lastHeard,
+        lastActivity: lastActivity ?? this.lastActivity,
+        lastDiscovery: lastDiscovery ?? this.lastDiscovery,
+        discoveredVia: discoveredVia ?? this.discoveredVia,
         enabled: enabled ?? this.enabled,
         iata: iata ?? this.iata,
         createdAt: createdAt ?? this.createdAt,

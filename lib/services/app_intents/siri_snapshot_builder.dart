@@ -308,7 +308,7 @@ class SiriSnapshotBuilder {
       ..sort((a, b) {
         final active = (b.isActive ? 1 : 0).compareTo(a.isActive ? 1 : 0);
         if (active != 0) return active;
-        final heard = b.lastHeard.compareTo(a.lastHeard);
+        final heard = b.heardAt.compareTo(a.heardAt);
         return heard != 0 ? heard : a.id.compareTo(b.id);
       });
     return ranked.take(maximumRepeaters).map(
@@ -323,10 +323,10 @@ class SiriSnapshotBuilder {
           zoneCode: repeater.iata,
           isActive: repeater.isActive,
           isNew: repeater.isNew,
-          serverLastHeard: repeater.lastHeard == 0
+          serverLastHeard: repeater.heardAt == 0
               ? null
               : DateTime.fromMillisecondsSinceEpoch(
-                  repeater.lastHeard * 1000,
+                  repeater.heardAt * 1000,
                 ),
           latitude: hasFiniteLocation ? repeater.lat : null,
           longitude: hasFiniteLocation ? repeater.lon : null,

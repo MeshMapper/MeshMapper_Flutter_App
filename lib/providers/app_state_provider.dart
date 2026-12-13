@@ -58,6 +58,7 @@ import '../services/gps_simulator_service.dart';
 import '../services/idle_session.dart';
 import '../services/link_decision.dart';
 import '../services/location_consent.dart';
+import '../services/meshcore/advert_collector.dart';
 import '../services/meshcore/channel_service.dart';
 import '../services/meshcore/connection.dart';
 import '../services/meshcore/scope_lease.dart' show ScopeCancelToken;
@@ -180,6 +181,9 @@ enum OfflineUploadResult {
 
   /// Network/timeout error reaching the API (not an auth rejection) — retryable
   networkError,
+
+  /// Stored adverts are waiting for an upload session that supports them.
+  advertsDeferred,
 
   /// Some pings failed to upload
   partialFailure,
@@ -6931,6 +6935,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  final _advertCollector = AdvertCollector();
+
   /// Create and wire up unified RX handler
   Future<void> _createUnifiedRxHandler() async {
     debugLog('[APP] Creating unified RX handler');
@@ -7207,10 +7213,52 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       validator: validator,
     );
 
+    final handler = _unifiedRxHandler!;
+    handler.onAdvert = (metadata) {
+      if (!_autoPingEnabled ||
+          _pingService?.autoPingEnabled != true ||
+          !isConnected ||
+          isPendingDisable ||
+          _disconnectCleanupDepth > 0 ||
+          _gpsService.isAirborne ||
+          _scopeLifecycle.modeSwitching ||
+          _isZoneTransferInProgress ||
+          _isAutoReconnecting ||
+          _liveSessionRecoveryInFlight != null ||
+          !_apiQueueService.canRecordAdvert) {
+        return;
+      }
+      final pos = _gpsService.lastPosition;
+      final radio = liveRadioConfig;
+      if (pos == null || !pos.accuracy.isFinite ||
+          !pos.latitude.isFinite || !pos.longitude.isFinite ||
+          pos.latitude.abs() > 90 || pos.longitude.abs() > 180 ||
+          _gpsService.validatePositionForPing(pos) != null) {
+        return;
+      }
+      final packet = _advertCollector.collect(metadata, isCarpeater: (key) {
+        final own = _preferences.carpeaterPublicKey;
+        return (_preferences.ignoreCarpeater && own != null &&
+                PacketValidator.isCarpeaterIdMatch(key, own)) ||
+            _regionalCarpeaterFilter.matchesKey(key);
+      });
+      if (packet == null) return;
+      unawaited(_apiQueueService.enqueueAdvert(
+        packet: packet,
+        latitude: pos.latitude,
+        longitude: pos.longitude,
+        timestamp: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        radioFreq: radio,
+        expectedGeneration: _apiQueueService.generation,
+      ));
+    };
+
     // Subscribe to LogRxData stream
     _logRxDataSubscription =
         _meshCoreConnection!.logRxDataStream.listen((data) {
-      _unifiedRxHandler!.handlePacket(data.raw, data.snr, data.rssi);
+      if (identical(handler, _unifiedRxHandler)) {
+        handler.handlePacket(data.raw, data.snr, data.rssi);
+      }
     });
 
     // Start listening
@@ -10029,6 +10077,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         }
         // Start RX wardriving for all modes
         // Reference: state.rxTracking.isWardriving = true in wardrive.js
+        _advertCollector.reset();
         _rxLogger?.startWardriving();
         _autoPingEnabled = true;
         _idleAutoStopReference = DateTime.now();
@@ -10842,7 +10891,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         return false;
       }
 
-      // Upload the batch
+      // Advert sessions need isolated auth and prefix-safe partial cleanup.
+      if (pings.any((row) => row['type'] == 'ADVERT')) {
+        return await uploadOfflineSessionWithAuth(filename) ==
+            OfflineUploadResult.success;
+      }
       final result = await _apiService.uploadBatch(pings);
       final success = result == UploadResult.success;
       if (success) {
@@ -11095,9 +11148,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     //    by uploaded count, so that prefix only lines up with what was
     //    actually sent when the file already holds the same order that was
     //    chunked.
+    final allowAdverts = effectiveAuth['advert_collection'] == true;
     final chunkedResult = await runOfflineChunkedUpload(
       pings,
       scopeDiscoveryOffered: effectiveAuth.containsKey('scope_discovery'),
+      advertCollectionOffered: allowAdverts,
       batchSize: 50,
       persistRows: (orderedRows) =>
           _offlineSessionService.replacePings(filename, orderedRows),
@@ -11199,6 +11254,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       debugWarn(
           '[OFFLINE] Partial upload: $uploadedCount uploaded, $remainingPings preserved in $filename');
       notifyListeners();
+      if (!allowAdverts && orderedPings.skip(uploadedCount)
+          .every((row) => row['type'] == 'ADVERT')) {
+        return OfflineUploadResult.advertsDeferred;
+      }
       return OfflineUploadResult.partialFailure;
     }
   }

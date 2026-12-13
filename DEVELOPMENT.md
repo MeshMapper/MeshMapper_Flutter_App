@@ -1162,6 +1162,40 @@ Off by default until a region turns it on.
   (`statusBarSharedSlot` in `lib/widgets/status_bar.dart`): Trace while `autoMode` is
   `targeted`, else Scope while `scopeDiscoveryActive` or once `scopeCount > 0`, else no chip.
 
+### Repeater advert collection
+
+In every automatic mode, `UnifiedRxHandler` passes adverts to the provider before
+TX echo processing can yield or normal RX logging can drop a zero-hop packet.
+The normal RX path continues unchanged. Online collection requires a live session
+whose `/auth` returned boolean `advert_collection: true`. There is no setting.
+Collection pauses during handoff, recovery, reconnect, mode changes and airborne
+lockout. The current GPS fix must pass `validatePositionForPing`.
+
+`AdvertCollector` accepts named repeater adverts in floods (including scoped,
+multi-byte paths) and zero-hop direct packets. It rejects contact shares, other
+node types, malformed paths and CARpeater origins. A CARpeater relay still
+carries a useful discovery. The server verifies the signature and handles path
+attribution. Each drive remembers up to 512 signed payloads independent of route.
+A direct copy can follow a relayed copy once. The collector accepts at most 50
+observations per rolling minute and the online queue holds up to 512 adverts.
+
+`ApiQueueItem.fromAdvert` stores the whole packet in `heardRepeats` and emits
+only `type: ADVERT`, `packet` (uppercase hex), the phone's `lat`, `lon` and
+`timestamp` (Unix seconds), and `radio_freq` when reported at reception.
+The queue checks generation and session around storage writes. It sends adverts
+in separate batches so transient ingest errors can retry without duplicating
+coverage. A live withdrawal blocks queued adverts and socket replays. Adverts
+never reach custom endpoints, increment successful ping counts or refresh tiles.
+
+Offline Mode collects by default. The isolated upload auth determines whether
+the server takes adverts. `runOfflineChunkedUpload` persists them after the ping
+chunks so prefix cleanup preserves unsupported adverts, including sessions made
+entirely of adverts. Those sessions remain available for a later upload.
+
+Repeater marker age and the 30-day visibility filter use `last_activity` with a
+`last_heard` fallback. A supplied `stale_time` still controls active colour.
+Details show both clocks and the discovery source. Siri uses the same activity time as the map.
+
 ### Top Status Bar
 
 `lib/widgets/status_bar.dart`: region chip, then TX, RX, DISC, the shared Trace/Scope slot
@@ -1175,11 +1209,11 @@ fit a 375 pt phone at normal text without any shrinking; it skips the width case
 
 ### API Queue System
 
-Three data flows (TX pings, RX observations, Discovery results) merge into unified API batch queue:
+Ping observations and repeater adverts share one persistent upload queue.
 
 - **Storage**: Hive-based persistent queue survives app restarts
 - **Batch Size**: Max 50 messages per batch. A periodic batch timer uploads every 15 seconds (60 seconds on a constrained link), and a ping flush runs 5 seconds after a ping is enqueued (60 seconds constrained)
-- **Payload Format**: `[{type:"TX"|"RX"|"DISC"|"TRACE"|"SCOPES", ...}]`. TX/RX include `heard_repeats`; DISC includes `repeater_id`, `node_type`, `local_snr`, `local_rssi`, `remote_snr`, `public_key`; TRACE includes `repeater_id`, `local_snr`, `local_rssi`, `remote_snr`; SCOPES carries only `public_key` and `scopes` (see Scope Discovery), none of `external_antenna`, `noisefloor`, `altitude` or `power`. Every other type also carries `altitude` (whole meters) together with `altitude_ref` (`msl` above mean sea level, or `ellipsoid` above the WGS84 ellipsoid) and `altitude_acc` (vertical accuracy in whole meters, about one sigma, omitted when unknown). The altitude and its reference travel together or not at all, and the accuracy only beside them: an altitude whose reference the app cannot prove is never uploaded, and an offline session saved by an older build has its bare altitudes stripped at upload (`withoutUnlabelledAltitude`). iOS is always `msl`. Android below 14 is always `ellipsoid` (the app never enables the plugin's NMEA sea level option). On Android 14 and later the plugin swaps in a sea level value whenever the fix object carries one, so `GpsService` asks a native handler (`MeshMapperAltitudeService.kt`, channel `meshmapper/altitude`) to describe the provider's last fix and `resolveFixAltitude` (`lib/services/fix_altitude.dart`) proves identity by exact timestamp, coordinates and altitude value before labelling; nearness is never accepted. The GPS simulator and mocked fixes resolve unknown. Resolution runs in the background per fix (`FixAltitudeResolver`, keyed by exact fix plus a source generation, 128 entries) so no send path waits; it never notifies or bumps `mapRevision`. Logged under `[GPS]`, one line on first resolution, a once-a-minute warning when an Android fix cannot be proved, and one summary line per 50 Android resolutions (`AltitudeResolutionStats`). Contract: `MeshMapper_Server/docs/APP_API.md`)
+- **Payload Format**: `[{type:"TX"|"RX"|"DISC"|"TRACE"|"SCOPES"|"DEFER"|"ADVERT", ...}]`. TX/RX include `heard_repeats`; DISC includes `repeater_id`, `node_type`, `local_snr`, `local_rssi`, `remote_snr`, `public_key`; TRACE includes `repeater_id`, `local_snr`, `local_rssi`, `remote_snr`; SCOPES carries only `public_key` and `scopes` (see Scope Discovery), none of `external_antenna`, `noisefloor`, `altitude` or `power`. DEFER carries the held ping type and ADVERT carries the raw packet. TX, RX, DISC and TRACE also carry `altitude` (whole meters) together with `altitude_ref` (`msl` above mean sea level, or `ellipsoid` above the WGS84 ellipsoid) and `altitude_acc` (vertical accuracy in whole meters, about one sigma, omitted when unknown). The altitude and its reference travel together or not at all, and the accuracy only beside them: an altitude whose reference the app cannot prove is never uploaded, and an offline session saved by an older build has its bare altitudes stripped at upload (`withoutUnlabelledAltitude`). iOS is always `msl`. Android below 14 is always `ellipsoid` (the app never enables the plugin's NMEA sea level option). On Android 14 and later the plugin swaps in a sea level value whenever the fix object carries one, so `GpsService` asks a native handler (`MeshMapperAltitudeService.kt`, channel `meshmapper/altitude`) to describe the provider's last fix and `resolveFixAltitude` (`lib/services/fix_altitude.dart`) proves identity by exact timestamp, coordinates and altitude value before labelling; nearness is never accepted. The GPS simulator and mocked fixes resolve unknown. Resolution runs in the background per fix (`FixAltitudeResolver`, keyed by exact fix plus a source generation, 128 entries) so no send path waits; it never notifies or bumps `mapRevision`. Logged under `[GPS]`, one line on first resolution, a once-a-minute warning when an Android fix cannot be proved, and one summary line per 50 Android resolutions (`AltitudeResolutionStats`). Contract: `MeshMapper_Server/docs/APP_API.md`)
 - **Radio preset stamp**: every item (TX, RX, DISC, TRACE and DEFER) carries `radio_freq`, the
   radio's configuration tag `freqMHz,bwKHz,SF,CR` as reported at connect (`ApiQueueItem` Hive
   field 20, read at enqueue time through `ApiQueueService.radioConfigGetter`, wired to the live
