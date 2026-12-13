@@ -38,28 +38,20 @@ class CryptoService {
   /// @returns 16-byte channel key
   /// @throws FormatException if channel name is invalid
   static Uint8List deriveChannelKey(String channelName) {
-    debugLog('[CRYPTO] Deriving channel key for: $channelName');
-
-    // Validate channel name format: must start with # and contain only letters, numbers, and dashes
     if (!channelName.startsWith('#')) {
-      throw FormatException(
-          'Channel name must start with # (got: "$channelName")');
+      throw const FormatException('Channel name must start with #');
     }
 
-    // Normalize channel name to lowercase (MeshCore convention)
-    final normalizedName = channelName.toLowerCase();
-
-    // Check that the part after # contains only letters, numbers, and dashes
-    final nameWithoutHash = normalizedName.substring(1);
-    if (!RegExp(r'^[a-z0-9-]+$').hasMatch(nameWithoutHash)) {
-      throw FormatException(
-        'Channel name "$channelName" contains invalid characters. '
-        'Only letters, numbers, and dashes are allowed.',
-      );
+    // The server limits the original name to 32 UTF-8 bytes before
+    // lowercasing. The leading # only counts when hashing.
+    final name = channelName.substring(1);
+    if (name.isEmpty ||
+        utf8.encode(name).length > 32 ||
+        RegExp(r'[*+#/\x00-\x20\x7f]').hasMatch(name)) {
+      throw const FormatException('Invalid hashtag channel name');
     }
 
-    // Hash using SHA-256
-    final bytes = utf8.encode(normalizedName);
+    final bytes = utf8.encode(channelName.toLowerCase());
     final digest = sha256.convert(bytes);
 
     // Take the first 16 bytes of the hash as the channel key

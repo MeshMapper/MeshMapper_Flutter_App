@@ -53,7 +53,13 @@ class ChannelService {
       // Skip if already added
       if (_allowedChannels.containsKey(channelName)) continue;
 
-      final key = CryptoService.getChannelKey(channelName);
+      final Uint8List key;
+      try {
+        key = CryptoService.getChannelKey(channelName);
+      } on FormatException {
+        debugWarn('[CHANNEL] Skipping invalid regional channel');
+        continue;
+      }
       final hash = CryptoService.computeChannelHash(key);
       _allowedChannels[channelName] = _ChannelData(key: key, hash: hash);
       debugLog('[CHANNEL] Added: $channelName -> hash=$hash');
