@@ -251,6 +251,37 @@ Future<bool> uploadQueueBounded(
   }
 }
 
+/// A completed request can still leave a queue (no route, server backoff,
+/// retry delay or more than five batches). Only the queue knows what remains.
+/// A timeout does not cancel its Future, so stop it from starting another round.
+Future<List<Map<String, dynamic>>> drainForDisconnect(
+  ApiQueueService queue,
+  ApiService api, {
+  Duration limit = disconnectQueueUploadTimeout,
+}) async {
+  final generation = queue.generation;
+  final session = api.sessionId;
+  bool ownsQueue() => generation == queue.generation &&
+      session != null && session == api.sessionId;
+  if (!ownsQueue()) return [];
+  queue.pauseScheduledUploads();
+  var finished = false;
+  await uploadQueueBounded(() async {
+    if (!await queue.waitForUploadToFinish(limit: limit)) return;
+    var left = -1;
+    for (var round = 0; round < 5 && !finished && ownsQueue(); round++) {
+      await queue.forceUploadWithHoldWait();
+      final now = queue.queueSize;
+      if (now == 0 || now == left) break;
+      left = now;
+    }
+  }, limit: limit);
+  finished = true;
+  if (!ownsQueue()) return [];
+  final pending = await queue.extractAllAsJson();
+  return ownsQueue() ? pending : [];
+}
+
 /// Seconds before the next zone check after [failures] checks in a row got no
 /// answer: 5, 10, 20, 40, then every 60. A flat 5 s retried a dead network
 /// twelve times a minute for as long as it lasted (500 tries in one Android
@@ -7543,7 +7574,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     await _endNoiseFloorSession();
 
     // Stop RX logger
-    _rxLogger?.stopWardriving(trigger: 'ble_disconnect');
+    try {
+      await _rxLogger?.stopWardriving(trigger: 'ble_disconnect');
+    } catch (e) {
+      debugError('[RX LOG] Final RX flush after radio loss failed: $e');
+    }
 
     // Save offline pings, as disconnect() does. The noise floor session above
     // is already stored, so skipping this left a drive in History with no
@@ -7551,13 +7586,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     await _saveOfflineSession();
 
     // Force upload any pending items BEFORE releasing session
-    if (flushQueue && _apiService.hasSession) {
-      debugLog('[CONN] Flushing API queue before session release');
-      try {
-        await _apiQueueService.forceUploadWithHoldWait();
-      } catch (e) {
-        debugError('[CONN] Failed to flush API queue: $e');
-      }
+    if (flushQueue && _apiService.hasSession && !_preferences.offlineMode) {
+      await _finishOnlineUploads();
     } else if (_apiService.hasSession) {
       debugLog('[CONN] Dropping the preserved API queue without a flush');
     }
@@ -8378,24 +8408,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       // tap inside that window used to drop them. Bounded so the tap stays
       // quick on a bad network.
       if (flushQueue && _apiService.hasSession && !_preferences.offlineMode) {
-        debugLog('[APP] Uploading queued pings before session release');
-        final uploaded = await uploadQueueBounded(() async {
-          await _apiQueueService.waitForUploadToFinish(
-              limit: disconnectQueueUploadTimeout);
-          // A batch carries at most 50 items, and a queue that grew out of
-          // coverage needs several. Stop once a round leaves nothing or moves
-          // nothing (items still waiting out a retry).
-          var left = -1;
-          for (var round = 0; round < 5; round++) {
-            await _apiQueueService.forceUploadWithHoldWait();
-            final now = _apiQueueService.queueSize;
-            if (now == 0 || now == left) break;
-            left = now;
-          }
-        });
-        if (!uploaded) {
-          debugWarn('[APP] Queued pings not all uploaded before release');
-        }
+        await _finishOnlineUploads();
       }
 
       // ALWAYS START FRESH - clear any queued data on disconnect
@@ -10788,6 +10801,37 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           connectedDeviceName?.replaceFirst('MeshCore-', '') ??
           // A reconnect that gave up has already dropped the connection.
           _displayDeviceName);
+
+  /// Only for an ordinary online disconnect. Forced drops, including
+  /// stationary revocation, must never be turned into offline uploads.
+  Future<void> _finishOnlineUploads() async {
+    final key = _devicePublicKey;
+    final name = _offlineDeviceName;
+    final contact = _offlineContactUri;
+    final config = liveRadioConfig ?? _lastRadioConfig;
+    try {
+      final remaining = await drainForDisconnect(_apiQueueService, _apiService);
+      if (remaining.isEmpty) return;
+      await _offlineSessionService.saveSession(
+        remaining,
+        devicePublicKey: key,
+        deviceName: name,
+        contactUri: contact,
+        radioConfig: config,
+        deviceModel: _manufacturerString,
+        powerLevel: _preferences.powerLevel,
+        appVersion: _appVersion,
+      );
+      logError(
+        'Upload unconfirmed. Saved ${remaining.length} pending records in '
+        'Settings > Data > Offline Sessions. Check the map before retrying.',
+        severity: ErrorSeverity.warning,
+      );
+    } catch (e) {
+      debugError('[APP] Failed to preserve pending uploads: $e');
+      logError('Could not save pending uploads. Some coverage may be missing.');
+    }
+  }
 
   /// Save accumulated offline pings to a session file
   Future<void> _saveOfflineSession() async {

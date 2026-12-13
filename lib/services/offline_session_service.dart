@@ -193,7 +193,9 @@ class OfflineSessionService {
   /// Save sessions to storage
   Future<void> _saveSessions() async {
     final sessionsJson = _sessions.map((s) => jsonEncode(s.toJson())).toList();
-    await _prefs?.setStringList(_sessionsKey, sessionsJson);
+    if (await _prefs?.setStringList(_sessionsKey, sessionsJson) == false) {
+      throw StateError('Failed to store offline sessions');
+    }
     onSessionsUpdated?.call(sessions);
   }
 
@@ -204,14 +206,12 @@ class OfflineSessionService {
         '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
 
     // Check if we already have sessions for today
-    final todaySessions =
-        _sessions.where((s) => s.filename.startsWith(dateStr)).length;
-
-    if (todaySessions == 0) {
-      return '$dateStr.json';
-    } else {
-      return '$dateStr-${todaySessions + 1}.json';
+    final names = _sessions.map((session) => session.filename).toSet();
+    var candidate = '$dateStr.json';
+    for (var suffix = 2; names.contains(candidate); suffix++) {
+      candidate = '$dateStr-$suffix.json';
     }
+    return candidate;
   }
 
   /// Save a new offline session

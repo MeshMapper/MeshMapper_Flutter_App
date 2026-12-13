@@ -1084,13 +1084,17 @@ class ApiQueueService {
   }
 
   // Guard to prevent concurrent RX buffer flushes
-  bool _isFlushing = false;
+  Completer<void>? _rxFlush;
 
   /// Flush RX buffer to main queue
   Future<void> _flushRxBuffer() async {
-    // Return early if buffer is empty or flush already in progress
-    if (_rxBuffer.isEmpty || _isFlushing) return;
-    _isFlushing = true;
+    // A disconnect snapshot must wait for rows already removed from the
+    // buffer but still being written to Hive by the periodic flush.
+    while (_rxFlush != null) {
+      await _rxFlush!.future;
+    }
+    if (_rxBuffer.isEmpty) return;
+    final done = _rxFlush = Completer<void>();
 
     try {
       // Make a copy of the buffer and clear it immediately
@@ -1114,7 +1118,8 @@ class ApiQueueService {
           '[API QUEUE] Flushed ${itemsToFlush.length} RX items from $bufferSize repeaters to queue');
       onQueueUpdated?.call(queueSize);
     } finally {
-      _isFlushing = false;
+      _rxFlush = null;
+      done.complete();
     }
   }
 

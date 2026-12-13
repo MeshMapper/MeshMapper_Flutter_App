@@ -1,6 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:mesh_mapper/services/offline_session_service.dart';
+import 'package:mesh_mapper/providers/app_state_provider.dart'
+    show drainForDisconnect;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -19,7 +24,8 @@ import 'package:mesh_mapper/services/api_service.dart';
 void main() {
   /// An ApiService holding a live session whose /wardrive posts all fail the
   /// way an out-of-coverage phone fails: the socket never connects.
-  Future<({ApiService api, List<String> wardrivePosts})> offlineApi() async {
+  Future<({ApiService api, List<String> wardrivePosts})> offlineApi(
+      {Future<http.Response> Function()? answer}) async {
     final wardrivePosts = <String>[];
     final api = ApiService(client: MockClient((request) async {
       if (request.url.path.endsWith('/auth')) {
@@ -38,6 +44,7 @@ void main() {
         );
       }
       wardrivePosts.add(request.url.path);
+      if (answer != null) return answer();
       throw const SocketException('Network is unreachable');
     }));
 
@@ -60,6 +67,69 @@ void main() {
         repeaterId: '4e',
         externalAntenna: false,
       );
+
+  test('disconnect preserves stranded RX for a manual offline retry', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = OfflineSessionService();
+    await store.init();
+    final harness = await offlineApi();
+    final queue = ApiQueueService(apiService: harness.api);
+    await enqueueRx(queue);
+    final pending = await drainForDisconnect(queue, harness.api);
+    await store.saveSession(pending,
+        devicePublicKey: 'ab' * 32, deviceName: 'Test');
+    await queue.clearOnDisconnect();
+    final reopened = OfflineSessionService();
+    await reopened.init();
+    expect(queue.queueSize, 0);
+    final session = reopened.sessions.single;
+    expect(session.uploaded, isFalse);
+    expect(session.pingCount, 1);
+    expect(session.deviceName, 'Test');
+    expect(session.data['pings'].single['type'], 'RX');
+    expect(harness.wardrivePosts, hasLength(2));
+  });
+
+  test('disconnect does not preserve a batch the server accepted', () async {
+    final harness = await offlineApi(
+        answer: () async => http.Response(jsonEncode({'success': true}), 200));
+    final queue = ApiQueueService(apiService: harness.api);
+    await enqueueRx(queue);
+    expect(await drainForDisconnect(queue, harness.api), isEmpty);
+    expect(queue.queueSize, 0);
+    await queue.clearOnDisconnect();
+  });
+
+  test('disconnect never saves a revoked session for replay', () async {
+    final harness = await offlineApi(
+        answer: () async => http.Response(
+            jsonEncode({
+              'success': false,
+              'reason': 'session_revoked',
+              'sub_reason': 'stationary'
+            }),
+            401));
+    final queue = ApiQueueService(apiService: harness.api);
+    await enqueueRx(queue);
+    expect(await drainForDisconnect(queue, harness.api), isEmpty);
+    expect(harness.api.hasSession, isFalse);
+    await queue.clearOnDisconnect();
+  });
+
+  test('late upload cannot start a new round after the disconnect bound',
+      () async {
+    final late = Completer<http.Response>();
+    final harness = await offlineApi(answer: () => late.future);
+    final queue = ApiQueueService(apiService: harness.api);
+    await enqueueRx(queue);
+    final pending = await drainForDisconnect(queue, harness.api,
+        limit: const Duration(milliseconds: 100));
+    expect(pending, hasLength(1));
+    await queue.clearOnDisconnect();
+    late.complete(http.Response('busy', 503));
+    await queue.waitForUploadToFinish();
+    expect(harness.wardrivePosts, hasLength(1));
+  });
 
   test('an unreachable network must not consume the retry ladder', () async {
     final harness = await offlineApi();
