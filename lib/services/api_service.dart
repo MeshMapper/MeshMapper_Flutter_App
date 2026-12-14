@@ -847,6 +847,7 @@ class ApiService {
         if (who != null) payload['who'] = who;
         payload['ver'] = appVersion ?? 'UNKNOWN';
         if (power != null) {
+          payload['power_dbm'] = outputDbm(power);
           payload['power'] = wirePower(power);
         }
         if (iataCode != null) payload['iata'] = iataCode;

@@ -889,7 +889,7 @@ class MeshCoreConnection {
       if (matchedModel != null) {
         deviceModelMatched = true;
         debugLog(
-            '[CONN] Device identified: ${matchedModel.shortName} (reports ${matchedModel.power}W / ${matchedModel.txPower}dBm)');
+            '[CONN] Device identified: ${matchedModel.shortName} (reports ${matchedModel.powerDbm} dBm, firmware ${matchedModel.txPower} dBm)');
       } else {
         debugLog(
             '[CONN] Device model not recognized - user must manually select power level for reporting');

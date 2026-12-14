@@ -25,7 +25,8 @@ ReportingPower resolveReportingPower({
       savedOverride['powerLevel'] is num &&
       savedOverride['txPower'] is num) {
     return ReportingPower(
-      power: reportingWatts(savedOverride['powerLevel'] as num),
+      power: readOutput(
+          savedOverride['power_dbm'], savedOverride['powerLevel'] as num),
       txPower: (savedOverride['txPower'] as num).toInt(),
       autoSet: false,
       configured: true,

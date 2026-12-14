@@ -1448,7 +1448,7 @@ String buildAllPingsCsv({
 
   if (tx.isNotEmpty) {
     buffer.writeln('--- TX Log ---');
-    buffer.writeln('timestamp,latitude,longitude,power,events');
+    buffer.writeln('timestamp,latitude,longitude,power_dbm,events');
     for (final entry in tx) {
       buffer.writeln(entry.toCsv());
     }

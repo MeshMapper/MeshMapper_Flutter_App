@@ -1,3 +1,4 @@
+import '../utils/reporting_watts.dart';
 import 'scope_log_entry.dart';
 
 /// TX Log Entry
@@ -43,7 +44,7 @@ class TxLogEntry {
     final multiHopStr = multiHopEvents.isEmpty
         ? ''
         : ',MH:${multiHopEvents.map((e) => e.snr != null ? '${e.repeaterId}(${e.snr!.toStringAsFixed(2)})' : '${e.repeaterId}(null)').join(',')}';
-    return '${timestamp.toIso8601String()},$latitude,$longitude,$power,$eventsStr$multiHopStr';
+    return '${timestamp.toIso8601String()},$latitude,$longitude,${outputDbm(power)},$eventsStr$multiHopStr';
   }
 }
 

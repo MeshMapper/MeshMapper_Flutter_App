@@ -479,6 +479,7 @@ class ApiQueueItem extends HiveObject {
         'timestamp': timestamp.millisecondsSinceEpoch ~/ 1000,
         'external_antenna': externalAntenna,
         'power': wirePower(power),
+        if (power != null) 'power_dbm': outputDbm(power!),
         ..._altitudeFields,
         if (autoMode != null) 'auto_mode': autoMode,
         if (radioFreq != null) 'radio_freq': radioFreq,
@@ -498,6 +499,7 @@ class ApiQueueItem extends HiveObject {
           'timestamp': timestamp.millisecondsSinceEpoch ~/ 1000,
           'external_antenna': externalAntenna,
           'power': wirePower(power),
+          if (power != null) 'power_dbm': outputDbm(power!),
           ..._altitudeFields,
           if (autoMode != null) 'auto_mode': autoMode,
           if (radioFreq != null) 'radio_freq': radioFreq,
@@ -521,6 +523,7 @@ class ApiQueueItem extends HiveObject {
             1000, // Unix timestamp in seconds
         'external_antenna': externalAntenna,
         'power': wirePower(power),
+        if (power != null) 'power_dbm': outputDbm(power!),
         ..._altitudeFields,
         if (autoMode != null) 'auto_mode': autoMode,
         if (radioFreq != null) 'radio_freq': radioFreq,
@@ -537,6 +540,7 @@ class ApiQueueItem extends HiveObject {
           timestamp.millisecondsSinceEpoch ~/ 1000, // Unix timestamp in seconds
       'external_antenna': externalAntenna,
       'power': wirePower(power),
+      if (power != null) 'power_dbm': outputDbm(power!),
       // Token-mode TX only. Their presence selects the server's validated path;
       // absence (coords mode / RX) is the unchanged-from-today coords path.
       if (pingCounter != null) 'ping_counter': pingCounter,

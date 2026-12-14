@@ -4984,10 +4984,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     if (resolved.configured) {
       debugLog('[MODEL] Reporting saved override for "$overrideKey": '
-          '${resolved.power}W');
+          '${_preferences.powerDbm} dBm');
     } else if (resolved.autoSet) {
       debugLog(
-          '[MODEL] Reporting ${resolved.power}W for the matched device at auth');
+          '[MODEL] Reporting ${_preferences.powerDbm} dBm for the matched device at auth');
     } else {
       // Unrecognized radio with nothing saved. Carrying the previous device's
       // flags here would both report its wattage and suppress the prompt that
@@ -6871,7 +6871,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         _devicePowerOverrides.containsKey(resolvedName)) {
       final saved = _devicePowerOverrides[resolvedName]!;
       _preferences = _preferences.copyWith(
-        powerLevel: reportingWatts(saved['powerLevel'] as num),
+        powerLevel: readOutput(saved['power_dbm'],saved['powerLevel'] as num),
         txPower: (saved['txPower'] as num).toInt(),
         autoPowerSet: false,
         powerLevelSet: true,
@@ -6879,7 +6879,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _powerRestoredFromDevice = true;
       _savePreferences();
       debugLog(
-          '[APP] Restored power override for "$resolvedName": ${_preferences.powerLevel}W');
+          '[APP] Restored power override for "$resolvedName": ${_preferences.powerDbm} dBm');
       notifyListeners();
     }
 
@@ -11050,7 +11050,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     final uploadVersion = session.appVersion ?? _appVersion;
     debugLog(
         '[OFFLINE] Authenticating for offline upload with device: $deviceName '
-        '(model: $uploadModel, power: ${uploadPower}w, ver: $uploadVersion)');
+        '(model: $uploadModel, power: ${outputDbm(uploadPower)} dBm, ver: $uploadVersion)');
     // Retry the auth on transient network/timeout errors — requestAuth returns null
     // on a TimeoutException. A single slow first request shouldn't abort the upload
     // and surface a misleading "auth failed" (mirrors the batch-upload retry below).
@@ -11391,12 +11391,13 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         preferences.powerLevelSet &&
         !preferences.autoPowerSet) {
       _devicePowerOverrides[deviceName] = {
+        'power_dbm': preferences.powerDbm,
         'powerLevel': preferences.powerLevel,
         'txPower': preferences.txPower,
       };
       _saveDevicePowerOverrides();
       debugLog(
-          '[APP] Saved power override for "$deviceName": ${preferences.powerLevel}W');
+          '[APP] Saved power override for "$deviceName": ${preferences.powerDbm} dBm');
     } else if (deviceName != null && preferences.autoPowerSet) {
       // User re-selected the auto-detected value — clear any saved override
       if (_devicePowerOverrides.remove(deviceName) != null) {

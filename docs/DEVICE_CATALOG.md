@@ -60,7 +60,8 @@ There is exactly one metadata row. `catalog_revision` increments only when a sup
 
 - `id INTEGER PRIMARY KEY`
 - `short_name TEXT NOT NULL`
-- `power REAL NOT NULL`
+- `power_dbm INTEGER` for nominal output
+- `power REAL NOT NULL` for legacy readers
 - `platform TEXT NOT NULL`
 - `tx_power INTEGER NOT NULL`
 - `notes TEXT NOT NULL DEFAULT ''`
@@ -68,7 +69,7 @@ There is exactly one metadata row. `catalog_revision` increments only when a sup
 - `created_at TEXT NOT NULL`
 - `updated_at TEXT NOT NULL`
 
-`power` is reporting metadata and must be finite and greater than zero. `tx_power` is descriptive firmware metadata and is not written to the radio.
+`power_dbm` is the nominal output after amplification. Older catalogues omit it. The compatibility value `power` is in watts and must be finite and greater than zero. `tx_power` is descriptive firmware metadata and is not written to the radio.
 
 ### `device_model_identities`
 
@@ -148,6 +149,7 @@ Successful response:
       "manufacturer": "Seeed Tracker T1000",
       "shortName": "Seeed Tracker T1000",
       "aliases": ["Seeed Tracker T1000-E", "T1000e", "T1000E_OTA"],
+      "power_dbm": 22,
       "power": 0.16,
       "platform": "nrf52",
       "txPower": 22,
@@ -295,7 +297,7 @@ Captured audit metadata may include database IDs and non-secret display names. I
 
 - Server strings follow the shared sanitization rules, and exact maximum lengths are enforced: 160 Unicode scalar values for manufacturer and alias, 160 for short name, 80 for platform, and 2,000 for notes.
 - A manufacturer identity, short name, power, platform, and TX power are required for a supported record. Manufacturer and aliases must normalize to non-empty values.
-- Reporting power must be finite, greater than zero, and no greater than 100. TX power must be an integer from -30 through 100.
+- Reporting power must be an integer from -30 through 50 dBm. Legacy watts must be positive and at most 100. TX power must be an integer from -30 through 100.
 - Manufacturer and alias normalized values are globally unique through `device_model_identities.normalized_value`.
 - Every supported device is limited to 50 aliases, including while disabled. Before any catalog mutation commits, the server serializes the prospective enabled catalog with the production response encoder and next revision. It rejects the mutation unless the result contains 1 through 500 enabled devices and the complete UTF-8 response is no larger than 1,048,576 bytes. This validation occurs inside the same write transaction. Public reads never truncate devices or aliases to fit.
 - Admin mutations that affect multiple rows use one `BEGIN IMMEDIATE` transaction and increment the catalog revision exactly once. Every validation read occurs after the transaction acquires its write lock.

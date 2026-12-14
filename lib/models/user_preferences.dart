@@ -8,7 +8,7 @@ class UserPreferences {
   /// Reporting category shared with the catalog and API (see PowerLevel).
   final double powerLevel;
 
-  /// TX power in dBm (22, 28, 30, 33)
+  /// Legacy firmware metadata. Use powerDbm for reported output.
   final int txPower;
 
   /// External antenna enabled
@@ -258,7 +258,8 @@ class UserPreferences {
   /// Create from JSON (for persistence)
   factory UserPreferences.fromJson(Map<String, dynamic> json) {
     return UserPreferences(
-      powerLevel: reportingWatts(json['powerLevel'] as num? ?? lowReportingWatts),
+      powerLevel: readOutput(
+          json['power_dbm'], json['powerLevel'] as num? ?? lowReportingWatts),
       txPower: (json['txPower'] as int?) ?? 22,
       externalAntenna: (json['externalAntenna'] as bool?) ?? false,
       externalAntennaSet: (json['externalAntennaSet'] as bool?) ?? false,
@@ -288,7 +289,8 @@ class UserPreferences {
         _ => SmartPingDays.defaultDays,
       },
       scopeDiscoveryEnabled: (json['scopeDiscoveryEnabled'] as bool?) ?? false,
-      scopeDiscoveryDays: switch ((json['scopeDiscoveryDays'] as num?)?.toInt()) {
+      scopeDiscoveryDays: switch (
+          (json['scopeDiscoveryDays'] as num?)?.toInt()) {
         null => ScopeDiscoveryDays.defaultDays,
         final int d when d < ScopeDiscoveryDays.min => ScopeDiscoveryDays.min,
         final int d when d > ScopeDiscoveryDays.max => ScopeDiscoveryDays.max,
@@ -377,6 +379,7 @@ class UserPreferences {
   /// Convert to JSON (for persistence)
   Map<String, dynamic> toJson() {
     return {
+      'power_dbm': powerDbm,
       'powerLevel': powerLevel,
       'txPower': txPower,
       'externalAntenna': externalAntenna,
@@ -522,7 +525,8 @@ class UserPreferences {
       smartPingFloodOnly: smartPingFloodOnly ?? this.smartPingFloodOnly,
       smartPingRecentCoverageOnly:
           smartPingRecentCoverageOnly ?? this.smartPingRecentCoverageOnly,
-      scopeDiscoveryEnabled: scopeDiscoveryEnabled ?? this.scopeDiscoveryEnabled,
+      scopeDiscoveryEnabled:
+          scopeDiscoveryEnabled ?? this.scopeDiscoveryEnabled,
       scopeDiscoveryDays: scopeDiscoveryDays ?? this.scopeDiscoveryDays,
       showDeferredMarkers: showDeferredMarkers ?? this.showDeferredMarkers,
       mapAutoFollow: mapAutoFollow ?? this.mapAutoFollow,
@@ -565,6 +569,8 @@ class UserPreferences {
           customApiIncludeContact ?? this.customApiIncludeContact,
     );
   }
+
+  int get powerDbm => outputDbm(powerLevel);
 
   String get powerLevelDisplay => PowerLevel.display(powerLevel);
 
@@ -701,37 +707,32 @@ class UserPreferences {
 
 /// Power level options
 class PowerLevel {
-  static const double low = lowReportingWatts; // ≤22 dBm
+  static const double low = lowReportingWatts; // 22 dBm
   static const double medium = 0.6; // 28 dBm (Heltec V4 boosted)
   static const double high = 1.0; // 30 dBm (1W PA modules)
   static const double veryHigh = 2.0; // 33 dBm (2W PA modules)
 
-  static const List<double> values = [low, medium, high, veryHigh];
+  static double watts(int dbm) => wattsForDbm(dbm);
+  static const dbmOptions = [14, 17, 20, 22, 28, 30, 33];
+  static final values = List<double>.unmodifiable(dbmOptions.map(wattsForDbm));
 
-  // The legacy values are reporting categories. Show nominal output for
-  // each category, not the firmware drive level of an amplified radio.
-  static String display(double level) => switch (level) {
-        low => '≤0.16 W',
-        medium => '0.63 W',
-        high => '1 W',
-        veryHigh => '2 W',
-        _ => '$level W',
-      };
+  static String display(double level) => '${outputDbm(level)} dBm';
 
   static String selectorLabel(double level) {
-    if (!values.contains(level)) return display(level);
-    final prefix = level == low ? '≤' : '';
-    return '$prefix${getTxPower(level)} dBm (${display(level)})';
+    final dbm = outputDbm(level);
+    final equivalent = const {
+      14: '25 mW',
+      17: '50 mW',
+      20: '100 mW',
+      22: '160 mW',
+      28: '630 mW',
+      30: '1 W',
+      33: '2 W'
+    }[dbm];
+    return equivalent == null ? display(level) : '$dbm dBm ($equivalent)';
   }
 
-  /// Get TX power in dBm for a given power level
-  static int getTxPower(double powerLevel) {
-    if (powerLevel == low) return 22;
-    if (powerLevel == medium) return 28;
-    if (powerLevel == high) return 30;
-    if (powerLevel == veryHigh) return 33;
-    return 22; // Default
-  }
+  static int getTxPower(double powerLevel) => outputDbm(powerLevel);
 }
 
 /// Auto-ping interval options

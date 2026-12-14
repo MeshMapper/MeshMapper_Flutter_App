@@ -19,6 +19,20 @@ Map<String, dynamic> validCatalog() => {
     };
 
 void main() {
+  test('amplified output is independent of firmware and legacy watts', () {
+    final json = validCatalog();
+    final radio = (json['devices'] as List).first;
+    radio['txPower'] = 10;
+    radio['power_dbm'] = 28;
+    final device = DeviceCatalog.fromJson(json).devices.single;
+    expect(device.powerDbm, 28);
+    expect(device.power, 0.6);
+    expect(device.txPower, 10);
+    expect(device.toJson()['power_dbm'], 28);
+    radio['power_dbm'] = '28';
+    expect(() => DeviceCatalog.fromJson(json), throwsFormatException);
+  });
+
   test('rejects non-strict scalar types and invalid power values', () {
     final wrongType = validCatalog()..['revision'] = '0';
     expect(() => DeviceCatalog.fromJson(wrongType), throwsFormatException);

@@ -5,6 +5,7 @@ import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:geolocator/geolocator.dart';
 
+import '../utils/reporting_watts.dart';
 import '../models/connection_state.dart';
 import '../models/log_entry.dart';
 import '../models/ping_data.dart';
@@ -1011,7 +1012,10 @@ class PingService {
         debugLog('[PING] Auto TX passed validation, smart ping: '
             '${_smartPingVerdict(position, BankedPingType.tx)}');
       }
-      final txPowerDbm = _connection.deviceModel?.txPower ?? 22;
+      final reported = getPowerLevel?.call();
+      final txPowerDbm = reported == null
+          ? (_connection.deviceModel?.powerDbm ?? 22)
+          : outputDbm(reported);
 
       // Build the on-air body ONCE (same string is used for TxTracker echo
       // correlation AND the actual transmission). Power is sent per-ping in the API.

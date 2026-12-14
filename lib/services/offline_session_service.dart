@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../utils/debug_logger_io.dart';
+import '../utils/reporting_watts.dart';
 import 'server_config.dart';
 
 /// Represents an offline wardriving session stored locally
@@ -60,7 +61,9 @@ class OfflineSession {
       contactUri: json['contactUri'] as String?,
       radioConfig: json['radioConfig'] as String?,
       deviceModel: json['deviceModel'] as String?,
-      powerLevel: (json['powerLevel'] as num?)?.toDouble(),
+      powerLevel: json['powerLevel'] == null
+          ? null
+          : readOutput(json['power_dbm'], json['powerLevel'] as num),
       appVersion: json['appVersion'] as String?,
       uploaded: json['uploaded'] as bool? ?? false,
       placementCounts: (json['placementCounts'] as Map?)
@@ -86,6 +89,7 @@ class OfflineSession {
       'radioConfig': radioConfig,
       'deviceModel': deviceModel,
       'powerLevel': powerLevel,
+      if (powerLevel != null) 'power_dbm': outputDbm(powerLevel!),
       'appVersion': appVersion,
       'uploaded': uploaded,
       'placementCounts': placementCounts,
@@ -248,6 +252,7 @@ class OfflineSessionService {
       if (radioConfig != null) 'radio_config': radioConfig,
       if (deviceModel != null) 'device_model': deviceModel,
       if (powerLevel != null) 'power_level': powerLevel,
+      if (powerLevel != null) 'power_dbm': outputDbm(powerLevel),
       if (appVersion != null) 'app_version': appVersion,
     };
 
@@ -310,6 +315,7 @@ class OfflineSessionService {
         final effectivePowerLevel = powerLevel ?? existing.powerLevel;
         if (effectivePowerLevel != null) {
           updatedData['power_level'] = effectivePowerLevel;
+          updatedData['power_dbm'] = outputDbm(effectivePowerLevel);
         }
         final effectiveAppVersion = appVersion ?? existing.appVersion;
         if (effectiveAppVersion != null) {
@@ -450,15 +456,14 @@ class OfflineSessionService {
       pingCount: pings.length,
     );
     await _saveSessions();
-    debugLog(
-        '[OFFLINE] Replaced pings for $filename: ${pings.length} remain');
+    debugLog('[OFFLINE] Replaced pings for $filename: ${pings.length} remain');
   }
 
   /// Index of the active server's session named [filename], or -1. A
   /// session of another server is never found, so nothing here can read,
   /// change or upload one.
-  int _indexOfOwned(String filename) => _sessions.indexWhere(
-      (s) => s.filename == filename && belongsToActiveServer(s));
+  int _indexOfOwned(String filename) => _sessions
+      .indexWhere((s) => s.filename == filename && belongsToActiveServer(s));
 
   /// Get a session by filename
   OfflineSession? getSession(String filename) {
@@ -468,8 +473,8 @@ class OfflineSessionService {
 
   /// Delete a session
   Future<void> deleteSession(String filename) async {
-    _sessions.removeWhere(
-        (s) => s.filename == filename && belongsToActiveServer(s));
+    _sessions
+        .removeWhere((s) => s.filename == filename && belongsToActiveServer(s));
     await _saveSessions();
     debugLog('[OFFLINE] Deleted session: $filename');
   }

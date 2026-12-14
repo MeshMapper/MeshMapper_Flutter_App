@@ -459,9 +459,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                   onPressed: appState.isCancellingConnect
                       ? null
                       : () => appState.cancelConnect(),
-                  child: Text(appState.isCancellingConnect
-                      ? 'Cancelling'
-                      : 'Cancel'),
+                  child: Text(
+                      appState.isCancellingConnect ? 'Cancelling' : 'Cancel'),
                 ),
               ],
             ],
@@ -1300,14 +1299,24 @@ class _ConnectionScreenState extends State<ConnectionScreen>
     // Only show selection if power has been set (auto or manual)
     final isPowerSet =
         prefs.autoPowerSet || prefs.powerLevelSet || deviceModel != null;
-    final currentPower = isPowerSet ? prefs.powerLevel : null;
+    final currentPower = isPowerSet ? prefs.powerDbm : null;
+    final recommended = deviceModel?.powerDbm;
+    final choices = {
+      ...PowerLevel.dbmOptions,
+      if (recommended != null) recommended,
+      if (currentPower != null) currentPower
+    }.toList()
+      ..sort();
 
     // Helper to handle power selection with confirmation for overrides
-    void selectPower(double value) {
+    void selectPower(int dbm) {
+      final value = dbm == recommended && deviceModel != null
+          ? deviceModel.power
+          : PowerLevel.watts(dbm);
       final isOverride = prefs.autoPowerSet && deviceModel != null;
 
       // Show override confirmation if changing auto-detected power
-      if (isOverride && value != deviceModel.power) {
+      if (isOverride && dbm != recommended) {
         showDialog(
           context: context,
           builder: (context) => AlertDialog(
@@ -1327,7 +1336,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                   appState.updatePreferences(
                     prefs.copyWith(
                       powerLevel: value,
-                      txPower: PowerLevel.getTxPower(value),
+                      txPower: deviceModel.txPower,
                       autoPowerSet: false, // Clear auto flag on override
                       powerLevelSet: true, // Mark as manually overridden
                     ),
@@ -1345,7 +1354,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
         appState.updatePreferences(
           prefs.copyWith(
             powerLevel: value,
-            txPower: PowerLevel.getTxPower(value),
+            txPower: deviceModel?.txPower ?? prefs.txPower,
             autoPowerSet: false,
             powerLevelSet: true, // Mark as manually set
           ),
@@ -1396,8 +1405,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
               ),
 
             // Power level options
-            RadioGroup<double>(
-              groupValue: currentPower ?? -1,
+            RadioGroup<int>(
+              groupValue: currentPower,
               onChanged: (value) {
                 if (value != null) {
                   selectPower(value);
@@ -1405,16 +1414,16 @@ class _ConnectionScreenState extends State<ConnectionScreen>
               },
               child: Column(
                 mainAxisSize: MainAxisSize.min,
-                children: PowerLevel.values.map((power) {
+                children: choices.map((power) {
                   final isSelected = power == currentPower;
-                  final isRecommended =
-                      deviceModel != null && power == deviceModel.power;
+                  final isRecommended = power == recommended;
 
-                  return RadioListTile<double>(
+                  return RadioListTile<int>(
                     title: Row(
                       children: [
                         Flexible(
-                            child: Text(PowerLevel.selectorLabel(power))),
+                            child: Text(PowerLevel.selectorLabel(
+                                PowerLevel.watts(power)))),
                         if (isRecommended) ...[
                           const SizedBox(width: 8),
                           const Icon(Icons.check_circle,

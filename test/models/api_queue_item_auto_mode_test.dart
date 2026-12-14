@@ -98,6 +98,7 @@ void main() {
         'timestamp': _ts,
         'external_antenna': true,
         'power': '0.16w',
+        'power_dbm': 22,
       });
 
       final trace = ApiQueueItem.fromTrace(

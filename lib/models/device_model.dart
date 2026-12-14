@@ -7,6 +7,7 @@ class DeviceModel {
   final String shortName;
   final List<String> aliases;
   final double power;
+  int get powerDbm => outputDbm(power);
   final String platform;
   final int txPower;
   final String notes;
@@ -53,7 +54,15 @@ class DeviceModel {
       manufacturer: manufacturer,
       shortName: shortName,
       aliases: aliases.cast<String>(),
-      power: reportingWatts(power),
+      power: readOutput(
+          json['power_dbm'] ??
+              (power <= 0.3 &&
+                      txPower == 20 &&
+                      const ['Heltec V2', 'LILYGO T-LoRa V2.1']
+                          .contains(shortName)
+                  ? 20
+                  : null),
+          power),
       platform: platform,
       txPower: txPower,
       notes: notes,
@@ -66,6 +75,7 @@ class DeviceModel {
         'shortName': shortName,
         'aliases': aliases,
         'power': power,
+        'power_dbm': outputDbm(power),
         'platform': platform,
         'txPower': txPower,
         'notes': notes,

@@ -10,7 +10,8 @@ void main() {
     expect(wirePower(1), '1.0w');
     expect(wirePower(null), isNull);
     final old = {'power': '0.3w', 'type': 'RX'};
-    expect(offlinePowerRow(old), {'power': '0.16w', 'type': 'RX'});
+    expect(offlinePowerRow(old),
+        {'power': '0.16w', 'power_dbm': 22, 'type': 'RX'});
     expect(old['power'], '0.3w');
     expect(offlinePowerRow({'type': 'DEFER'}), {'type': 'DEFER'});
   });
@@ -18,10 +19,13 @@ void main() {
   test('radio labels show nominal output without changing reporting values',
       () {
     final labels = {
-      0.16: ('≤0.16 W', '≤22 dBm (≤0.16 W)', 22),
-      0.6: ('0.63 W', '28 dBm (0.63 W)', 28),
-      1.0: ('1 W', '30 dBm (1 W)', 30),
-      2.0: ('2 W', '33 dBm (2 W)', 33),
+      0.025: ('14 dBm', '14 dBm (25 mW)', 14),
+      0.05: ('17 dBm', '17 dBm (50 mW)', 17),
+      0.1: ('20 dBm', '20 dBm (100 mW)', 20),
+      0.16: ('22 dBm', '22 dBm (160 mW)', 22),
+      0.6: ('28 dBm', '28 dBm (630 mW)', 28),
+      1.0: ('30 dBm', '30 dBm (1 W)', 30),
+      2.0: ('33 dBm', '33 dBm (2 W)', 33),
     };
     expect(PowerLevel.values, labels.keys.toList());
     for (final entry in labels.entries) {
@@ -30,6 +34,17 @@ void main() {
       expect(prefs.powerLevelDisplayWithDbm, entry.value.$2);
       expect(prefs.toJson()['powerLevel'], entry.key);
       expect(PowerLevel.getTxPower(entry.key), entry.value.$3);
+    }
+  });
+
+  test('reported output takes precedence over old watts and firmware', () {
+    final prefs = UserPreferences.fromJson(
+        {'power_dbm': 28, 'powerLevel': 0.16, 'txPower': 10});
+    expect(prefs.powerDbm, 28);
+    expect(prefs.txPower, 10);
+    expect(prefs.toJson()['power_dbm'], 28);
+    for (final dbm in PowerLevel.dbmOptions) {
+      expect(outputDbm(wattsForDbm(dbm)), dbm);
     }
   });
 
@@ -44,7 +59,7 @@ void main() {
 
   test('custom catalog power is not mapped to the default category', () {
     const prefs = UserPreferences(powerLevel: 0.25);
-    expect(prefs.powerLevelDisplay, '0.25 W');
-    expect(prefs.powerLevelDisplayWithDbm, '0.25 W');
+    expect(prefs.powerLevelDisplay, '24 dBm');
+    expect(prefs.powerLevelDisplayWithDbm, '24 dBm');
   });
 }
