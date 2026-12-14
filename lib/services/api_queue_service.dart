@@ -1720,7 +1720,12 @@ class ApiQueueService {
   /// while still reporting success, so the ping is lost either way. Preserving
   /// it only buys a wire_tag_mismatch warn. RX/DISC/TRACE carry no tag and are
   /// preserved exactly as before.
-  Future<List<Map<String, dynamic>>> extractAllAsJson() async {
+  Future<List<Map<String, dynamic>>> extractAllAsJson() async =>
+      (await disconnectSnapshot()).pending;
+
+  /// Count excluded TX and collect replayable rows from the same queue snapshot.
+  Future<({List<Map<String, dynamic>> pending, int tagged})>
+      disconnectSnapshot() async {
     // Flush RX buffer first so all items are in the main queue
     await _flushRxBuffer();
 
@@ -1730,8 +1735,6 @@ class ApiQueueService {
     );
 
     final allItems = [...hiveItems, ..._memoryQueue];
-
-    if (allItems.isEmpty) return [];
 
     final deliverable = allItems.where((i) => !i.hasWireTag).toList();
     final skipped = allItems.length - deliverable.length;
@@ -1746,8 +1749,11 @@ class ApiQueueService {
     // every other row here (a stable partition): the server records a
     // batch's DISC-heard keys before it checks any SCOPES in it, and this
     // snapshot becomes a fresh offline session that re-uploads in chunks.
-    return orderDiscBeforeScopes(
-        deliverable.map((item) => item.toApiJson()).toList());
+    return (
+      pending: orderDiscBeforeScopes(
+          deliverable.map((item) => item.toApiJson()).toList()),
+      tagged: skipped,
+    );
   }
 
   /// Dispose of resources

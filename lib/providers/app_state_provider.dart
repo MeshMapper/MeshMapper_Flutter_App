@@ -255,7 +255,7 @@ Future<bool> uploadQueueBounded(
 /// A completed request can still leave a queue (no route, server backoff,
 /// retry delay or more than five batches). Only the queue knows what remains.
 /// A timeout does not cancel its Future, so stop it from starting another round.
-Future<List<Map<String, dynamic>>> drainForDisconnect(
+Future<({List<Map<String, dynamic>> pending, int tagged})> drainForDisconnect(
   ApiQueueService queue,
   ApiService api, {
   Duration limit = disconnectQueueUploadTimeout,
@@ -264,7 +264,8 @@ Future<List<Map<String, dynamic>>> drainForDisconnect(
   final session = api.sessionId;
   bool ownsQueue() => generation == queue.generation &&
       session != null && session == api.sessionId;
-  if (!ownsQueue()) return [];
+  const empty = (pending: <Map<String, dynamic>>[], tagged: 0);
+  if (!ownsQueue()) return empty;
   queue.pauseScheduledUploads();
   var finished = false;
   await uploadQueueBounded(() async {
@@ -278,9 +279,9 @@ Future<List<Map<String, dynamic>>> drainForDisconnect(
     }
   }, limit: limit);
   finished = true;
-  if (!ownsQueue()) return [];
-  final pending = await queue.extractAllAsJson();
-  return ownsQueue() ? pending : [];
+  if (!ownsQueue()) return empty;
+  final snapshot = await queue.disconnectSnapshot();
+  return ownsQueue() ? snapshot : empty;
 }
 
 /// Seconds before the next zone check after [failures] checks in a row got no
@@ -10811,7 +10812,15 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     final contact = _offlineContactUri;
     final config = liveRadioConfig ?? _lastRadioConfig;
     try {
-      final remaining = await drainForDisconnect(_apiQueueService, _apiService);
+      final result = await drainForDisconnect(_apiQueueService, _apiService);
+      if (result.tagged > 0) {
+        logError(
+          'Upload unconfirmed for ${result.tagged} tagged TX ping(s). '
+          'They cannot be retried offline. Check the map.',
+          severity: ErrorSeverity.warning,
+        );
+      }
+      final remaining = result.pending;
       if (remaining.isEmpty) return;
       await _offlineSessionService.saveSession(
         remaining,

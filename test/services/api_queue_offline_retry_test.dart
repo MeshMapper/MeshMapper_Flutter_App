@@ -68,6 +68,28 @@ void main() {
         externalAntenna: false,
       );
 
+  for (final includeRx in [false, true]) {
+    test('disconnect reports unconfirmed tagged TX with RX=$includeRx',
+        () async {
+      final harness = await offlineApi();
+      final queue = ApiQueueService(apiService: harness.api);
+      await queue.enqueueTx(
+        latitude: 45,
+        longitude: -75,
+        heardRepeats: '4e',
+        timestamp: 1750000000,
+        externalAntenna: false,
+        pingCounter: 1,
+        wireTag: 'MM:sample',
+      );
+      if (includeRx) await enqueueRx(queue);
+      final result = await drainForDisconnect(queue, harness.api);
+      expect(result.tagged, 1);
+      expect(result.pending.map((row) => row['type']), includeRx ? ['RX'] : []);
+      await queue.clearOnDisconnect();
+    });
+  }
+
   test('disconnect preserves stranded RX for a manual offline retry', () async {
     SharedPreferences.setMockInitialValues({});
     final store = OfflineSessionService();
@@ -75,7 +97,8 @@ void main() {
     final harness = await offlineApi();
     final queue = ApiQueueService(apiService: harness.api);
     await enqueueRx(queue);
-    final pending = await drainForDisconnect(queue, harness.api);
+    final (:pending, :tagged) = await drainForDisconnect(queue, harness.api);
+    expect(tagged, 0);
     await store.saveSession(pending,
         devicePublicKey: 'ab' * 32, deviceName: 'Test');
     await queue.clearOnDisconnect();
@@ -95,7 +118,9 @@ void main() {
         answer: () async => http.Response(jsonEncode({'success': true}), 200));
     final queue = ApiQueueService(apiService: harness.api);
     await enqueueRx(queue);
-    expect(await drainForDisconnect(queue, harness.api), isEmpty);
+    final result = await drainForDisconnect(queue, harness.api);
+    expect(result.pending, isEmpty);
+    expect(result.tagged, 0);
     expect(queue.queueSize, 0);
     await queue.clearOnDisconnect();
   });
@@ -111,7 +136,9 @@ void main() {
             401));
     final queue = ApiQueueService(apiService: harness.api);
     await enqueueRx(queue);
-    expect(await drainForDisconnect(queue, harness.api), isEmpty);
+    final result = await drainForDisconnect(queue, harness.api);
+    expect(result.pending, isEmpty);
+    expect(result.tagged, 0);
     expect(harness.api.hasSession, isFalse);
     await queue.clearOnDisconnect();
   });
@@ -122,8 +149,9 @@ void main() {
     final harness = await offlineApi(answer: () => late.future);
     final queue = ApiQueueService(apiService: harness.api);
     await enqueueRx(queue);
-    final pending = await drainForDisconnect(queue, harness.api,
+    final (:pending, :tagged) = await drainForDisconnect(queue, harness.api,
         limit: const Duration(milliseconds: 100));
+    expect(tagged, 0);
     expect(pending, hasLength(1));
     await queue.clearOnDisconnect();
     late.complete(http.Response('busy', 503));
