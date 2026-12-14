@@ -4,7 +4,7 @@ import '../utils/public_key.dart';
 /// User preferences for wardriving configuration
 /// Reference: Settings in wardrive.js
 class UserPreferences {
-  /// Power level in watts (0.3, 0.6, 1.0, 2.0)
+  /// Reporting category shared with the catalog and API (see PowerLevel).
   final double powerLevel;
 
   /// TX power in dBm (22, 28, 30, 33)
@@ -565,19 +565,9 @@ class UserPreferences {
     );
   }
 
-  /// Get power level display string (for main settings)
-  String get powerLevelDisplay {
-    return '${powerLevel.toStringAsFixed(1)} W';
-  }
+  String get powerLevelDisplay => PowerLevel.display(powerLevel);
 
-  /// Get power level display string with dBm (for selector dialog)
-  String get powerLevelDisplayWithDbm {
-    if (powerLevel == 0.3) return '≤22dBm (0.3W)';
-    if (powerLevel == 0.6) return '28dBm (0.6W)';
-    if (powerLevel == 1.0) return '30dBm (1.0W)';
-    if (powerLevel == 2.0) return '33dBm (2.0W)';
-    return '$powerLevel W';
-  }
+  String get powerLevelDisplayWithDbm => PowerLevel.selectorLabel(powerLevel);
 
   /// Get auto-ping interval display string
   String get autoPingIntervalDisplay {
@@ -716,6 +706,22 @@ class PowerLevel {
   static const double veryHigh = 2.0; // 33 dBm (2W PA modules)
 
   static const List<double> values = [low, medium, high, veryHigh];
+
+  // The legacy values are reporting categories. Show nominal output for
+  // each category, not the firmware drive level of an amplified radio.
+  static String display(double level) => switch (level) {
+        low => '≤0.16 W',
+        medium => '0.63 W',
+        high => '1 W',
+        veryHigh => '2 W',
+        _ => '$level W',
+      };
+
+  static String selectorLabel(double level) {
+    if (!values.contains(level)) return display(level);
+    final prefix = level == low ? '≤' : '';
+    return '$prefix${getTxPower(level)} dBm (${display(level)})';
+  }
 
   /// Get TX power in dBm for a given power level
   static int getTxPower(double powerLevel) {

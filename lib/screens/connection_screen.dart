@@ -858,7 +858,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
         borderRadius: BorderRadius.circular(4),
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 2),
-          child: Row(
+          child: Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               const SizedBox(
                 width: 120,
@@ -1313,8 +1314,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
             title: const Text('Override Auto-Detected Power?'),
             content: Text(
               'This device was auto-detected as "${deviceModel.shortName}" '
-              'which reports ${deviceModel.power}W.\n\n'
-              'Are you sure you want to report ${value}W instead?',
+              'which reports ${PowerLevel.display(deviceModel.power)}.\n\n'
+              'Are you sure you want to report ${PowerLevel.display(value)} instead?',
             ),
             actions: [
               TextButton(
@@ -1356,6 +1357,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: const Text('Select Power Level'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1384,8 +1386,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                     Expanded(
                       child: Text(
                         prefs.autoPowerSet
-                            ? 'Auto-detected: ${deviceModel.shortName} ${deviceModel.power}W'
-                            : 'Override active \u2014 ${deviceModel.shortName} auto-detects as ${deviceModel.power}W',
+                            ? 'Auto-detected: ${deviceModel.shortName} ${PowerLevel.display(deviceModel.power)}'
+                            : 'Override active \u2014 ${deviceModel.shortName} auto-detects as ${PowerLevel.display(deviceModel.power)}',
                         style: const TextStyle(fontSize: 12),
                       ),
                     ),
@@ -1408,14 +1410,11 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                   final isRecommended =
                       deviceModel != null && power == deviceModel.power;
 
-                  // Create a temp preferences object to get the display string with dBm
-                  final tempPrefs = UserPreferences(powerLevel: power);
-
                   return RadioListTile<double>(
                     title: Row(
                       children: [
                         Flexible(
-                            child: Text(tempPrefs.powerLevelDisplayWithDbm)),
+                            child: Text(PowerLevel.selectorLabel(power))),
                         if (isRecommended) ...[
                           const SizedBox(width: 8),
                           const Icon(Icons.check_circle,
