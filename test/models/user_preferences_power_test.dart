@@ -10,8 +10,9 @@ void main() {
     expect(wirePower(1), '1.0w');
     expect(wirePower(null), isNull);
     final old = {'power': '0.3w', 'type': 'RX'};
-    expect(offlinePowerRow(old),
-        {'power': '0.16w', 'power_dbm': 22, 'type': 'RX'});
+    expect(offlinePowerRow(old), {'power': '0.16w', 'type': 'RX'});
+    expect(offlinePowerRow({'power': '0.16w', 'power_dbm': 22}),
+        {'power': '0.16w', 'power_dbm': 22});
     expect(old['power'], '0.3w');
     expect(offlinePowerRow({'type': 'DEFER'}), {'type': 'DEFER'});
   });

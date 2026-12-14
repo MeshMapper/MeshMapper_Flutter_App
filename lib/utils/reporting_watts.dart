@@ -50,7 +50,10 @@ Map<String, dynamic> offlinePowerRow(Map row) {
           '$value'.trim().toLowerCase().replaceFirst(RegExp(r'w$'), ''));
   if (watts != null && watts.isFinite && watts > 0 && watts <= 100) {
     copy['power'] = wirePower(reportingWatts(watts));
-    copy['power_dbm'] ??= outputDbm(watts);
+    // An older low-power category only meant up to 22 dBm.
+    if (reportingWatts(watts) != lowReportingWatts) {
+      copy['power_dbm'] ??= outputDbm(watts);
+    }
   }
   return copy;
 }
