@@ -1,3 +1,4 @@
+import '../utils/reporting_watts.dart';
 import '../models/device_model.dart';
 
 /// The reporting values selected for one connected radio.
@@ -24,7 +25,7 @@ ReportingPower resolveReportingPower({
       savedOverride['powerLevel'] is num &&
       savedOverride['txPower'] is num) {
     return ReportingPower(
-      power: (savedOverride['powerLevel'] as num).toDouble(),
+      power: reportingWatts(savedOverride['powerLevel'] as num),
       txPower: (savedOverride['txPower'] as num).toInt(),
       autoSet: false,
       configured: true,
@@ -32,7 +33,7 @@ ReportingPower resolveReportingPower({
   }
   if (model != null) {
     return ReportingPower(
-      power: model.power,
+      power: reportingWatts(model.power),
       txPower: model.txPower,
       autoSet: true,
       configured: false,

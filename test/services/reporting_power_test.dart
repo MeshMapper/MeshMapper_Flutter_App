@@ -16,10 +16,20 @@ final modelB = DeviceModel(
 void main() {
   test('a recognized offline radio replaces the prior radio override', () {
     final power = resolveReportingPower(model: modelB);
-    expect(power.power, 0.3);
+    expect(power.power, 0.16);
     expect(power.txPower, 22);
     expect(power.autoSet, isTrue);
     expect(power.configured, isFalse);
+  });
+
+  test('an old 22 dBm override keeps its selection after upgrading', () {
+    final power = resolveReportingPower(
+      model: null,
+      savedOverride: {'powerLevel': 0.3, 'txPower': 22},
+    );
+    expect(power.power, 0.16);
+    expect(power.txPower, 22);
+    expect(power.configured, isTrue);
   });
 
   test('a saved override wins over catalog defaults in every connection mode',

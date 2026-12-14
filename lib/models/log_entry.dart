@@ -6,7 +6,7 @@ class TxLogEntry {
   final DateTime timestamp;
   final double latitude;
   final double longitude;
-  final double power; // Power in watts (0.3, 0.6, 1.0, 2.0)
+  final double power; // Power in watts (0.16, 0.6, 1.0, 2.0)
   final List<RxEvent> events; // Direct 1-hop repeaters that heard this ping
   final List<MultiHopEchoEvent> multiHopEvents; // Multi-hop echoes (2+ hops)
 

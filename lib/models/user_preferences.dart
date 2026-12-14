@@ -1,3 +1,4 @@
+import '../utils/reporting_watts.dart';
 import '../utils/gps_marker_colors.dart';
 import '../utils/public_key.dart';
 
@@ -197,7 +198,7 @@ class UserPreferences {
   final bool customApiIncludeContact;
 
   const UserPreferences({
-    this.powerLevel = 0.3,
+    this.powerLevel = lowReportingWatts,
     this.txPower = 22,
     this.externalAntenna = false,
     this.externalAntennaSet = false,
@@ -257,7 +258,7 @@ class UserPreferences {
   /// Create from JSON (for persistence)
   factory UserPreferences.fromJson(Map<String, dynamic> json) {
     return UserPreferences(
-      powerLevel: (json['powerLevel'] as num?)?.toDouble() ?? 0.3,
+      powerLevel: reportingWatts(json['powerLevel'] as num? ?? lowReportingWatts),
       txPower: (json['txPower'] as int?) ?? 22,
       externalAntenna: (json['externalAntenna'] as bool?) ?? false,
       externalAntennaSet: (json['externalAntennaSet'] as bool?) ?? false,
@@ -700,7 +701,7 @@ class UserPreferences {
 
 /// Power level options
 class PowerLevel {
-  static const double low = 0.3; // 22-24 dBm (standard devices)
+  static const double low = lowReportingWatts; // ≤22 dBm
   static const double medium = 0.6; // 28 dBm (Heltec V4 boosted)
   static const double high = 1.0; // 30 dBm (1W PA modules)
   static const double veryHigh = 2.0; // 33 dBm (2W PA modules)

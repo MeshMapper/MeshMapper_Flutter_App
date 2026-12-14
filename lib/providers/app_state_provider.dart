@@ -16,6 +16,7 @@ import 'package:share_plus/share_plus.dart' show SharePlus, ShareParams, XFile;
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../utils/reporting_watts.dart';
 import '../debug/store_capture.dart';
 import '../models/connection_state.dart';
 import '../models/device_model.dart';
@@ -6870,7 +6871,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         _devicePowerOverrides.containsKey(resolvedName)) {
       final saved = _devicePowerOverrides[resolvedName]!;
       _preferences = _preferences.copyWith(
-        powerLevel: (saved['powerLevel'] as num).toDouble(),
+        powerLevel: reportingWatts(saved['powerLevel'] as num),
         txPower: (saved['txPower'] as num).toInt(),
         autoPowerSet: false,
         powerLevelSet: true,
@@ -6878,7 +6879,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _powerRestoredFromDevice = true;
       _savePreferences();
       debugLog(
-          '[APP] Restored power override for "$resolvedName": ${saved['powerLevel']}W');
+          '[APP] Restored power override for "$resolvedName": ${_preferences.powerLevel}W');
       notifyListeners();
     }
 
@@ -11003,7 +11004,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // Check if session has pings
     final sessionData = session.data;
     final pings = (sessionData['pings'] as List<dynamic>?)
-        ?.map((p) => Map<String, dynamic>.from(p as Map))
+        ?.map((p) => offlinePowerRow(p as Map))
         .toList();
 
     if (pings == null || pings.isEmpty) {
@@ -11045,7 +11046,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // matches a live session (feature parity); fall back to current values for legacy
     // sessions saved before these fields were captured.
     final uploadModel = session.deviceModel ?? 'Offline Upload';
-    final uploadPower = session.powerLevel ?? _preferences.powerLevel;
+    final uploadPower = reportingWatts(session.powerLevel ?? _preferences.powerLevel);
     final uploadVersion = session.appVersion ?? _appVersion;
     debugLog(
         '[OFFLINE] Authenticating for offline upload with device: $deviceName '

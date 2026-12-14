@@ -44,7 +44,7 @@ Every ping object contains a `type` field that determines which additional field
 | `altitude_ref` | `string\|absent` | The reference `altitude` is measured from: `"msl"` (above mean sea level) or `"ellipsoid"` (above the WGS84 ellipsoid). The two differ by the local geoid separation, tens of meters in most places. iPhones always send `msl`; Android phones send `ellipsoid` below Android 14 and either on Android 14 and later, whichever the fix carried. Always present beside `altitude`. |
 | `altitude_acc` | `integer\|absent` | Vertical accuracy of the fix in whole meters, about one standard deviation. Present only beside `altitude` and only when the phone knew it. |
 | `radio_freq` | `string\|absent` | The radio configuration the item was recorded under, as `freqMHz,bwKHz,SF,CR` (e.g. `"910.525,62.5,7,5"`). Absent when the radio did not report its parameters. Present on every type, `DEFER` included. |
-| `power` | `string\|null` | Radio TX power formatted as `"X.Xw"` (e.g., `"0.3w"`, `"1.0w"`, `"2.0w"`). Null if unavailable. |
+| `power` | `string\|null` | Radio TX power in watts with a `w` suffix and variable decimal precision (e.g., `"0.16w"`, `"1.0w"`, `"2.0w"`). Older apps report the ≤22 dBm category as `"0.3w"`. Null if unavailable. |
 | `contact` | `string\|absent` | First 8 hex chars of the wardriver's MeshCore device public key (e.g., `"D873B1F2"`). Only present when the user enables "Include Contact Key" in settings. Useful for cross-referencing with MQTT observer data. |
 | `iata` | `string\|absent` | MeshMapper zone code (e.g., `"RDU"`, `"MSP"`, `"YOW"`). The wardriver's current zone, or the last zone the app saved when there is no current one. On an offline session upload, it is the zone the upload was made from, for the whole chunk, not where each ping was recorded. |
 
@@ -77,7 +77,7 @@ Echoes that reached the user through more than one repeater are not in `heard_re
   "heard_repeats": "4E(12.25),77(8.50)",
   "timestamp": 1768762843,
   "external_antenna": false,
-  "power": "0.3w",
+  "power": "0.16w",
   "ping_counter": 42,
   "wire_tag": "MM:Ab3dEf9hIj",
   "contact": "D873B1F2",
@@ -100,7 +100,7 @@ Echoes that reached the user through more than one repeater are not in `heard_re
   "heard_repeats": "None",
   "timestamp": 1768762873,
   "external_antenna": false,
-  "power": "0.3w",
+  "power": "0.16w",
   "ping_counter": 43,
   "wire_tag": "MM:Kl2mNo4pQr",
   "contact": "D873B1F2",
@@ -127,7 +127,7 @@ A passively observed mesh packet from a nearby repeater, or a TX echo that reach
   "heard_repeats": "4E(12.00)",
   "timestamp": 1768762900,
   "external_antenna": false,
-  "power": "0.3w",
+  "power": "0.16w",
   "contact": "D873B1F2",
   "iata": "YOW"
 }
@@ -214,7 +214,7 @@ Only traces the repeater answered are sent.
   "remote_snr": 8.25,
   "timestamp": 1768763010,
   "external_antenna": false,
-  "power": "0.3w",
+  "power": "0.16w",
   "contact": "D873B1F2",
   "iata": "YOW"
 }
@@ -296,7 +296,7 @@ A forwarded batch can mix all the ping types above. `DEFER` items only appear wh
       "heard_repeats": "4E(12.25),77(8.50)",
       "timestamp": 1768762843,
       "external_antenna": false,
-      "power": "0.3w",
+      "power": "0.16w",
       "ping_counter": 42,
       "wire_tag": "MM:Ab3dEf9hIj",
       "contact": "D873B1F2",
@@ -310,7 +310,7 @@ A forwarded batch can mix all the ping types above. `DEFER` items only appear wh
       "heard_repeats": "4E(12.00)",
       "timestamp": 1768762900,
       "external_antenna": false,
-      "power": "0.3w",
+      "power": "0.16w",
       "contact": "D873B1F2",
       "iata": "YOW"
     }
@@ -341,7 +341,7 @@ A forwarded batch can mix all the ping types above. `DEFER` items only appear wh
       "heard_repeats": "77(9.75)",
       "timestamp": 1768762941,
       "external_antenna": false,
-      "power": "0.3w",
+      "power": "0.16w",
       "contact": "D873B1F2",
       "iata": "YOW"
     }

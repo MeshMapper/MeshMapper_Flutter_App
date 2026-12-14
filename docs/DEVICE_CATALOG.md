@@ -148,7 +148,7 @@ Successful response:
       "manufacturer": "Seeed Tracker T1000",
       "shortName": "Seeed Tracker T1000",
       "aliases": ["Seeed Tracker T1000-E", "T1000e", "T1000E_OTA"],
-      "power": 0.3,
+      "power": 0.16,
       "platform": "nrf52",
       "txPower": 22,
       "notes": "Seeed Tracker T1000"

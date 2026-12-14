@@ -1,5 +1,6 @@
 import 'package:hive/hive.dart';
 
+import '../utils/reporting_watts.dart';
 part 'ping_data.g.dart';
 
 /// Type of ping (TX = transmitted, RX = received from repeater)
@@ -50,8 +51,8 @@ class TxPing {
   String toMessageFormat({double? powerWatts}) {
     final coordsStr =
         '${latitude.toStringAsFixed(5)}, ${longitude.toStringAsFixed(5)}';
-    final pw = powerWatts ?? 0.3; // Default to 0.3w if not provided
-    return '@[MapperBot] $coordsStr [${pw.toStringAsFixed(1)}w]';
+    final pw = wirePower(powerWatts ?? lowReportingWatts);
+    return '@[MapperBot] $coordsStr [$pw]';
   }
 
   Map<String, dynamic> toApiJson() {

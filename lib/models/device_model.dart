@@ -1,3 +1,5 @@
+import '../utils/reporting_watts.dart';
+
 /// A device record from the public server-managed catalog.
 class DeviceModel {
   final int id;
@@ -51,7 +53,7 @@ class DeviceModel {
       manufacturer: manufacturer,
       shortName: shortName,
       aliases: aliases.cast<String>(),
-      power: power.toDouble(),
+      power: reportingWatts(power),
       platform: platform,
       txPower: txPower,
       notes: notes,

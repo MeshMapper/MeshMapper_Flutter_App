@@ -1,5 +1,6 @@
 import 'package:hive/hive.dart';
 
+import '../utils/reporting_watts.dart';
 import '../utils/public_key.dart';
 
 part 'api_queue_item.g.dart';
@@ -54,7 +55,7 @@ class ApiQueueItem extends HiveObject {
   @HiveField(14)
   final bool externalAntenna;
 
-  /// Radio power in watts (e.g., 0.3, 1.0, 2.0) — included in every API post
+  /// Radio power in watts (e.g., 0.16, 1.0, 2.0) — included in every API post
   @HiveField(15)
   final double? power;
 
@@ -477,7 +478,7 @@ class ApiQueueItem extends HiveObject {
         'remote_snr': parts.length > 3 ? double.tryParse(parts[3]) : null,
         'timestamp': timestamp.millisecondsSinceEpoch ~/ 1000,
         'external_antenna': externalAntenna,
-        'power': power != null ? '${power!.toStringAsFixed(1)}w' : null,
+        'power': wirePower(power),
         ..._altitudeFields,
         if (autoMode != null) 'auto_mode': autoMode,
         if (radioFreq != null) 'radio_freq': radioFreq,
@@ -496,7 +497,7 @@ class ApiQueueItem extends HiveObject {
           'repeater_id': 'None',
           'timestamp': timestamp.millisecondsSinceEpoch ~/ 1000,
           'external_antenna': externalAntenna,
-          'power': power != null ? '${power!.toStringAsFixed(1)}w' : null,
+          'power': wirePower(power),
           ..._altitudeFields,
           if (autoMode != null) 'auto_mode': autoMode,
           if (radioFreq != null) 'radio_freq': radioFreq,
@@ -519,7 +520,7 @@ class ApiQueueItem extends HiveObject {
         'timestamp': timestamp.millisecondsSinceEpoch ~/
             1000, // Unix timestamp in seconds
         'external_antenna': externalAntenna,
-        'power': power != null ? '${power!.toStringAsFixed(1)}w' : null,
+        'power': wirePower(power),
         ..._altitudeFields,
         if (autoMode != null) 'auto_mode': autoMode,
         if (radioFreq != null) 'radio_freq': radioFreq,
@@ -535,7 +536,7 @@ class ApiQueueItem extends HiveObject {
       'timestamp':
           timestamp.millisecondsSinceEpoch ~/ 1000, // Unix timestamp in seconds
       'external_antenna': externalAntenna,
-      'power': power != null ? '${power!.toStringAsFixed(1)}w' : null,
+      'power': wirePower(power),
       // Token-mode TX only. Their presence selects the server's validated path;
       // absence (coords mode / RX) is the unchanged-from-today coords path.
       if (pingCounter != null) 'ping_counter': pingCounter,

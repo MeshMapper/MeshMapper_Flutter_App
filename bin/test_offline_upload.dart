@@ -82,7 +82,7 @@ List<Map<String, dynamic>> generateTestItems(
         'heard_repeats': 'ff(0.0)',
         'timestamp': timestamp,
         'external_antenna': true,
-        'power': '0.3w',
+        'power': '0.16w',
       });
     } else {
       items.add({
@@ -99,7 +99,7 @@ List<Map<String, dynamic>> generateTestItems(
             '0000000000000000000000000000000000000000000000000000000000000000',
         'timestamp': timestamp,
         'external_antenna': true,
-        'power': '0.3w',
+        'power': '0.16w',
       });
     }
   }
@@ -125,7 +125,7 @@ Future<Map<String, dynamic>?> authenticate({
     'offline_mode': true,
     'who': who,
     'ver': testVersion,
-    'power': '0.3w',
+    'power': '0.16w',
     'model': testModel,
     'coords': {
       'lat': lat,

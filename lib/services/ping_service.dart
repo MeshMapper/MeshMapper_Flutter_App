@@ -224,7 +224,7 @@ class PingService {
   /// Callback to get the external antenna value for API payloads
   bool Function()? getExternalAntenna;
 
-  /// Callback to get the power level in watts (0.3, 0.6, 1.0, 2.0) from user preferences
+  /// Callback to get the power level in watts (0.16, 0.6, 1.0, 2.0) from user preferences
   double Function()? getPowerLevel;
 
   /// Smart Pinging: whether the cell under a fix already has recent coverage

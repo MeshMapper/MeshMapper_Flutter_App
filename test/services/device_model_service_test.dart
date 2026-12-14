@@ -224,7 +224,7 @@ void main() {
     await service.refreshFuture;
     expect(fetches, 1);
 
-    expect((await service.resolveForConnection('Tracker'))?.power, 0.3);
+    expect((await service.resolveForConnection('Tracker'))?.power, 0.16);
     expect(fetches, 1);
   });
 
@@ -247,7 +247,7 @@ void main() {
       // No storage is the same failure class as a refused write: the fetched
       // catalog still has to reach memory or the radio is unrecognized.
       expect(service.catalog?.revision, 2);
-      expect((await service.resolveForConnection('Tracker'))?.power, 0.3);
+      expect((await service.resolveForConnection('Tracker'))?.power, 0.16);
     });
   }
 

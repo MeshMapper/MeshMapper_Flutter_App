@@ -97,7 +97,7 @@ void main() {
         'heard_repeats': '4e(12.25)',
         'timestamp': _ts,
         'external_antenna': true,
-        'power': '0.3w',
+        'power': '0.16w',
       });
 
       final trace = ApiQueueItem.fromTrace(

@@ -71,7 +71,7 @@ void main() {
           expect(preferences.autoPowerSet, known && !savedB);
           expect(preferences.powerLevelSet, savedB);
           if (known || savedB) {
-            expect(preferences.powerLevel, savedB ? 1.0 : 0.3);
+            expect(preferences.powerLevel, savedB ? 1.0 : 0.16);
           }
           expect(authPowers.length, offline ? 0 : 1);
           preferences = preferences.copyWith(
@@ -94,7 +94,7 @@ void main() {
               appVersion: 'APP');
           expect(preferences.powerLevel, 2);
           expect(preferences.powerLevelSet, isTrue);
-          expect(connection.deviceModel?.power, known ? 0.3 : null);
+          expect(connection.deviceModel?.power, known ? 0.16 : null);
         });
       }
     }

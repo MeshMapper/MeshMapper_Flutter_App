@@ -98,7 +98,7 @@ void main() {
     refresh.complete(DeviceCatalog.fromJson(fresh));
     await service.refreshFuture;
     expect(connection.deviceModel, same(result.deviceModel));
-    expect(connection.deviceModel?.power, 0.3);
+    expect(connection.deviceModel?.power, 0.16);
     expect((await service.resolveForConnection('Tracker'))?.power, 2.0);
   });
 }
