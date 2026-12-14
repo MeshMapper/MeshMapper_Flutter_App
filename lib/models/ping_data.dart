@@ -1,6 +1,5 @@
 import 'package:hive/hive.dart';
 
-import '../utils/reporting_watts.dart';
 part 'ping_data.g.dart';
 
 /// Type of ping (TX = transmitted, RX = received from repeater)
@@ -43,17 +42,6 @@ class TxPing {
     required this.deviceId,
     List<HeardRepeater>? heardRepeaters,
   }) : heardRepeaters = heardRepeaters ?? [];
-
-  /// Format ping message for BLE transmission
-  /// Format: @[MapperBot] LAT, LON [POWERw]
-  /// Note: power is stored in dBm but the message format uses watts
-  /// The actual message is built in PingService with the correct watts value
-  String toMessageFormat({double? powerWatts}) {
-    final coordsStr =
-        '${latitude.toStringAsFixed(5)}, ${longitude.toStringAsFixed(5)}';
-    final pw = wirePower(powerWatts ?? lowReportingWatts);
-    return '@[MapperBot] $coordsStr [$pw]';
-  }
 
   Map<String, dynamic> toApiJson() {
     return {

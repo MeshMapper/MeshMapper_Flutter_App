@@ -32,7 +32,7 @@ import 'wakelock_service.dart';
 /// TX Flow:
 /// 1. Validate GPS lock, 25m min distance (zone validation handled server-side)
 /// 2. Start TxTracker to monitor for repeater echoes
-/// 3. Send @[MapperBot] LAT, LON [POWERw] to #wardriving channel
+/// 3. Send a wire tag with optional coordinates to the #wardriving channel
 /// 4. Start 5-second RX listening window
 /// 5. Post to API queue with type "TX"
 ///

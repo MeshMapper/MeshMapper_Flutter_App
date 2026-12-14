@@ -2873,8 +2873,7 @@ class MeshCoreConnection {
   }
 
   /// Send a pre-composed TX body to the #wardriving channel.
-  /// The caller composes the body (privacy wire tag "MM:..." by default, or the
-  /// legacy "@[MapperBot] LAT, LON" when the user opts into broadcasting coords)
+  /// The caller composes the wire tag and optional coordinate suffix
   /// so the exact same string is used for both TxTracker echo matching and the
   /// actual transmission.
   /// Power is not included in the mesh message — it is sent per-ping in the API payload.
