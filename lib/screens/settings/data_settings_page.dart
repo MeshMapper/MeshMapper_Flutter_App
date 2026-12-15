@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 // Conditional import for web file helpers
 import '../../utils/web_file_helpers_stub.dart'
@@ -11,6 +12,8 @@ import '../../services/offline_session_export.dart';
 import '../../services/offline_session_service.dart';
 import '../../utils/debug_logger_io.dart';
 import '../../utils/share_origin.dart';
+import '../../utils/store_links.dart';
+import '../../widgets/update_required_panel.dart';
 import 'settings_section_card.dart';
 
 /// Settings folder: Data.
@@ -212,8 +215,10 @@ class DataSettingsPage extends StatelessWidget {
       ),
     );
 
+    AppUpdateRequirement? update;
     final result = await appState.uploadOfflineSessionWithAuth(
       filename,
+      onUpdateRequired: (value) => update = value,
       onProgress: (status) => progressNotifier.value = status,
     );
 
@@ -242,6 +247,23 @@ class DataSettingsPage extends StatelessWidget {
           message = 'Invalid session data or missing device credentials';
           backgroundColor = Colors.red;
           break;
+        case OfflineUploadResult.updateRequired:
+          return showDialog<void>(
+            context: context,
+            builder: (dialogContext) => Dialog.fullscreen(
+              child: UpdateRequiredPanel(
+                requirement: update!,
+                onUpdate: (link) async {
+                  try {
+                    await launchUrl(link.uri, mode: LaunchMode.externalApplication);
+                  } catch (e) {
+                    debugWarn('[UI] Opening update link failed: $e');
+                  }
+                },
+                onBack: () => Navigator.of(dialogContext).pop(),
+              ),
+            ),
+          );
         case OfflineUploadResult.authFailed:
           message = 'Authentication failed - Advert your device on the mesh';
           backgroundColor = Colors.red;

@@ -180,6 +180,9 @@ enum OfflineUploadResult {
   /// API authentication failed (device not registered / genuine rejection)
   authFailed,
 
+  /// The server requires a newer uploader. The drive is still saved.
+  updateRequired,
+
   /// Network/timeout error reaching the API (not an auth rejection) — retryable
   networkError,
 
@@ -10978,6 +10981,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<OfflineUploadResult> uploadOfflineSessionWithAuth(
     String filename, {
     void Function(String status)? onProgress,
+    ValueChanged<AppUpdateRequirement>? onUpdateRequired,
   }) async {
     // Concurrency guard — only one offline upload at a time
     if (_isUploadingOfflineSession) {
@@ -10991,7 +10995,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     try {
       return await _uploadOfflineSessionIsolated(filename,
-          onProgress: onProgress);
+          onProgress: onProgress, onUpdateRequired: onUpdateRequired);
     } finally {
       _isUploadingOfflineSession = false;
       notifyListeners();
@@ -11002,6 +11006,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<OfflineUploadResult> _uploadOfflineSessionIsolated(
     String filename, {
     void Function(String status)? onProgress,
+    ValueChanged<AppUpdateRequirement>? onUpdateRequired,
   }) async {
     // 1. Get session with stored device credentials
     final session = _offlineSessionService.getSession(filename);
@@ -11056,10 +11061,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // sessions saved before these fields were captured.
     final uploadModel = session.deviceModel ?? 'Offline Upload';
     final uploadPower = reportingWatts(session.powerLevel ?? _preferences.powerLevel);
-    final uploadVersion = session.appVersion ?? _appVersion;
+    final recordingVersion = session.appVersion ?? _appVersion;
     debugLog(
         '[OFFLINE] Authenticating for offline upload with device: $deviceName '
-        '(model: $uploadModel, power: ${outputDbm(uploadPower)} dBm, ver: $uploadVersion)');
+        '(model: $uploadModel, power: ${outputDbm(uploadPower)} dBm, ver: $recordingVersion)');
     // Retry the auth on transient network/timeout errors — requestAuth returns null
     // on a TimeoutException. A single slow first request shouldn't abort the upload
     // and surface a misleading "auth failed" (mirrors the batch-upload retry below).
@@ -11070,7 +11075,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         reason: 'connect',
         publicKey: publicKey,
         who: deviceName,
-        appVersion: uploadVersion,
+        appVersion: recordingVersion,
         power: uploadPower,
         iataCode: zoneCode ?? _preferences.iataCode,
         model: uploadModel,
@@ -11099,6 +11104,19 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       return OfflineUploadResult.networkError;
     }
 
+    // An offline rejection must not replace a live connection's error state.
+    Future<OfflineUploadResult> rejected(Map<String, dynamic> response) async {
+      if (response['reason'] != 'outofdate') {
+        return OfflineUploadResult.authFailed;
+      }
+      final message = response['message'] as String?;
+      if (onUpdateRequired != null) {
+        onUpdateRequired(await _buildAppUpdateRequirement(
+            _getErrorMessage('outofdate', message), message));
+      }
+      return OfflineUploadResult.updateRequired;
+    }
+
     if (authResult['success'] != true) {
       final reason = authResult['reason'] as String? ?? 'unknown';
       debugLog('[OFFLINE] Stage 1 failed: $reason');
@@ -11111,7 +11129,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           reason: 'register',
           contactUri: session.contactUri,
           who: deviceName,
-          appVersion: uploadVersion,
+          appVersion: recordingVersion,
           power: uploadPower,
           iataCode: zoneCode ?? _preferences.iataCode,
           model: uploadModel,
@@ -11130,7 +11148,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         if (registerResult['success'] != true) {
           final regReason = registerResult['reason'] as String? ?? 'unknown';
           debugError('[OFFLINE] Stage 2 registration failed: $regReason');
-          return OfflineUploadResult.authFailed;
+          return rejected(registerResult);
         }
 
         debugLog(
@@ -11138,7 +11156,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         effectiveAuth = registerResult;
       } else {
         debugError('[OFFLINE] Auth failed: $reason');
-        return OfflineUploadResult.authFailed;
+        return rejected(authResult);
       }
     }
 

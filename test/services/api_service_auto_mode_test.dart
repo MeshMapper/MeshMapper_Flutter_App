@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mesh_mapper/services/api_service.dart';
+import 'package:mesh_mapper/utils/constants.dart';
 
 /// The running auto mode rides every batch post, every heartbeat and the
 /// release, so the server can total mode time. It is read through a hook at
@@ -99,6 +100,60 @@ void main() {
     );
     expect(lastBody(t.bodies)['session_id'], 'offline-20260909-0001');
     expect(lastBody(t.bodies).containsKey('auto_mode'), isFalse);
+  });
+
+  test('only offline auth sends the running build beside the recording version',
+      () async {
+    final t = build();
+    await connect(t.api);
+    expect(lastBody(t.bodies), isNot(contains('uploader_ver')));
+    for (final reason in ['connect', 'register']) {
+      await t.api.requestAuth(
+        reason: reason,
+        publicKey: 'AB',
+        contactUri: reason == 'register' ? 'meshcore://contact/AB' : null,
+        lat: 45,
+        lon: -75,
+        offlineMode: true,
+        skipSessionStore: true,
+        appVersion: 'APP-1.3.0',
+      );
+      final body = lastBody(t.bodies);
+      expect(body['ver'], 'APP-1.3.0');
+      expect(body['uploader_ver'], AppConstants.appVersion);
+    }
+  });
+
+  test('an offline update rejection leaves the live session alone', () async {
+    final api = ApiService(client: MockClient((request) async {
+      final body = json.decode(request.body) as Map<String, dynamic>;
+      if (body['offline_mode'] == true) {
+        return http.Response(json.encode({
+          'success': false,
+          'reason': 'outofdate',
+          'message': 'App version outdated. Required: v1.5.0',
+        }), 200);
+      }
+      return http.Response(json.encode({
+        'success': true,
+        'session_id': 'YOW-20260909-0001',
+        'tx_allowed': true,
+        'rx_allowed': true,
+        'expires_at': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600,
+      }), 200);
+    }));
+    await connect(api);
+    final result = await api.requestAuth(
+      reason: 'connect',
+      publicKey: 'AB',
+      lat: 45,
+      lon: -75,
+      offlineMode: true,
+      skipSessionStore: true,
+      appVersion: 'APP-1.3.0',
+    );
+    expect(result?['reason'], 'outofdate');
+    expect(api.sessionId, 'YOW-20260909-0001');
   });
 
   test('register does not carry it', () async {
