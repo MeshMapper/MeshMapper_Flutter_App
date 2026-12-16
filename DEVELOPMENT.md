@@ -2721,6 +2721,21 @@ never be abandoned because a voice request timed out. A surface that sends no
 `expiresAtMs`, such as the watch, still falls back to the shared 30-second
 `maximumExternalCommandAge`.
 
+**Start while GPS wakes up.** A Shortcut can run Connect, Start Hybrid,
+then Open App. On iOS a background launch can leave GPS stopped until that
+last action. `SiriGpsStart` lets the Shortcut continue immediately in that
+case. Its answer asks the user to open MeshMapper now and does not claim the
+session has started. A cached lock on a stopped stream cannot release Start.
+If GPS is already acquiring a fix, the action waits for the actual result.
+A live lock and Passive starts take the usual path.
+
+Only Active and Hybrid requests that pass the other checks can wait. The
+single pending request lives in memory and keeps the original deadline,
+including the two-second commit margin. A usable GPS update triggers a fresh
+admission check on the same connection. Stop, disconnect, reconnect, disposal
+or a manual ping or mode change cancels the wait. An expired request cannot
+start on a later resume. The wait never launches the app or starts GPS itself.
+
 **Connect's deadline is a response deadline, not a cancellation guarantee.**
 This is the one mutation where the two differ, and the difference is deliberate.
 

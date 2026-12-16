@@ -76,6 +76,7 @@ import '../services/countdown_timer_service.dart';
 import '../services/app_intents/app_intent_bridge_service.dart';
 import '../services/app_intents/app_intent_commands.dart';
 import '../services/app_intents/last_companion_connection.dart';
+import '../services/app_intents/siri_gps_start.dart';
 import '../services/app_intents/siri_snapshot_builder.dart';
 import '../services/app_intents/siri_snapshot_models.dart';
 import '../services/external_commands/external_command_models.dart';
@@ -495,6 +496,12 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   final LiveActivityService _liveActivityService = LiveActivityService();
   final WatchBridgeService _watchBridge = WatchBridgeService();
   final AppIntentBridgeService _appIntentBridge = AppIntentBridgeService();
+  late final _siriGpsStart = SiriGpsStart(
+    admit: admitExternalSessionCommand,
+    execute: executeExternalSessionCommand,
+    gps: _siriGpsState,
+    connectionGeneration: () => _connectGeneration,
+  );
   bool _hasEverPairedWatch = false;
 
   /// Last position handed to the watch, kept so a dropped GPS fix leaves the
@@ -3640,6 +3647,22 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  SiriGpsState _siriGpsState({required bool waiting}) {
+    final fix = _gpsService.lastPosition;
+    // A live stream can be quiet while stationary. Ordinary starts already
+    // fetch a fresh fix before sending. A deferred start first needs a
+    // usable update from the stream that woke it.
+    return siriGpsState(
+      stoppedByPolicy: _gpsStoppedByPolicy,
+      watching: _gpsService.isWatching || _gpsService.isSimulatorEnabled,
+      status: _gpsService.status,
+      hasUsableFix: fix != null &&
+          (!waiting ||
+              (_gpsService.isPositionFresh(fix) &&
+                  _gpsService.isAccuracyAcceptableForPing(fix))),
+    );
+  }
+
   Future<ExternalCommandCompletion> _handleSiriCommand(
     AppIntentCommand command,
   ) async {
@@ -3654,9 +3677,21 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         message: ExternalCommandReason.other('Unsupported command'),
       );
     }
-    final admission = admitExternalSessionCommand(sessionCommand);
+    if (sessionCommand.kind == ExternalSessionCommandKind.stopSession &&
+        _siriGpsStart.cancel()) {
+      return const ExternalCommandCompletion(
+        success: true,
+        disposition: ExternalCommandDisposition.admitted,
+        message: ExternalCommandReason.other(
+          'MeshMapper cancelled the pending start.',
+        ),
+      );
+    }
     final completion =
-        await executeExternalSessionCommand(sessionCommand, admission);
+        sessionCommand.kind == ExternalSessionCommandKind.startSession
+            ? await _siriGpsStart.start(sessionCommand)
+            : await executeExternalSessionCommand(
+                sessionCommand, admitExternalSessionCommand(sessionCommand));
     return externalCommandCompletionForVoice(
       command: sessionCommand,
       completion: completion,
@@ -3920,6 +3955,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         return _admitAndRunWatchCommand(command, mode: mode);
 
       case WatchCommandKind.stopSession:
+        _siriGpsStart.cancel();
         return _admitAndRunWatchCommand(command);
 
       case WatchCommandKind.manualPing:
@@ -4575,6 +4611,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _gpsStatusSubscription = _gpsService.statusStream.listen((status) {
       final previousStatus = _gpsStatus;
       _gpsStatus = status;
+      _siriGpsStart.onGpsChanged();
 
       // Only log when status actually changes
       if (previousStatus != status) {
@@ -7511,6 +7548,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     Map<String, dynamic>? releaseExtras,
     bool flushQueue = true,
   }) {
+    _siriGpsStart.cancel();
     late final Future<void> cleanup;
     // Counted before the call: its synchronous prefix runs inside it and can
     // already notify.
@@ -7716,6 +7754,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Start auto-reconnect after unexpected transport disconnect
   Future<void> _startAutoReconnect() async {
+    _siriGpsStart.cancel();
     // Counted at the drop, before the waits below.
     final keepsDropping = _reconnectFlapGuard.onDrop(DateTime.now());
     _scopeLifecycle.onEvent(ScopeStopEvent.autoReconnect);
@@ -8294,6 +8333,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     Map<String, dynamic>? releaseExtras,
     bool flushQueue = false,
   }) async {
+    _siriGpsStart.cancel();
     try {
       _finishLiveActivitySession();
       _invalidateLiveSessionRecovery();
@@ -8593,6 +8633,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Send a manual TX ping
   Future<bool> sendPing({bool Function()? shouldAbortBeforeTransmit}) async {
+    _siriGpsStart.cancel();
     if (_pingService == null) return false;
     if (_isAutoReconnecting) {
       debugLog('[PING] Ignoring ping during auto-reconnect');
@@ -9911,6 +9952,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     AutoMode mode, {
     bool Function()? shouldAbortBeforeTransmit,
   }) async {
+    // A phone or watch action supersedes a pending Siri start. A deferred
+    // start clears its own wait before entering the normal start path.
+    _siriGpsStart.cancel();
     if (_pingService == null) return false;
 
     final isPassive = mode == AutoMode.passive;
@@ -15679,6 +15723,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _timerListenable.removeListener(_handleLiveActivityTimerChange);
     }
     _liveActivityService.dispose();
+    _siriGpsStart.cancel();
     _appIntentBridge.dispose();
     _watchBridge.diagnostics.removeListener(_handleWatchDiagnosticsChanged);
     _watchBridge.dispose();
