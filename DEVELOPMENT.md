@@ -1722,7 +1722,8 @@ the app shows as "This region does not support claiming yet."
   row is left out. The detail sheet's Scopes row (`RepeaterScopeChips`,
   `lib/widgets/repeater_scope_chips.dart`) shows one chip per scope, ordered by the pure
   `repeaterScopeChips` (the default first with a gold star, then more sources, then name),
-  folded after 4 behind "+N more"; tapping a chip says where it came from. `*` means no
+  folded after 4 behind "+N more". Tapping a chip shows its sources. The row also shows
+  the age of `scopes_checked_at`, even for an empty reply. `*` means no
   scope set and reads "Not set", never "all". A default state of `unknown` shows a starred
   `?`. Ported from the web popup's chip strip so both answer alike. The web's "never
   replied" row is left out: the list carries no probe counts. Display only, no

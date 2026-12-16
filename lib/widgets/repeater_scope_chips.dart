@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/repeater_scope.dart';
+import '../utils/repeater_format.dart';
 
 /// The repeater detail sheet's Scopes row: one chip per scope, the default
 /// starred, folded after [kRepeaterScopeChipsShown] behind a "+N more" chip.
@@ -9,7 +10,13 @@ import '../models/repeater_scope.dart';
 class RepeaterScopeChips extends StatefulWidget {
   final List<RepeaterScopeChip> chips;
 
-  const RepeaterScopeChips({super.key, required this.chips});
+  /// Last successful check across all phones, in Unix seconds.
+  final int? checkedAt;
+
+  const RepeaterScopeChips({super.key, required this.chips, this.checkedAt});
+
+  static bool hasCheck(int? ts) =>
+      ts != null && ts > 0 && ts <= DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
   @override
   State<RepeaterScopeChips> createState() => _RepeaterScopeChipsState();
@@ -70,11 +77,15 @@ class _RepeaterScopeChipsState extends State<RepeaterScopeChips> {
   @override
   Widget build(BuildContext context) {
     final chips = widget.chips;
+    final age = RepeaterScopeChips.hasCheck(widget.checkedAt)
+        ? daysAgo(widget.checkedAt).toLowerCase()
+        : '';
     final folded =
         !_expanded && chips.length > kRepeaterScopeChipsShown;
     final shown =
         folded ? chips.take(kRepeaterScopeChipsShown).toList() : chips;
     return Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
       spacing: 6,
       runSpacing: 6,
       children: [
@@ -101,6 +112,10 @@ class _RepeaterScopeChipsState extends State<RepeaterScopeChips> {
             Text('+${chips.length - kRepeaterScopeChipsShown} more'),
             onTap: () => setState(() => _expanded = true),
           ),
+        if (age.isNotEmpty)
+          Text('Scopes checked $age',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant)),
       ],
     );
   }

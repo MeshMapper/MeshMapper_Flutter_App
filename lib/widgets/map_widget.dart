@@ -11302,12 +11302,16 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                             style: const TextStyle(fontSize: 13)),
                       ),
                     // The scopes the server has confirmed for this repeater.
-                    // Absent when it knows none or predates the field.
-                    if (repeater.scopeChips.isNotEmpty)
+                    // A successful check can also return an empty list.
+                    if (repeater.scopeChips.isNotEmpty ||
+                        RepeaterScopeChips.hasCheck(repeater.scopesCheckedAt))
                       _repRow(
                         context,
                         Icons.sell_outlined,
-                        RepeaterScopeChips(chips: repeater.scopeChips),
+                        RepeaterScopeChips(
+                          chips: repeater.scopeChips,
+                          checkedAt: repeater.scopesCheckedAt,
+                        ),
                       ),
                     // Administrators (repeater administrators feature)
                     _repRow(

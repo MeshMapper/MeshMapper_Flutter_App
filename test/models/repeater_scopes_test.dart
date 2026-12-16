@@ -171,6 +171,39 @@ void main() {
           home: Scaffold(body: RepeaterScopeChips(chips: chips)),
         ));
 
+    testWidgets('scope check age is independent of the default and sources',
+        (tester) async {
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final chips = repeaterScopeChips(
+        scopes: const [RepeaterScope(name: 'hill', observedAt: 1)],
+        defaultScopeState: 'named',
+        defaultScope: 'hill',
+        defaultScopeAt: 1,
+      );
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: RepeaterScopeChips(chips: chips, checkedAt: now)),
+      ));
+      expect(find.text('★'), findsOneWidget);
+      expect(find.text('Scopes checked today'), findsOneWidget);
+      await pump(tester, chips);
+      expect(find.textContaining('Scopes checked'), findsNothing);
+    });
+
+    testWidgets('an empty response still shows when scopes were checked',
+        (tester) async {
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      for (final ts in [now - 172800, 0, now + 86400]) {
+        await tester.pumpWidget(MaterialApp(
+          home: Scaffold(body: RepeaterScopeChips(chips: const [], checkedAt: ts)),
+        ));
+        if (ts == now - 172800) {
+          expect(find.text('Scopes checked 2 days ago'), findsOneWidget);
+        } else {
+          expect(find.textContaining('Scopes checked'), findsNothing);
+        }
+      }
+    });
+
     testWidgets('folds after four and expands on tap', (tester) async {
       final chips = repeaterScopeChips(scopes: [
         for (final n in ['a', 'b', 'c', 'd', 'e', 'f'])
