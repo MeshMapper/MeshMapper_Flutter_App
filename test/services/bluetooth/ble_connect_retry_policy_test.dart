@@ -72,17 +72,24 @@ void main() {
         classify(
             'FlutterBluePlusException | connect | apple-code: 14 | Peer removed pairing information',
             isIos: true),
-        BleConnectFailureAction.abortForBondError,
+        BleConnectFailureAction.pairingRemoved,
       );
     });
 
-    test('aborts on iOS bond error apple-code 15', () {
+    test('ends the BLE attempt on iOS encryption timeout (15)', () {
       expect(
         classify(
             'FlutterBluePlusException | connect | apple-code: 15 | Failed to encrypt the connection',
             isIos: true),
-        BleConnectFailureAction.abortForBondError,
+        BleConnectFailureAction.encryptionTimeout,
       );
+    });
+
+    test('does not misclassify longer Apple error codes as pairing loss', () {
+      expect(classify('apple-code: 140', isIos: true),
+          BleConnectFailureAction.retry);
+      expect(classify('apple-code: 150', isIos: true),
+          BleConnectFailureAction.retry);
     });
 
     test('bond error strings on Android are plain retryable errors', () {
@@ -90,6 +97,30 @@ void main() {
         classify('Exception: apple-code: 14', isIos: false),
         BleConnectFailureAction.retry,
       );
+    });
+
+    test('lost pairing needs the user and gives steps without a raw error', () {
+      for (final message in [
+        'FlutterBluePlusException | connect | apple-code: 14 | Peer removed pairing information',
+        'apple-code: 14',
+        'Peer removed pairing information',
+      ]) {
+        final failure = classify(message, isIos: true).pairingFailure;
+        expect(failure, IosPairingFailure.removed);
+        expect(failure!.needsUser, isTrue);
+        expect(failure.toString(), contains('Settings'));
+        expect(failure.toString(), contains('Forget This Device'));
+        expect(failure.toString(), isNot(contains('apple-code')));
+      }
+    });
+
+    test('an encryption timeout can reconnect without forgetting the device', () {
+      final failure = classify('apple-code: 15', isIos: true).pairingFailure;
+      expect(failure, IosPairingFailure.encryptionTimeout);
+      expect(failure!.needsUser, isFalse);
+      expect(failure.toString(), isNot(contains('Forget')));
+      expect(classify('android-code: 14').pairingFailure, isNull);
+      expect(classify('Connection timed out').pairingFailure, isNull);
     });
   });
 

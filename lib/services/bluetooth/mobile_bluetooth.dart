@@ -532,19 +532,14 @@ class MobileBluetoothService implements BluetoothService {
           maxRetries: attemptLimit,
         );
 
-        if (action == BleConnectFailureAction.abortForBondError) {
-          debugLog('[BLE] Bond error (apple-code 14/15) on attempt $attempt');
-          await removeBond(deviceId);
-          // On iOS, removeBond() is a no-op (not supported by Core Bluetooth).
-          // Don't burn internal retries against stale bond keys: they will all
-          // fail the same way and each hangs for the full connect timeout.
-          // Rethrow immediately so the auto-reconnect system can apply a longer
-          // delay (giving iOS time to resolve) or inform the user.
-          debugWarn(
-              '[BLE] iOS bond error, skipping internal retries (stale keys cannot be cleared programmatically)');
+        final failure = action.pairingFailure;
+        if (failure != null) {
+          debugWarn('[BLE] iOS pairing failure on attempt $attempt: '
+              '${failure.name}');
           await _cleanupFailedAttempt();
+          if (epoch != _connectEpoch) rethrow;
           _updateStatus(ConnectionStatus.error);
-          rethrow;
+          throw failure;
         }
 
         if (action == BleConnectFailureAction.retry) {
@@ -695,19 +690,6 @@ class MobileBluetoothService implements BluetoothService {
   void cacheDeviceInfo(DiscoveredDevice device) {
     _scannedDevices[device.id] = device;
     debugLog('[BLE] Cached device info: ${device.name} (${device.id})');
-  }
-
-  @override
-  Future<void> removeBond(String deviceId) async {
-    try {
-      final device = fbp.BluetoothDevice.fromId(deviceId);
-      debugLog('[BLE] Removing bond for $deviceId');
-      await device.removeBond();
-      debugLog('[BLE] Bond removed for $deviceId');
-    } catch (e) {
-      // removeBond may not be supported on all platforms/devices — log and continue
-      debugLog('[BLE] removeBond failed (continuing): $e');
-    }
   }
 
   @override

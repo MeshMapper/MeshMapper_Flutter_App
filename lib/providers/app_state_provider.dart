@@ -419,6 +419,7 @@ bool cleanupOwnsCurrentConnection({
 /// attempt learns, when it ends, that it no longer owns anything.
 class _ReconnectConnectAttempt {
   int? abandonedAtGeneration;
+  bool needsPairing = false;
 }
 
 /// Whether an /auth answer means this phone just took a TX slot the cached
@@ -1037,8 +1038,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   static const Duration _autoReconnectBudget = Duration(seconds: 30);
   static const int _maxReconnectAttempts = 3;
   static const Duration _reconnectDelay = Duration(seconds: 3);
-  static const Duration _reconnectDelayAfterBondError = Duration(seconds: 5);
-  bool _lastReconnectWasBondError = false;
 
   /// Gives up on a radio that keeps dropping right after it reconnects.
   final ReconnectFlapGuard _reconnectFlapGuard = ReconnectFlapGuard();
@@ -5342,7 +5341,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     } else {
       _isAuthError = false;
       _isNetworkError = false;
-      if (errorStr.contains('timeout') ||
+      if (e is IosPairingFailure) {
+        _connectionError = e.message;
+      } else if (errorStr.contains('timeout') ||
           errorStr.contains('Timeout') ||
           errorStr.contains('timed out')) {
         _connectionError = 'Connection timed out';
@@ -5615,6 +5616,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           // provider state; this stale attempt must not touch either.
           debugLog('[CONN] Superseded connection attempt failed, ignoring: $e');
           return;
+        }
+        // connectToDevice handles the error here. Tell the owning reconnect
+        // before cleanup can yield to a newer attempt.
+        if (e is IosPairingFailure && e.needsUser) {
+          _reconnectConnectInFlight?.needsPairing = true;
         }
         final sinceTransportConnect = transportConnectedAt == null
             ? null
@@ -7728,7 +7734,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _reconnectAttempt = 0;
     _reconnectBudgetSpent = false;
     _reconnectStartedAt = DateTime.now();
-    _lastReconnectWasBondError = false;
     _connectionStep = ConnectionStep.reconnecting;
 
     // Remember auto-ping state before cleanup
@@ -7867,13 +7872,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         '[CONN] Auto-reconnect attempt $_reconnectAttempt of $_maxReconnectAttempts');
     notifyListeners();
 
-    // Use longer delay after bond errors to give iOS time to clear stale keys
-    final delay = _lastReconnectWasBondError
-        ? _reconnectDelayAfterBondError
-        : _reconnectDelay;
-
-    // Delay before attempting reconnection
-    _reconnectTimer = Timer(delay, () async {
+    _reconnectTimer = Timer(_reconnectDelay, () async {
       if (!_isAutoReconnecting) return; // Cancelled while waiting
       if (_gpsService.isAirborne) {
         debugLog('[CONN] Auto-reconnect abandoned: GPS says aircraft');
@@ -7931,8 +7930,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         if (_connectionStep == ConnectionStep.connected) {
           debugLog(
               '[CONN] Auto-reconnect succeeded on attempt $_reconnectAttempt');
-          _lastReconnectWasBondError = false;
           await _onReconnectSuccess();
+        } else if (attempt.needsPairing) {
+          debugLog('[CONN] Stopping reconnect until the companion is paired');
+          _abandonAutoReconnect();
         } else if (_isAutoReconnecting) {
           // Connection failed but didn't throw - try again
           debugLog(
@@ -7945,10 +7946,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         debugError(
             '[CONN] Auto-reconnect attempt $_reconnectAttempt failed: $e');
         if (attempt.abandonedAtGeneration == null && _isAutoReconnecting) {
-          // Check for iOS apple-code 14 (Peer removed pairing information)
-          // The MeshCore device cleared its bond keys — clear iOS stale bond before retrying
-          await _handleBondErrorIfNeeded(e);
-
           // Reset step back to reconnecting for UI
           _connectionStep = ConnectionStep.reconnecting;
           _connectionError = null;
@@ -7980,24 +7977,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _idleDisconnectTimer!.cancel();
       _idleDisconnectTimer = null;
       debugLog('[IDLE] Idle disconnect timer cancelled');
-    }
-  }
-
-  /// Detect iOS apple-code 14/15 bond errors and clear the stale bond before retry.
-  /// Only applies to BLE transports.
-  Future<void> _handleBondErrorIfNeeded(Object error) async {
-    if (_selectedTransport != TransportType.ble) return;
-    final errorStr = error.toString();
-    if (errorStr.contains('apple-code: 14') ||
-        errorStr.contains('apple-code: 15') ||
-        errorStr.contains('Peer removed pairing information')) {
-      _lastReconnectWasBondError = true;
-      final deviceId = _rememberedDevice?.id;
-      if (deviceId != null) {
-        debugLog(
-            '[CONN] Bond error detected (apple-code 14/15) — clearing stale bond for $deviceId');
-        await _bluetoothService.removeBond(deviceId);
-      }
     }
   }
 

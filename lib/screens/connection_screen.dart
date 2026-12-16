@@ -1506,7 +1506,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
 
     return SafeArea(
       child: Center(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: EdgeInsets.all(isLandscape ? 16 : 32),
           child: Column(
             mainAxisSize: MainAxisSize.min,

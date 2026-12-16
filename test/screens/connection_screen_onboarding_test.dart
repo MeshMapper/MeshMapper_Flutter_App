@@ -5,11 +5,32 @@ import 'package:mesh_mapper/models/user_preferences.dart';
 import 'package:mesh_mapper/providers/app_state_provider.dart';
 import 'package:mesh_mapper/screens/connection_screen.dart';
 import 'package:mesh_mapper/screens/onboarding/onboarding_prompt_gate.dart';
+import 'package:mesh_mapper/services/bluetooth/ble_connect_retry_policy.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('pairing help and retry fit on a short landscape screen',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(667, 320);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final appState = _PairingErrorState();
+    addTearDown(appState.dispose);
+    await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+      value: appState,
+      child: const MaterialApp(home: ConnectionScreen()),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Forget This Device'), findsOneWidget);
+    final retry = find.text('Try Again');
+    await tester.ensureVisible(retry);
+    await tester.pumpAndSettle();
+    expect(retry.hitTestable(), findsOneWidget);
+  });
 
   for (final automatic in [false, true]) {
     testWidgets('connection warning waits for onboarding automatic=$automatic',
@@ -192,4 +213,23 @@ class _ConnectedAppState extends ChangeNotifier implements AppStateProvider {
     if (invocation.isGetter) return null;
     return super.noSuchMethod(invocation);
   }
+}
+
+class _PairingErrorState extends _ConnectedAppState {
+  @override
+  ConnectionStep get connectionStep => ConnectionStep.disconnected;
+  @override
+  bool get isConnected => false;
+  @override
+  bool get isScanning => false;
+  @override
+  bool get isAutoReconnecting => false;
+  @override
+  bool get isNetworkError => false;
+  @override
+  bool get isAuthError => false;
+  @override
+  TransportType get selectedTransport => TransportType.ble;
+  @override
+  String get connectionError => IosPairingFailure.removed.message;
 }
