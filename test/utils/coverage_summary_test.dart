@@ -262,6 +262,20 @@ void main() {
 
     final stats = RepeaterStats.fromCoverage(points, target, lookup);
 
+    test('bare and ambiguous hops stay out of repeater counts', () {
+      final result = RepeaterStats.fromCoverageWithPoints([
+        for (final token in ['ab12(7.5)', 'ab12?(7.5)[45.0,-75.0]'])
+          {
+            'status': 1,
+            'lat': 45.0,
+            'lon': -75.01,
+            'heard_repeats': token,
+          },
+      ], target, lookup);
+      expect(result.matched, isEmpty);
+      expect(result.stats.totalMatched, 0);
+    });
+
     test('per-status counts attributed to the target', () {
       expect(stats.bidir, 1);
       expect(stats.tx, 1);

@@ -531,11 +531,8 @@ class RepeaterStats {
   int get totalMatched => bidir + tx + rx + disc + dead;
 
   factory RepeaterStats.fromCoverage(List<Map<String, dynamic>> points,
-          Repeater target, RepeaterLookup lookup,
-          {bool disableDupLogic = false}) =>
-      fromCoverageWithPoints(points, target, lookup,
-              disableDupLogic: disableDupLogic)
-          .stats;
+          Repeater target, RepeaterLookup lookup) =>
+      fromCoverageWithPoints(points, target, lookup).stats;
 
   /// Like [fromCoverage] but ALSO returns the raw points that matched this
   /// repeater (parity with the web client's `buildChartFromPoints`
@@ -546,8 +543,7 @@ class RepeaterStats {
     RepeaterStats stats,
     List<Map<String, dynamic>> matched
   }) fromCoverageWithPoints(
-      List<Map<String, dynamic>> points, Repeater target, RepeaterLookup lookup,
-      {bool disableDupLogic = false}) {
+      List<Map<String, dynamic>> points, Repeater target, RepeaterLookup lookup) {
     final matchedPoints = <Map<String, dynamic>>[];
     final targetHex = target.hexId.replaceAll(_hexOnlyRe, '').toLowerCase();
     final repLat = target.lat;
@@ -556,7 +552,7 @@ class RepeaterStats {
     double maxRange = 0;
 
     bool tokenMatchesTarget(RegExpMatch m) {
-      if (!disableDupLogic && m.group(2) == '?') return false;
+      if (m.group(2) == '?') return false;
       final rID = m.group(1)!.toLowerCase();
       final candidates = lookup._candidatesFor(rID);
       if (!candidates.any((c) => c.hexId == targetHex)) return false;
@@ -570,7 +566,7 @@ class RepeaterStats {
             cLon != null &&
             _within100m(repLat, repLon, cLat, cLon);
       }
-      return disableDupLogic; // no coords: only valid when dup-logic disabled
+      return false; // No baked coordinates to match against the current site.
     }
 
     for (final p in points) {
@@ -944,7 +940,7 @@ List<HeardEndpoint> heardEndpointsForCell(
         }
       } else {
         candidates =
-            const <_RepInfo>[]; // no coords -> drop (default dup logic)
+            const <_RepInfo>[]; // no coords -> drop
       }
       if ((dbm == null || dbm.isEmpty) && (status == 6 || status == 7)) {
         dbm = (_toDouble(p['remote_snr']) ?? _toDouble(p['local_snr']))
