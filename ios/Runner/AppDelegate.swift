@@ -85,6 +85,9 @@ class IOSMapOfflineBridge {
     }
 
     GeneratedPluginRegistrant.register(with: self)
+    if let installation = registrar(forPlugin: "InstallationKeys") {
+      InstallationKeys.register(with: installation.messenger())
+    }
     UNUserNotificationCenter.current().delegate = self
 
     // App Shortcut metadata is extracted at build time, but asking the system

@@ -1267,9 +1267,42 @@ existing account and companion-linking scope.
 Native keys use separate namespaces per environment and purpose for request
 signing, Apple App Attest and local recording. The channel exchanges public
 JWKs, evidence and signatures. It sends the protocol's exact bytes for each
-declared signature purpose. Private keys stay with the platform. Native
-platform implementations and signed upload transport must be in place before
-shipping this version.
+declared signature purpose. Private keys stay with the platform. Both native
+platforms and the signed upload transport must be ready before shipping.
+
+#### iOS installation keys
+
+Runner registers the installation channel through the Flutter plugin registry.
+One Swift actor owns the Keychain comparisons and key creation. A separate
+FIFO serializes App Attest operations through asynchronous completion. The
+Keychain query for the retired Dev credential is limited to the original app
+access group, service and account. Reads expose only presence and whether
+the value is nonblank. An inaccessible item never counts as absent.
+
+A random marker in Application Support is excluded from backup and stays
+readable after first unlock. A missing marker starts a new namespace.
+Unreadable or corrupt markers stop credential access. Request and recording
+keys are device-only P-256 keys, generated in Secure Enclave where available.
+A stored fingerprint prevents regeneration under an existing alias. The
+opening digest is saved against the signing alias and recording ID so the
+final signature remains bound to that recording across restarts.
+
+Create the request key first. Keep the separate App Attest alias and key ID
+in the selected installation record before calling `AppleProof.prepare`.
+The request key signs the canonical enrollment context first. Rotation also
+requires the previous key over those same bytes. Only then can App Attest
+use the SHA-256 digest of that context. Initial issue needs attestation and
+an assertion. Reuse the initial attestation only for the same valid context.
+Renewal and lost-result recovery use fresh assertions from the same Apple
+key. The server owns its counter across request key rotations. Keep pending
+work queued on lock or outage and recheck the challenge before retrying.
+
+The Runner entitlement and app metadata share `APP_ATTEST_ENVIRONMENT`.
+Debug uses development evidence on Dev only. Profile and Release use
+production App Attest, including TestFlight. The selected server remains
+independent of the distribution channel. Signed builds require the App
+Attest capability, a matching profile and the original app identifier prefix.
+The server verifies the app identity and attestation environment.
 
 ### Update Required Panel
 
