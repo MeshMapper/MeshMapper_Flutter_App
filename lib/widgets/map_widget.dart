@@ -9112,8 +9112,9 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   /// Last Heard. (Online/offline status is the coloured tower in the title.)
   /// Max Range comes from the lazy [statsFuture].
   Widget _repeaterPillStats(BuildContext context, Repeater repeater,
-      Future<RepeaterStats?> statsFuture, String? clockSkew, bool isImperial) {
-    final clockOk = clockSkew == null;
+      Future<RepeaterStats?> statsFuture, RepeaterClock clock, bool isImperial) {
+    final clockColor =
+        !clock.current ? null : (clock.skew == null ? _pillGood : _pillBad);
     final lastHeard =
         repeater.heardAt > 0 ? daysAgo(repeater.heardAt) : 'N/A';
     return FutureBuilder<RepeaterStats?>(
@@ -9141,9 +9142,8 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
           children: [
             _pillStat(Icons.open_in_full, range, iconColor: _pillDistBlue),
             _pillStat(Icons.swap_horiz, '${repeater.hopBytes}B'),
-            _pillStat(Icons.schedule, clockOk ? 'Synced' : 'Off',
-                iconColor: clockOk ? _pillGood : _pillBad,
-                valueColor: clockOk ? _pillGood : _pillBad),
+            _pillStat(Icons.schedule, clock.status,
+                iconColor: clockColor, valueColor: clockColor),
             _pillStat(Icons.history, lastHeard),
           ],
         );
@@ -10975,7 +10975,8 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
         });
 
     final fingerprintShort = repeater.displayHexId();
-    final clockSkew = humanizeClockSkew(repeater.timeOffset);
+    final clock =
+        repeaterClock(repeater.timeOffset, repeater.clockMeasuredAt);
 
     // Open minimized by default — a compact stats pill; tap it to expand to the
     // full detail sheet. Isolation (others hidden) persists across pill<->sheet.
@@ -10983,7 +10984,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       _setMinimizedInfoPopup(_MinimizedInfoPopup(
         title: _repeaterPillTitle(repeater, statusColor),
         statsBuilder: (ctx) => _repeaterPillStats(
-            ctx, repeater, statsFuture, clockSkew, isImperial),
+            ctx, repeater, statsFuture, clock, isImperial),
         onReshow: () {
           _clearMinimizedInfoPopup();
           _showRepeaterDetails(repeater,
@@ -11222,16 +11223,14 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                             style: const TextStyle(fontSize: 13)),
                       ),
                     ],
-                    // Clock-skew warning — single compact row, e.g. "Clock is
-                    // 1.2 days ahead" (was two rows / a long sentence).
-                    if (clockSkew != null)
-                      _repRow(
-                        context,
-                        Icons.warning_amber_rounded,
-                        Text('Clock is $clockSkew',
-                            style: const TextStyle(fontSize: 13)),
-                        color: Colors.red.shade400,
-                      ),
+                    _repRow(
+                      context,
+                      clock.skew == null
+                          ? Icons.schedule
+                          : Icons.warning_amber_rounded,
+                      Text(clock.details, style: const TextStyle(fontSize: 13)),
+                      color: clock.skew == null ? null : Colors.red.shade400,
+                    ),
                     // First heard
                     if (repeater.createdAt != null)
                       _repRow(

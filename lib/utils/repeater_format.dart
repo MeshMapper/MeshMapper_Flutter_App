@@ -5,6 +5,8 @@
 /// 2e10 are treated as seconds (mirrors `formatDateOnly` / `calculateDaysAgo`).
 library;
 
+import 'package:intl/intl.dart';
+
 DateTime? _toDateTime(num? ts) {
   if (ts == null) return null;
   var v = ts.toDouble();
@@ -45,6 +47,41 @@ String formatDateWithAgo(num? ts) {
   if (ts == null) return 'N/A';
   final ago = daysAgo(ts);
   return ago.isEmpty ? formatDateOnly(ts) : '${formatDateOnly(ts)} ($ago)';
+}
+
+/// Clock status for both the collapsed pill and the expanded detail sheet.
+class RepeaterClock {
+  final DateTime? checked;
+  final String? skew;
+  final bool current;
+
+  const RepeaterClock._(this.checked, this.skew, this.current);
+
+  String get status => !current ? 'Unknown' : (skew == null ? 'Synced' : 'Off');
+
+  String get details {
+    final text = skew == null ? 'Clock: $status' : 'Clock is $skew';
+    final date = checked;
+    if (date == null) return text;
+    return '$text · Last checked ${DateFormat('MM/dd/yy HH:mm').format(date)}';
+  }
+}
+
+/// Use the measurement date even when a peer has refreshed last_heard.
+RepeaterClock repeaterClock(int? offset, int? measuredAt, {int? now}) {
+  final seconds = now ?? DateTime.now().millisecondsSinceEpoch ~/ 1000;
+  if (offset == null ||
+      measuredAt == null ||
+      measuredAt <= 0 ||
+      measuredAt > seconds) {
+    return const RepeaterClock._(null, null, false);
+  }
+  final current = seconds - measuredAt <= 7 * 86400;
+  return RepeaterClock._(
+    DateTime.fromMillisecondsSinceEpoch(measuredAt * 1000),
+    current ? humanizeClockSkew(offset) : null,
+    current,
+  );
 }
 
 /// Human-readable clock skew, e.g. `49.4 minutes ahead`. Port of the warning text

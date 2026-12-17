@@ -59,9 +59,12 @@ class Repeater {
   final bool multibyteCapable;
 
   /// Repeater clock skew in seconds reported by the server (+ve = repeater
-  /// clock behind real time, -ve = ahead), or null when unknown. Drives the
-  /// "time is not set correctly" warning in the detail sheet.
+  /// clock behind real time, -ve = ahead), or null when unknown.
   final int? timeOffset;
+
+  /// Unix seconds when the clock was measured. A newer advert or discovery
+  /// can arrive without a new measurement.
+  final int? clockMeasuredAt;
 
   /// Display names of the repeater's administrators. Empty when the server
   /// list predates this field or the repeater has none.
@@ -175,6 +178,7 @@ class Repeater {
     int? advertBytes,
     this.multibyteCapable = false,
     this.timeOffset,
+    this.clockMeasuredAt,
     this.admins = const [],
     this.backbone = false,
     this.backboneShare,
@@ -213,15 +217,9 @@ class Repeater {
       staleTime = int.tryParse(rawStaleTime);
     }
 
-    // Parse time_offset (repeater clock skew, seconds) which may be int or String
-    int? timeOffset;
-    final rawTimeOffset = json['time_offset'];
-    if (rawTimeOffset is int) {
-      timeOffset = rawTimeOffset;
-    } else if (rawTimeOffset is num) {
-      timeOffset = rawTimeOffset.toInt();
-    } else if (rawTimeOffset is String) {
-      timeOffset = int.tryParse(rawTimeOffset);
+    int? clockValue(dynamic value) {
+      if (value is num && value.isFinite) return value.toInt();
+      return value is String ? int.tryParse(value) : null;
     }
 
     final rawAdmins = json['admins'];
@@ -311,7 +309,8 @@ class Repeater {
       hopBytes: hopBytes,
       advertBytes: advertBytes,
       multibyteCapable: multibyteCapable,
-      timeOffset: timeOffset,
+      timeOffset: clockValue(json['time_offset']),
+      clockMeasuredAt: clockValue(json['clock_measured_at']),
       admins: admins,
       backbone: backbone,
       backboneShare: backboneShare,
@@ -350,6 +349,7 @@ class Repeater {
       'advert_bytes': advertBytes,
       'multibyte_capable': multibyteCapable ? 1 : 0,
       'time_offset': timeOffset,
+      if (clockMeasuredAt != null) 'clock_measured_at': clockMeasuredAt,
       'admins': admins,
       // Round-tripped only when set, so a cached list keeps the same "absent
       // means not backbone" shape the server sends.
@@ -516,6 +516,7 @@ class Repeater {
     int? advertBytes,
     bool? multibyteCapable,
     int? timeOffset,
+    int? clockMeasuredAt,
     List<String>? admins,
     bool? backbone,
     double? backboneShare,
@@ -551,6 +552,7 @@ class Repeater {
         advertBytes: advertBytes ?? this.advertBytes,
         multibyteCapable: multibyteCapable ?? this.multibyteCapable,
         timeOffset: timeOffset ?? this.timeOffset,
+        clockMeasuredAt: clockMeasuredAt ?? this.clockMeasuredAt,
         admins: admins ?? this.admins,
         backbone: backbone ?? this.backbone,
         backboneShare: backboneShare ?? this.backboneShare,
