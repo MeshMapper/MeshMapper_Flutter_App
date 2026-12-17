@@ -124,10 +124,10 @@ class _FakeWakelock implements WakelockService {
   Future<void> dispose() async {}
 }
 
-Position _pos(double lat, double lon) => Position(
+Position _pos(double lat, double lon, {int ageSeconds = 0}) => Position(
       latitude: lat,
       longitude: lon,
-      timestamp: DateTime.now(),
+      timestamp: DateTime.now().subtract(Duration(seconds: ageSeconds)),
       accuracy: 5.0,
       altitude: 0.0,
       altitudeAccuracy: 1.0,
@@ -150,6 +150,22 @@ PingService _buildService(_FakeGps gps, _FakeConnection conn) => PingService(
     );
 
 void main() {
+  test('a trace skips stale coordinates and retries with the next fix', () {
+    fakeAsync((async) {
+      final gps = _FakeGps()..position = _pos(45, -75, ageSeconds: 54);
+      final ping = _buildService(gps, _FakeConnection());
+      ping.enableAutoPing(targetedMode: true, targetRepeaterId: '4e');
+      async.flushMicrotasks();
+      expect(gps.activityMarks, isEmpty);
+      expect(ping.pingInProgress, isFalse);
+
+      gps.fresh = _pos(45.1, -75.1);
+      async.elapse(const Duration(seconds: 30));
+      expect(gps.activityMarks, [gps.fresh]);
+      ping.dispose();
+    });
+  });
+
   test('a trace send takes a fresh fix and traces from it', () {
     fakeAsync((async) {
       final cached = _pos(45.0, -75.0);

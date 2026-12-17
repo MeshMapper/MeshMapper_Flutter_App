@@ -2340,15 +2340,21 @@ could never fire), and leaving a stale anchor that skipped the next session's fi
 corollary of the latch is that every bow-out past it (no fix, the 25 m rule) has to drain a
 parked disable itself, or that stop waits out the 12 second backstop.
 
+Each ping needs a position timestamp within five seconds of the phone clock.
+The GPS read can return a cached fix on timeout. Pairing a tunnel entrance fix
+with a later ping time can make a drive look like a flight. TX, discovery and
+trace skip that attempt and retry on their normal schedules. An old position
+also leaves a deferred ping banked. A manual tap requests a new fix if the
+position stream has gone quiet and skips the send if the fix is still old.
+
 The latch only covers the graceful stop, the one that parks. `forceDisableAutoPing` consults
 nothing: it clears the mode flags and disposes the trackers whatever is in flight, and that is
 the stop behind a disconnect, the airborne block, a session error, a zone grace or transfer,
 and a mode switch. So all three sends re-read the mode after the fresh fix and bow out without
 transmitting if the lane is gone. That matters most for the airborne block, which exists to
 stop transmitting from an aircraft and was letting one more packet out on every lane. On the
-TX side the check is auto-only: a manual ping is not part of an auto session, and it takes no
-fresh fix there anyway. `canPing()` re-reads the connection step and the airborne latch after
-that suspension but never the mode, which is why the mode needs its own check.
+TX side only automatic sends need a running mode. A manual ping can run outside
+a session's auto mode. Both recheck the connection and airborne latch after a GPS read.
 
 The mode re-read is not enough on its own, because `forceDisableAutoPing` also clears
 `_pingInProgress` (it has to: a force disable during a 5 second echo window would otherwise
@@ -3185,7 +3191,7 @@ All API endpoints may return maintenance mode:
 
 1. **Unified RX Handler accepts ALL packets** - No header filtering at entry point. Session log tracking filters headers internally.
 
-2. **GPS freshness** - The client doesn't enforce GPS freshness for pings (25m movement check is sufficient), but zone status checks require GPS < 60s old and < 50m accuracy. The app enforces the accuracy half itself: a zone check or connect `/auth` never sends a fix worse than 50 m (`GpsService.isAccurateForZoneCheck`). It uses the newest accurate fix under 60 s old (`bestRecentZoneCheckFix`), or waits briefly for one (4 s on connect), and before the first zone result it shows the Weak GPS Signal state instead of sending. A `gps_inaccurate` answer never overwrites a zone result already known. Fix age is left to the server on purpose, because a stationary phone gets no new fixes from the stream. The server also enforces fresh GPS on submitted wardrive data.
+2. **GPS freshness** - Pings use the five-second send check above. A fix can pass the 25 m movement check even if it is old. Zone checks and connect `/auth` use a separate 60-second limit and require accuracy within 50 m (`GpsService.isAccurateForZoneCheck`). The app uses the newest suitable fix (`bestRecentZoneCheckFix`) or waits briefly for one (4 s on connect). Before the first zone result, it shows the Weak GPS Signal state when accuracy is poor. A `gps_inaccurate` answer preserves any known zone result. The server also checks fix age.
 
 3. **Control locking during ping lifecycle** - `sendPing()` disables all controls until API post completes. Must call unlock in ALL code paths (success/error).
 

@@ -32,7 +32,7 @@ class _FakeGps implements GpsService {
   final Position position = Position(
     latitude: 45.0,
     longitude: -75.0,
-    timestamp: DateTime(2026),
+    timestamp: DateTime.now(),
     accuracy: 5.0,
     altitude: 0.0,
     altitudeAccuracy: 1.0,

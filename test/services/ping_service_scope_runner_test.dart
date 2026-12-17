@@ -193,7 +193,7 @@ class _FakeWakelock implements WakelockService {
 Position _pos(double lat, double lon) => Position(
       latitude: lat,
       longitude: lon,
-      timestamp: DateTime(2026),
+      timestamp: DateTime.now(),
       accuracy: 5.0,
       altitude: 0.0,
       altitudeAccuracy: 1.0,

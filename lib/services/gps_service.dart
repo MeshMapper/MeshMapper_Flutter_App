@@ -94,7 +94,8 @@ class GpsService {
   /// Minimum distance (meters) from last ping before allowing new ping
   static const double minDistanceMeters = 25.0;
 
-  /// Maximum GPS age for manual pings (60 seconds)
+  /// Age limit for zone checks and advert collection. PingService applies
+  /// a tighter limit when pairing a radio transmission with a position.
   /// Reference: GPS_WATCH_MAX_AGE_MS in wardrive.js
   static const Duration maxGpsAgeForManualPing = Duration(seconds: 60);
 
@@ -729,7 +730,7 @@ class GpsService {
     );
   }
 
-  /// Check if GPS position is fresh enough for manual pings (< 60s old)
+  /// Check the general GPS age limit (60 seconds).
   /// Reference: GPS_WATCH_MAX_AGE_MS validation in wardrive.js
   bool isPositionFresh(Position position) {
     final age = DateTime.now().difference(position.timestamp);

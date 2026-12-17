@@ -63,6 +63,14 @@ class PingService {
   /// Cooldown period between manual pings (15 seconds)
   static const Duration _manualPingCooldown = Duration(seconds: 15);
 
+  // A ping pairs these coordinates with the send time. A cached fix from
+  // before a tunnel can still pass the distance and accuracy checks. Allow
+  // the three-second GPS read plus two seconds of stream delay.
+  static const _maxPingFixAge = Duration(seconds: 5);
+
+  static bool _isCurrentFix(Position position) =>
+      DateTime.now().difference(position.timestamp).abs() <= _maxPingFixAge;
+
   /// Current configured min ping distance (for validation messages)
   static int currentMinDistance = 25;
 
@@ -474,7 +482,7 @@ class PingService {
     // cases (a zone transfer in progress among them) that leave the latch set,
     // and the discovery send path has no airborne check of its own the way a
     // TX send does through canPing().
-    if (_gpsService.isAirborne) return false;
+    if (_gpsService.isAirborne || !_isCurrentFix(position)) return false;
 
     // Only a definite 'clear' releases. 'unknown' means no tile has loaded
     // here and the interval tick already fails open; 'clear' is also the
@@ -606,8 +614,7 @@ class PingService {
       return PingValidation.airborne;
     }
 
-    // Note: GPS freshness check removed - 25m movement check is sufficient
-    // If user hasn't moved, old position is still valid
+    if (!_isCurrentFix(position)) return PingValidation.gpsDataStale;
 
     // Check GPS accuracy (< 100m)
     // Deliberately silent, like the other two validators. This runs on every
@@ -747,7 +754,8 @@ class PingService {
       return PingValidation.airborne;
     }
 
-    // Note: GPS freshness check removed - 25m movement check is sufficient
+    // A stationary phone can have a quiet position stream. Let the mode
+    // start and check the age after each send requests a new fix.
 
     // Check GPS accuracy (< 100m)
     if (!_gpsService.isAccuracyAcceptableForPing(position)) {
@@ -871,10 +879,10 @@ class PingService {
     final epoch = _sendEpoch;
 
     try {
-      // For auto pings, request a fresh GPS position before validation.
-      // This ensures the 25m distance check and ping coordinates reflect
-      // where the device is NOW, not where it was at the last stream event.
-      if (!manual) {
+      // Keep a manual tap available while stationary. Refresh an old fix
+      // here, then check again before sending since a timeout returns cache.
+      final cached = _gpsService.lastPosition;
+      if (!manual || cached == null || !_isCurrentFix(cached)) {
         await _gpsService.getFreshPosition();
 
         // A force disable landed during the fetch. The flag is not ours any
@@ -890,10 +898,12 @@ class PingService {
           // Unlock before scheduling, as the validation skip path below does:
           // onAutoPingScheduled fires synchronously and a disable arriving
           // while this is still true latches as pending with no window to
-          // drain it. This lane is auto-only, so no manual check is needed.
+          // drain it. A manual tap never schedules a retry.
           _pingInProgress = false;
-          _txHeldByRecovery = true;
-          _rescheduleAutoLane();
+          if (!manual) {
+            _txHeldByRecovery = true;
+            _rescheduleAutoLane();
+          }
           return false;
         }
 
@@ -901,9 +911,8 @@ class PingService {
         // re-reads the connection step and the airborne latch after this
         // suspension, but never whether auto mode is still on, and
         // forceDisableAutoPing turns it off without consulting anything in
-        // flight. Manual pings are exempt because they are not part of an auto
-        // session, and they take no fresh fix here anyway.
-        if (!_autoPingEnabled) {
+        // flight. A manual ping can run outside an auto session.
+        if (!manual && !_autoPingEnabled) {
           debugLog('[PING] Auto mode ended during the fresh fix, not sending');
           _pingInProgress = false;
           return false;
@@ -939,7 +948,10 @@ class PingService {
           return false;
         }
 
-        final validation = canPingManual();
+        final fix = _gpsService.lastPosition;
+        final validation = fix != null && !_isCurrentFix(fix)
+            ? PingValidation.gpsDataStale
+            : canPingManual();
         if (validation != PingValidation.valid) {
           debugLog('[PING] Manual ping blocked by validation: $validation');
           _pingInProgress = false;
@@ -2124,8 +2136,9 @@ class PingService {
         return;
       }
 
-      if (position == null) {
-        debugLog('[DISC] No GPS position, skipping discovery request');
+      if (position == null || !_isCurrentFix(position)) {
+        debugLog('[DISC] No current GPS fix, skipping discovery request');
+        _skipReason = null;
         _pingInProgress = false;
         _scheduleNextDiscovery();
         return;
@@ -2701,8 +2714,9 @@ class PingService {
         return;
       }
 
-      if (position == null) {
-        debugLog('[TRACE] No GPS position, skipping trace');
+      if (position == null || !_isCurrentFix(position)) {
+        debugLog('[TRACE] No current GPS fix, skipping trace');
+        _skipReason = null;
         _pingInProgress = false;
         _scheduleNextTargetedPing();
         return;
@@ -2972,7 +2986,7 @@ enum PingValidation {
   /// No GPS lock
   noGpsLock,
 
-  /// GPS data too old (> 60 seconds)
+  /// The position is too old to pair with the ping's send time.
   gpsDataStale,
 
   /// GPS accuracy too low (> 100 meters)
@@ -3015,7 +3029,7 @@ extension PingValidationExtension on PingValidation {
       case PingValidation.noGpsLock:
         return 'Waiting for GPS lock';
       case PingValidation.gpsDataStale:
-        return 'GPS data too old (> 60 seconds)';
+        return 'Waiting for a fresh GPS position';
       case PingValidation.gpsInaccurate:
         return 'GPS accuracy too low (> 100 meters)';
       case PingValidation.outsideGeofence:

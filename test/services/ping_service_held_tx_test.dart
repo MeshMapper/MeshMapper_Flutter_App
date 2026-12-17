@@ -26,6 +26,7 @@ class _FakeGps implements GpsService {
   FixAltitude fixAltitudeOf(Position position) => const FixAltitude.unknown();
 
   Position? position;
+  Position? nextFix;
 
   @override
   GpsStatus get status => GpsStatus.locked;
@@ -54,7 +55,7 @@ class _FakeGps implements GpsService {
   @override
   Future<Position?> getFreshPosition(
           {Duration timeout = const Duration(seconds: 3)}) async =>
-      position;
+      position = nextFix ?? position;
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>
@@ -129,10 +130,10 @@ class _FakeWakelock implements WakelockService {
   Future<void> dispose() async {}
 }
 
-Position _pos({double lat = 45.0}) => Position(
+Position _pos({double lat = 45.0, int ageSeconds = 0}) => Position(
       latitude: lat,
       longitude: -75.0,
-      timestamp: DateTime.now(),
+      timestamp: DateTime.now().subtract(Duration(seconds: ageSeconds)),
       accuracy: 5.0,
       altitude: 0.0,
       altitudeAccuracy: 1.0,
@@ -163,6 +164,72 @@ PingService _build(
 }
 
 void main() {
+  testWidgets('a stale position leaves a deferred TX and its timer intact',
+      (tester) async {
+    final gps = _FakeGps()..position = _pos();
+    final conn = _FakeConnection();
+    final scheduled = <int>[];
+    final ping = _build(gps, conn, scheduled)
+      ..checkRecentCoverage = (lat, lon, kind) => RecentCoverage.covered;
+    await ping.enableAutoPing();
+    await tester.pump();
+    expect(ping.bankedPing, BankedPingType.tx);
+
+    ping.checkRecentCoverage = (lat, lon, kind) => RecentCoverage.clear;
+    gps.position = _pos(lat: 45.01, ageSeconds: 6);
+    expect(ping.maybeSendBankedPing(gps.position!), isFalse);
+    expect(ping.bankedPing, BankedPingType.tx);
+    expect(ping.canPing(), PingValidation.gpsDataStale);
+    gps.nextFix = _pos(lat: 45.02);
+    await tester.pump(Duration(milliseconds: scheduled.single));
+    await tester.pump();
+    expect(conn.txTransmits, 1);
+    expect(ping.bankedPing, isNull);
+    await tester.pump(const Duration(seconds: 8));
+    ping.dispose();
+  });
+
+  for (final mode in ['Active', 'Passive', 'Hybrid']) {
+    testWidgets('$mode skips a cached tunnel fix and retries on schedule',
+        (tester) async {
+      final gps = _FakeGps()..position = _pos(ageSeconds: 27);
+      final conn = _FakeConnection();
+      final scheduled = <int>[];
+      final ping = _build(gps, conn, scheduled);
+      expect(ping.canStartAutoMode(), PingValidation.valid);
+      await ping.enableAutoPing(
+          passiveMode: mode == 'Passive', hybridMode: mode == 'Hybrid');
+      await tester.pump();
+      expect(conn.txTransmits + conn.discoveryTransmits, 0);
+      expect(ping.pingInProgress, isFalse);
+      expect(scheduled, hasLength(1));
+
+      gps.nextFix = _pos(lat: 45.05);
+      await tester.pump(Duration(milliseconds: scheduled.single));
+      await tester.pump();
+      expect(conn.txTransmits, mode == 'Passive' ? 0 : 1);
+      expect(conn.discoveryTransmits, mode == 'Passive' ? 1 : 0);
+      await tester.pump(const Duration(seconds: 8));
+      ping.dispose();
+    });
+  }
+
+  testWidgets('a manual tap refreshes a quiet stream before sending',
+      (tester) async {
+    final gps = _FakeGps()..position = _pos(ageSeconds: 180);
+    final conn = _FakeConnection();
+    final ping = _build(gps, conn, []);
+    expect(await ping.sendTxPing(), isFalse);
+    expect(conn.txTransmits, 0);
+    expect(ping.pingInProgress, isFalse);
+    gps.nextFix = _pos();
+    expect(await ping.sendTxPing(), isTrue);
+    expect(conn.txTransmits, 1);
+    expect(gps.lastPosition, gps.nextFix);
+    await tester.pump(const Duration(seconds: 16));
+    ping.dispose();
+  });
+
   testWidgets('an Active TX held by the recovery goes out a second after it',
       (tester) async {
     final gps = _FakeGps()..position = _pos();
