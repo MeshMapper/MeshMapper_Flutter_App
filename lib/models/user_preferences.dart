@@ -255,8 +255,8 @@ class UserPreferences {
     this.customApiIncludeContact = true,
   });
 
-  /// Restore individual preferences. A malformed value uses that field's
-  /// default so unrelated saved settings remain available.
+  /// Restore individual preferences so invalid fields do not hide unrelated
+  /// saved settings.
   factory UserPreferences.fromJson(Map<String, dynamic> json) {
     T? read<T>(String key) {
       final value = json[key];
@@ -341,8 +341,9 @@ class UserPreferences {
       customApiKey: read<String>('customApiKey'),
       customApiDisclaimerAccepted:
           read<bool>('customApiDisclaimerAccepted') ?? false,
-      customApiIncludeContact:
-          read<bool>('customApiIncludeContact') ?? true,
+      // The historical sharing default applies only to a missing preference.
+      customApiIncludeContact: !json.containsKey('customApiIncludeContact') ||
+          read<bool>('customApiIncludeContact') == true,
     );
   }
 

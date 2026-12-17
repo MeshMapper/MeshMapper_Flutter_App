@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mesh_mapper/models/user_preferences.dart';
 import 'package:mesh_mapper/services/custom_api_service.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 
 /// The custom third-party endpoint gets the same items MeshMapper accepted,
 /// enriched with contact and iata, minus the auto_mode stamp, which is
@@ -13,15 +14,17 @@ import 'package:mesh_mapper/services/custom_api_service.dart';
 /// and is kept. DEFER items pass through unchanged.
 
 void main() {
-  ({CustomApiService svc, Future<List<Map<String, dynamic>>> sent}) build() {
+  ({CustomApiService svc, Future<List<Map<String, dynamic>>> sent}) build([
+    UserPreferences preferences = const UserPreferences(
+      customApiEnabled: true,
+      customApiUrl: 'https://example.test/wardrive',
+      customApiKey: 'k',
+      customApiIncludeContact: true,
+    ),
+  ]) {
     final sent = Completer<List<Map<String, dynamic>>>();
     final svc = CustomApiService(
-      prefsGetter: () => const UserPreferences(
-        customApiEnabled: true,
-        customApiUrl: 'https://example.test/wardrive',
-        customApiKey: 'k',
-        customApiIncludeContact: true,
-      ),
+      prefsGetter: () => preferences,
       client: MockClient((request) async {
         final body = json.decode(request.body) as Map<String, dynamic>;
         sent.complete(
@@ -31,7 +34,56 @@ void main() {
     )
       ..contactGetter = (() => 'D873B1F2')
       ..iataGetter = (() => 'YOW');
+    addTearDown(svc.dispose);
     return (svc: svc, sent: sent.future);
+  }
+
+  for (final (label, sharingPreference, sharesContact) in [
+    ('missing', <String, Object?>{}, true),
+    ('true', {'customApiIncludeContact': true}, true),
+    ('false', {'customApiIncludeContact': false}, false),
+    ('string false', {'customApiIncludeContact': 'false'}, false),
+    ('integer zero', {'customApiIncludeContact': 0}, false),
+    ('explicit null', {'customApiIncludeContact': null}, false),
+  ]) {
+    test('Live forwards and persists the contact choice for $label', () async {
+      ServerConfig.useLive();
+      addTearDown(ServerConfig.resetForTest);
+      final preferences = UserPreferences.fromJson({
+        'customApiEnabled': true,
+        'customApiUrl': 'https://example.test/wardrive',
+        'customApiKey': 'synthetic-forwarding-key',
+        ...sharingPreference,
+      });
+      final forwarded = build(preferences);
+      forwarded.svc.forwardPings([{'type': 'TX'}]);
+      final items = await forwarded.sent.timeout(const Duration(seconds: 5));
+      expect(items.single, {
+        'type': 'TX',
+        'iata': 'YOW',
+        if (sharesContact) 'contact': 'D873B1F2',
+      });
+
+      final saved = jsonDecode(jsonEncode(preferences.toJson()))
+          as Map<String, dynamic>;
+      expect(saved['customApiIncludeContact'], sharesContact);
+      expect(saved['customApiEnabled'], isTrue);
+      expect(saved['customApiUrl'], 'https://example.test/wardrive');
+      expect(saved['customApiKey'], 'synthetic-forwarding-key');
+
+      final restored = build(UserPreferences.fromJson(saved));
+      restored.svc.forwardPings(
+        [{'type': 'TX'}],
+        source: 'offline',
+        contactOverride: 'AABBCCDD',
+      );
+      final restoredItems = await restored.sent.timeout(const Duration(seconds: 5));
+      expect(restoredItems.single, {
+        'type': 'TX',
+        'iata': 'YOW',
+        if (sharesContact) 'contact': 'AABBCCDD',
+      });
+    });
   }
 
   test('auto_mode is stripped from every forwarded item', () async {
