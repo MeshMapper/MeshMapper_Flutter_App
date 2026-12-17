@@ -18,8 +18,8 @@ class ServerOperationGuard {
 
   void finishUpload() => _uploadRevision = null;
 
-  bool beginSwitch() {
-    if (switching || uploading) return false;
+  bool beginSwitch({String? blockedReason}) {
+    if (blockedReason != null || switching || uploading) return false;
     _switching = true;
     return true;
   }

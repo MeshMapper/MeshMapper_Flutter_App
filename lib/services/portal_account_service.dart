@@ -479,12 +479,17 @@ class PortalAccountService {
     _consumedCodes.clear();
     _consumedErrorStates.clear();
     _rateLimitedUntil.clear();
-    _token = await _store.readToken();
+    final revision = ServerConfig.revision.value;
+    final token = await _store.readToken();
+    if (revision != ServerConfig.revision.value) return;
+    _token = token;
     _log('server changed: signedIn=${_token != null}');
   }
 
   Future<void> init() async {
-    _token = await _store.readToken();
+    final revision = ServerConfig.revision.value;
+    final token = await _store.readToken();
+    if (revision == ServerConfig.revision.value) _token = token;
     _log('init: signedIn=${_token != null}');
 
     final links = _appLinks;
@@ -526,6 +531,7 @@ class PortalAccountService {
   }
 
   Future<bool> beginSignIn() async {
+    final revision = ServerConfig.revision.value;
     final pkce = PkcePair.generate();
     final pending = PendingPkce(
       verifier: pkce.verifier,
@@ -534,6 +540,7 @@ class PortalAccountService {
     );
     _pendingPkce = pending;
     await _store.writePendingPkce(pending);
+    if (revision != ServerConfig.revision.value) return false;
 
     final url = PortalApi.authorizeUrl(
       codeChallenge: pkce.challenge,
@@ -597,7 +604,9 @@ class PortalAccountService {
       return;
     }
 
+    final revision = ServerConfig.revision.value;
     final pending = _pendingPkce ?? await _store.readPendingPkce();
+    if (revision != ServerConfig.revision.value) return;
     if (pending == null) {
       _consumedCodes.remove(code);
       _warn('callback with no pending PKCE pair — ignoring');
@@ -614,6 +623,7 @@ class PortalAccountService {
       _warn('callback pending pair expired — discarding');
       _pendingPkce = null;
       await _store.deletePendingPkce();
+      if (revision != ServerConfig.revision.value) return;
       // A real attempt was live and just died; the UI must stop waiting.
       onSignInComplete?.call(false, 'expired');
       return;
@@ -630,6 +640,7 @@ class PortalAccountService {
     // itself was already claimed by the atomic add above.
     _pendingPkce = null;
     await _store.deletePendingPkce();
+    if (revision != ServerConfig.revision.value) return;
 
     _lastCode = code;
     try {
@@ -638,10 +649,11 @@ class PortalAccountService {
       // handleAuthCallback is driven unawaited from the uriLinkStream listener,
       // so anything escaping here is an unhandled zone error: the attempt would
       // die silently with the code already claimed and the UI still spinning.
+      if (revision != ServerConfig.revision.value) return;
       _err('token exchange crashed: ${e.runtimeType}');
       onSignInComplete?.call(false, 'bad_response');
     } finally {
-      _lastCode = null;
+      if (revision == ServerConfig.revision.value) _lastCode = null;
     }
   }
 
@@ -655,6 +667,7 @@ class PortalAccountService {
   /// pair whose state matches. Everything else is dropped without a trace of
   /// the attacker's string.
   Future<void> _handleErrorCallback(String error, String state) async {
+    final revision = ServerConfig.revision.value;
     // Same atomic test-and-set as the code path, keyed on the state. Sequential
     // dedupe falls out of the pair being burned, but two CONCURRENT deliveries
     // both park on the store read below and would both fire onSignInComplete.
@@ -668,11 +681,13 @@ class PortalAccountService {
     try {
       pending = _pendingPkce ?? await _store.readPendingPkce();
     } catch (e) {
+      if (revision != ServerConfig.revision.value) return;
       _consumedErrorStates.remove(state);
       _err('reading the pending pair for a declined sign-in failed: '
           '${e.runtimeType}');
       return;
     }
+    if (revision != ServerConfig.revision.value) return;
     if (pending == null) {
       _consumedErrorStates.remove(state);
       _warn('callback reported an error with no sign-in in flight — ignoring');
@@ -696,6 +711,7 @@ class PortalAccountService {
       // that has already been refused.
       _warn('clearing the declined pending pair failed: ${e.runtimeType}');
     }
+    if (revision != ServerConfig.revision.value) return;
     final reason = _sanitizeErrorCode(error);
     _log('the portal declined the sign-in (reason=$reason)');
     onSignInComplete?.call(false, reason);
@@ -713,6 +729,7 @@ class PortalAccountService {
     required String code,
     required String verifier,
   }) async {
+    final revision = ServerConfig.revision.value;
     final label = deviceLabelProvider?.call();
     final response = await _post(
       'token',
@@ -723,6 +740,7 @@ class PortalAccountService {
       },
       authenticated: false,
     );
+    if (revision != ServerConfig.revision.value) return;
 
     if (!response.ok) {
       _warn('token exchange failed (status=${response.status}, '
@@ -747,6 +765,7 @@ class PortalAccountService {
     _token = token;
     _account = account;
     await _store.writeToken(token);
+    if (revision != ServerConfig.revision.value) return;
     _log('signed in as ${account.username} (id=${account.id})');
     onAccountChanged?.call();
     onSignInComplete?.call(true, null);
@@ -978,11 +997,13 @@ class PortalAccountService {
   /// with a single retry, because a live server-side token with no local copy
   /// is an orphan the user cannot revoke from the app.
   Future<void> logout() async {
+    final revision = ServerConfig.revision.value;
     final token = _token;
     await _forceSignOut('user');
-    if (token == null) return;
+    if (token == null || revision != ServerConfig.revision.value) return;
 
     final first = await _postWithToken('logout', const {}, token);
+    if (revision != ServerConfig.revision.value) return;
     if (first.ok) {
       _log('logout: server token revoked');
       return;
@@ -1090,14 +1111,15 @@ class PortalAccountService {
   /// Drop local credentials. Called for an explicit sign-out and for the one
   /// server answer that means "this token is dead": 401 + `token_invalid`.
   Future<void> _forceSignOut(String reason) async {
+    final revision = ServerConfig.revision.value;
     _token = null;
     _account = null;
     _linkedPubkeys = const [];
     _overview = null;
     _lastMeAt = null;
-    await _store.deleteToken();
-    await _store.deletePendingPkce();
     _pendingPkce = null;
+    await Future.wait([_store.deleteToken(), _store.deletePendingPkce()]);
+    if (revision != ServerConfig.revision.value) return;
     _log('signed out ($reason)');
     onSignedOut?.call(reason);
     onAccountChanged?.call();

@@ -29,6 +29,7 @@ import '../models/scope_log_entry.dart';
 import '../models/repeater.dart';
 import '../models/map_view_state.dart';
 import '../models/user_preferences.dart';
+import '../services/app_auth/auth_store.dart';
 import '../services/airborne_release.dart';
 import '../services/api_queue_service.dart';
 import '../utils/coverage_refresh.dart';
@@ -1015,8 +1016,20 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   final Map<String, int> _portalBadSignatureStrikes = {};
 
   final ServerSettingsStore _serverSettingsStore = ServerSettingsStore();
-  ServerSettings _serverSettings = ServerSettings.live;
+  ServerSettings _serverSettings;
+  AuthStore? _installationStore;
+  int _installationLoadEpoch = 0;
+
+  /// Installation state may be unavailable while public browsing and local
+  /// recording remain usable. Callers must never enroll through a null handle.
+  AuthStore? get installationStore {
+    final store = _installationStore;
+    return store != null && store.isOpen && store.server == ServerConfig.environment
+        ? store
+        : null;
+  }
   final _serverOperations = ServerOperationGuard();
+  Completer<void>? _developerModeWrite;
 
   static String get _portalAccountKey =>
       ServerConfig.scoped('portal_account_info');
@@ -1506,8 +1519,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   // Disposed flag to prevent operations after disposal
   bool _isDisposed = false;
 
-  AppStateProvider({required BluetoothService bluetoothService})
-      : _bluetoothService = bluetoothService {
+  AppStateProvider({
+    required BluetoothService bluetoothService,
+    ServerSettings initialServerSettings = ServerSettings.live,
+  }) : _serverSettings = initialServerSettings,
+        _bluetoothService = bluetoothService {
     WidgetsBinding.instance.addObserver(this);
     _initialize();
   }
@@ -2745,6 +2761,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       'MeshMapper open and retry saving in Settings > Data.';
 
   Future<bool> retrySessionSave() async {
+    if (isSwitchingServer) return false;
     try {
       await _offlineSessionService.retryPendingSave();
       return true;
@@ -4287,6 +4304,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _initialize() async {
     debugLog('[INIT] AppStateProvider initialization starting...');
+    unawaited(_reloadInstallationStore());
 
     // Generate or load device ID
     _deviceId = const Uuid().v4();
@@ -4552,7 +4570,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // for it before it is created, so it can open on the user's area (or a
     // world view) instead of a placeholder city.
     await _loadLastPosition();
-    await _loadServerSettings();
     await _loadRegionalCarpeaters();
     await _loadRepeaterNicknames();
     await _loadRepeaterClaims();
@@ -5525,6 +5542,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (_refuseConnectIfAirborne()) return;
     if (await _refuseConnectIfImprecise('BLE')) return;
+    if (isSwitchingServer || _isConnecting) return;
     _isConnecting = true;
     final myGeneration = ++_connectGeneration;
     // Read now, so the notify below can start the session service with no
@@ -5781,6 +5799,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (_refuseConnectIfAirborne()) return;
     if (await _refuseConnectIfImprecise('TCP')) return;
+    if (isSwitchingServer || _isConnecting) return;
     _isConnecting = true;
     // Also invalidates any pending BLE workflow re-run. An abandoned TCP
     // reconnect bumps it again, and this attempt then stands down as the BLE
@@ -5947,6 +5966,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (_refuseConnectIfAirborne()) return;
     if (await _refuseConnectIfImprecise('USB')) return;
+    if (isSwitchingServer || _isConnecting) return;
     _isConnecting = true;
     _connectGeneration++; // invalidate any pending BLE workflow re-run
     // Read now, so the notify below can start the session service with no
@@ -6093,6 +6113,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (_refuseConnectIfAirborne()) return;
     if (await _refuseConnectIfImprecise('serial')) return;
+    if (isSwitchingServer || _isConnecting) {
+      transport.dispose();
+      return;
+    }
     _isConnecting = true;
     _connectGeneration++; // invalidate any pending BLE workflow re-run
     // Read now, so the notify below can start the session service with no
@@ -10353,6 +10377,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// - Online → Offline: waits for ping, flushes queue, releases API session
   /// - Offline → Online: waits for ping, saves offline session, requests new auth
   Future<({bool success, String? error})> setOfflineMode(bool enabled) async {
+    if (isSwitchingServer) {
+      return (success: false, error: 'The server is being changed.');
+    }
     if (_isSwitchingMode) {
       return (success: false, error: 'A mode switch is already in progress.');
     }
@@ -11719,27 +11746,38 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// developer mode. That is a change of server, refused under the same
   /// rule as any other (see [serverChangeBlockedReason]).
   Future<String?> setDeveloperMode(bool enabled) async {
-    if (isSwitchingServer) return 'The server is being changed.';
+    if (isSwitchingServer || _developerModeWrite != null) {
+      return 'The server setting is being changed.';
+    }
     if (!enabled) {
       return _saveServerChoice(
-        ServerSettings(dev: false, key: _serverSettings.key),
+        ServerSettings.live,
         disableDeveloperMode: true,
       );
     }
-    _preferences = _preferences.copyWith(developerModeEnabled: true);
-    notifyListeners();
-    await _savePreferences();
-    await _loadServerSettings();
-    if (!_isDisposed) notifyListeners();
-    return null;
+    final completion = _developerModeWrite = Completer<void>();
+    try {
+      final box = await Hive.openBox(_preferencesBoxName, crashRecovery: false)
+          .timeout(const Duration(seconds: 5));
+      await box.put('preferences',
+          _preferences.copyWith(developerModeEnabled: true).toJson());
+      _preferences = _preferences.copyWith(developerModeEnabled: true);
+      return null;
+    } catch (e) {
+      debugWarn('[SERVER] Developer Mode preference unavailable (${e.runtimeType})');
+      return 'The setting could not be saved.';
+    } finally {
+      _developerModeWrite = null;
+      completion.complete();
+      if (!_isDisposed) notifyListeners();
+    }
   }
 
   // ============================================
   // Server (Developer Tools)
   // ============================================
 
-  /// What is stored on the Developer Tools page. Custom may be selected
-  /// there without being active (a field is still empty).
+  /// What is stored on the Developer Tools page.
   ServerSettings get serverSettings => _serverSettings;
 
   /// True while the app talks to the dev server instead of Live.
@@ -11758,13 +11796,17 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   String? get _serverChangeBlock {
     if (hasUnsavedSessions) return _saveWarning;
+    if (_offlineSessionService.isSaving || _finalOfflineSave != null ||
+        _disconnectCleanupDepth > 0 || _isSwitchingMode) {
+      return 'Wait for the drive to finish saving before changing the server.';
+    }
     return serverSwitchBlockReason(
       radioConnected: isConnected,
-      connecting: _connectionStep != ConnectionStep.disconnected ||
+      connecting: _isConnecting || _connectionStep != ConnectionStep.disconnected ||
           _isAutoReconnecting,
       sessionActive:
           _apiService.hasSession || _autoPingEnabled || _autoPingStarting,
-      queuedUploads: _apiQueueService.queueSize,
+      queuedUploads: _apiQueueService.pendingLiveRecordCount,
       uploading: _apiQueueService.isUploading || isUploadingOfflineSession,
       unsavedOfflinePings: _apiQueueService.offlinePingCount,
     );
@@ -11774,46 +11816,49 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// server than the active one, switches to it. Returns null on success or
   /// a sentence saying why nothing was changed.
   ///
-  /// The dev server is only active with developer mode on and its key
-  /// entered; the switch with no key is stored and the app stays on Live.
-  Future<String?> setServer(ServerSettings wanted) => _saveServerChoice(
-      ServerSettings(dev: wanted.dev, key: wanted.key.trim()));
+  /// Developer Mode must be enabled to select Dev.
+  Future<String?> setServer(ServerSettings wanted) => _saveServerChoice(wanted);
 
   Future<String?> _saveServerChoice(ServerSettings next,
       {bool disableDeveloperMode = false}) async {
-    if (isSwitchingServer) return 'The server is being changed.';
-    final dev = _preferences.developerModeEnabled && next.devActive;
-    final changesServer = dev != ServerConfig.isDev ||
-        (dev && next.key != ServerConfig.apiKey);
-    if (changesServer) {
-      final blocked = _serverChangeBlock;
-      if (blocked != null) return blocked;
+    if (isSwitchingServer || _developerModeWrite != null) {
+      return 'The server setting is being changed.';
     }
-    if (!_serverOperations.beginSwitch()) {
+    if (next.dev && !_preferences.developerModeEnabled) {
+      return 'Enable Developer Mode before using Dev.';
+    }
+    final changesServer = next.environment != ServerConfig.environment;
+    final blocked = changesServer ? _serverChangeBlock : null;
+    if (!_serverOperations.beginSwitch(blockedReason: blocked)) {
+      if (blocked != null) return blocked;
       return 'Wait for the upload to finish before changing the server.';
     }
     notifyListeners();
     try {
-      final box = await _openBoxSafely(_preferencesBoxName);
-      if (box == null) return 'The setting could not be saved.';
+      final box = await Hive.openBox(_preferencesBoxName, crashRecovery: false)
+          .timeout(const Duration(seconds: 5));
       if (changesServer) {
         final blocked = _serverChangeBlock;
         if (blocked != null) return blocked;
       }
       if (disableDeveloperMode) {
-        await _serverSettingsStore.disableDeveloperMode(
-            box, _preferences.toJson());
+        final completion = _developerModeWrite = Completer<void>();
+        try {
+          await _serverSettingsStore.disableDeveloperMode(
+              box, _preferences.toJson());
+          _preferences = _preferences.copyWith(developerModeEnabled: false);
+        } finally {
+          _developerModeWrite = null;
+          completion.complete();
+        }
       } else {
         await _serverSettingsStore.save(box, next, canCommit: () {
-          // A connection can start while waiting for the keystore.
+          // Check again after opening preferences.
           return !changesServer || _serverChangeBlock == null;
         });
       }
       _serverSettings = next;
       if (changesServer) await _switchServer(next);
-      if (disableDeveloperMode) {
-        _preferences = _preferences.copyWith(developerModeEnabled: false);
-      }
     } catch (e) {
       debugError('[SERVER] Server change failed: ${e.runtimeType}');
       return 'The setting could not be saved.';
@@ -11824,11 +11869,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     return null;
   }
 
-  /// The Test button: asks the dev server, with the key typed on the
-  /// Developer Tools page, for the zone at the current fix, and returns the
-  /// answer in words. Changes nothing.
-  Future<String> testServer({required String key}) async {
-    if (key.trim().isEmpty) return 'Enter the API key first.';
+  /// Checks Dev's public status without changing the active server.
+  Future<String> testServer() async {
     final position = _currentPosition;
     if (position == null) {
       return 'No GPS fix yet. The test asks the server where you are, so '
@@ -11838,7 +11880,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     try {
       return await probeDevServer(
         client: client,
-        key: key,
         lat: position.latitude,
         lon: position.longitude,
         accuracyMeters: position.accuracy,
@@ -11860,7 +11901,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _switchServer(ServerSettings settings) async {
     final from = ServerConfig.baseDomain;
 
-    await _apiQueueService.clear();
+    _installationLoadEpoch++;
+    final previousStore = _installationStore;
+    _installationStore = null;
+    await previousStore?.close();
     _apiService.resetForServerChange();
 
     _clearZoneCheckError();
@@ -11891,8 +11935,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _regionalCarpeaters = const [];
     _repeaterClaimsCache = RepeaterClaimsCache({});
 
-    ServerSettingsStore.apply(settings,
-        developerMode: _preferences.developerModeEnabled);
+    ServerConfig.use(settings.environment);
     debugLog('[SERVER] Server changed from $from to ${ServerConfig.baseDomain}');
 
     try {
@@ -11901,6 +11944,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       debugWarn('[ACCOUNT] Reload after a server change failed: '
           '${e.runtimeType}');
     }
+    await _reloadInstallationStore();
     await _loadPortalAccountState();
     await _loadRegionalCarpeaters();
     await _loadRepeaterClaims();
@@ -11920,15 +11964,24 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// Reads the stored server choice for the Developer Tools page. Which
-  /// server is ACTIVE was already decided before the app started (see
-  /// `ServerSettingsStore.applyAtStartup`); with developer mode off the
-  /// keystore is not read at all.
-  Future<void> _loadServerSettings() async {
-    if (!_preferences.developerModeEnabled) return;
-    final box = await _openBoxSafely(_preferencesBoxName);
-    if (box == null) return;
-    _serverSettings = await _serverSettingsStore.load(box);
+  Future<void> _reloadInstallationStore() async {
+    if (kIsWeb) return;
+    final epoch = ++_installationLoadEpoch;
+    final revision = ServerConfig.revision.value;
+    final audience = ServerConfig.environment.audience;
+    try {
+      final store = await AuthStore.open(audience);
+      if (_isDisposed || epoch != _installationLoadEpoch ||
+          revision != ServerConfig.revision.value) {
+        await store.close();
+        return;
+      }
+      final previous = _installationStore;
+      _installationStore = store;
+      await previous?.close();
+    } on AuthStoreException catch (e) {
+      debugWarn('[AUTH] Installation storage unavailable (${e.failure.name})');
+    }
   }
 
   /// Set map style (dark, light, satellite) and persist.
@@ -14798,6 +14851,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (box == null) return;
 
     try {
+      // A general preferences save must use the committed Developer Mode
+      // flag. Disabling it also writes the server selection in the same edit.
+      while (_developerModeWrite != null) {
+        await _developerModeWrite!.future;
+      }
       await box.put('preferences', _preferences.toJson());
       await box.flush();
       debugLog('[APP] Saved preferences');
@@ -15903,6 +15961,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _pingService?.dispose();
     _gpsService.dispose();
     _apiQueueService.dispose();
+    unawaited(_installationStore?.close());
+    _installationStore = null;
     _customApiService.dispose();
     _portalAccountService.dispose();
     _offlineSessionService.dispose();

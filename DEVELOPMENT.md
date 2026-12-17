@@ -20,8 +20,8 @@ flutter pub get
 # Run code generation (for Hive models)
 flutter pub run build_runner build --delete-conflicting-outputs
 
-# Run the app (API_KEY required — never hardcoded in source)
-flutter run --dart-define=API_KEY=<your-key>                    # Android/iOS
+# Run the app (the retained browser client uses the released Live API key)
+flutter run                                                   # Android/iOS
 flutter run -d chrome --dart-define=API_KEY=<your-key>          # Web (Chrome required)
 flutter run -d chrome --dart-define=API_KEY=<your-key> --web-browser-flag="--disable-web-security"  # Web + CORS
 
@@ -1222,16 +1222,50 @@ Ping observations and repeater adverts share one persistent upload queue.
   no configuration or the queue has no getter wired; the server then uses the session's value.
   The third-party endpoint keeps it. Contract:
   `MeshMapper_Server/docs/APP_API.md`.
-- **Authentication**: API key in JSON body (NOT query string)
+- **Authentication**: The released JSON request format carries the App key in `key`.
+  Mobile builds exclude that credential. Installation grants and signed request
+  headers are required before the mobile transport can be released.
 - **Retry Logic**: Exponential backoff on failures. A 429 storm-brake answer holds the whole queue for the server's `Retry-After` without spending a retry (see Session Heartbeat)
 - **Scheduled uploads can be paused**: `ApiQueueService.pauseScheduledUploads()` cancels the periodic batch timer and the post-enqueue ping flush without touching the queue, remembering which of the two was running (or asked for while the pause held), and `resumeScheduledUploads()` puts back exactly that, plus a flush when anything was enqueued meanwhile. Explicit uploads (`forceUploadWithHoldWait`, `flushQueue`) still run while paused, which is how a group handoff drains the queue under a session it is about to release without a timer starting a batch that would land after the close and answer `bad_session`. `clearOnDisconnect` drops the pause with the timers, so a resume from a handoff that a disconnect superseded restarts nothing. `waitForUploadToFinish()` awaits an upload already on the wire (a `Completer` claimed with `_isUploading`) for at most 15 s: true when idle or once it lands, false at the bound. Both calls are idempotent; logged under `[API QUEUE]`. See Multi-region groups.
 - **Closed keep-alive sockets are replayed once**: every request `ApiService` makes goes through `_send`, which sends it again when the first attempt comes back `ClientException: Connection closed before full header was received`. The server closes an idle connection after 5 seconds while Dart's HttpClient keeps it pooled for 15, so a request made in that gap goes out on a socket that is already gone; a backgrounded app widens the gap further, because a frozen event loop cannot notice the close. Such a request never reaches the server (no access-log entry there), so replaying it changes nothing about what the server did. One replay only, and the per-attempt timeout stays at the call site so the replay gets a full allowance. Without it a single dead socket failed the whole connect on `/auth` and the user had to press Connect again.
 
 ### Switching between Live and Dev
 
-Each request and device catalog refresh belongs to the server revision that started it. A change cancels a pending socket replay and prevents stale responses, catalog pointers and report acknowledgements from updating the new server. The settings store writes and verifies the key before changing the developer flag. A failed credential read leaves other accounts, radio passwords and the server key alone.
+Live is the default. Developer Mode allows selecting the fixed Dev server
+without entering a key. Startup first resolves the previous effective selection
+from the existing flags and old Dev key, then durably writes a versioned
+environment before deleting that key. The selection survives an interruption
+after deletion. An unresolved startup shows Retry before creating services that
+make requests. Portal accounts, repeater passwords and custom forwarding
+settings use their existing storage. Forwarding is suspended on Dev.
 
-A server change and a saved drive upload are mutually exclusive. The provider reserves the operation before awaiting storage or auth. The upload checks its original server revision through registration, retries, batches and release. Disabling Developer Mode stores both flags in the same Hive write and leaves the secure key untouched.
+Each request and device catalog refresh belongs to the server revision that
+started it. A change cancels a pending socket replay and prevents stale
+responses, catalog pointers and report acknowledgements from updating the new
+server. The provider reserves the change before awaiting storage, and blocks
+it while connecting, driving, uploading, holding pending observations or
+saving a drive. Saved drive uploads retain their original server revision
+through registration, retries, batches and release. A missing or null legacy
+destination means Live. Only the exact stored Dev destination selects Dev.
+Unrecognized destinations stay local. Disabling Developer Mode stores both
+flags in one Hive write.
+
+### Installation credentials
+
+`AuthStore` reads one versioned secure record per fixed audience. Opening a
+store never generates credentials. A locked, unreadable or invalid record
+raises an error, and a failed write invalidates its handle. On a server change
+the provider invalidates the previous handle and opens the selected record.
+Short-lived grants are held separately in memory. The portal token keeps its
+existing account and companion-linking scope.
+
+`NativeKeys` defines the installation method channel for Android and iOS.
+Native keys use separate namespaces per environment and purpose for request
+signing, Apple App Attest and local recording. The channel exchanges public
+JWKs, evidence and signatures. It sends the protocol's exact bytes for each
+declared signature purpose. Private keys stay with the platform. Native
+platform implementations and signed upload transport must be in place before
+shipping this version.
 
 ### Update Required Panel
 
@@ -3157,7 +3191,9 @@ Offline Mode follows the same post-connect decisions without the auth step.
 
 **Base URL**: `https://meshmapper.net/`
 
-**API Key**: Injected at build time via `--dart-define=API_KEY=...`. Never hardcoded in source. `Build.sh` prompts for it, or set `MESHMAPPER_API_KEY` env var.
+**Credentials**: The retained browser client can read its Live App key from
+`--dart-define=API_KEY=...`. The mobile client excludes the build-time key.
+The endpoints below describe the released API.
 
 - **POST /wardrive-api.php/status**: Check zone status (geo-auth)
 - **POST /wardrive-api.php/auth**: Acquire/release session (geo-auth)

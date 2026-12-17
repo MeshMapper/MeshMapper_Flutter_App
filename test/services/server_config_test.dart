@@ -63,7 +63,8 @@ void main() {
 
   group('Dev server', () {
     setUp(() {
-      expect(ServerConfig.useDev(key: ' $_devKey '), isTrue);
+      ServerConfig.useDev();
+      ServerConfig.devKeyForTest = _devKey;
     });
 
     test('every address derives from the one fixed dev domain', () {
@@ -116,42 +117,40 @@ void main() {
       expect(ServerConfig.ownsRecord('other.example.org'), isFalse);
       ServerConfig.useLive();
       expect(ServerConfig.ownsRecord(null), isTrue);
-      expect(ServerConfig.ownsRecord(''), isTrue);
+      expect(ServerConfig.ownsRecord(''), isFalse);
       expect(ServerConfig.ownsRecord('dev.meshmapper.net'), isFalse);
     });
 
     test('a change of server bumps the revision, a repeat does not', () {
       final before = ServerConfig.revision.value;
-      ServerConfig.useDev(key: _devKey);
+      ServerConfig.useDev();
       expect(ServerConfig.revision.value, before);
-      ServerConfig.useDev(key: 'another-key');
+      ServerConfig.useLive();
       expect(ServerConfig.revision.value, before + 1);
       ServerConfig.useLive();
-      expect(ServerConfig.revision.value, before + 2);
-      ServerConfig.useLive();
+      expect(ServerConfig.revision.value, before + 1);
+      ServerConfig.useDev();
       expect(ServerConfig.revision.value, before + 2);
     });
   });
 
-  group('the dev server needs its own key', () {
-    test('no key: refused, the app stays on Live with the live key', () {
-      for (final blank in ['', '   ']) {
-        expect(ServerConfig.useDev(key: blank), isFalse);
-        expect(ServerConfig.isDev, isFalse);
-        expect(ServerConfig.baseDomain, 'meshmapper.net');
-        expect(ApiService.apiKey, _liveKey);
-      }
-    });
+  test('native transport has no shared App credential on either server', () {
+    ServerConfig.resetForTest();
+    expect(ApiService.apiKey, isEmpty);
+    ServerConfig.useDev();
+    expect(ApiService.apiKey, isEmpty);
   });
 
   group('the app cannot be pointed anywhere else', () {
     test('there are exactly two base domains, both fixed', () {
       expect(ServerConfig.baseDomain, ServerConfig.liveDomain);
-      ServerConfig.useDev(key: _devKey);
+      ServerConfig.useDev();
       expect(ServerConfig.baseDomain, ServerConfig.devDomain);
-      ServerConfig.useDev(key: 'https://evil.example.org');
-      expect(ServerConfig.baseDomain, ServerConfig.devDomain,
-          reason: 'whatever is typed is only ever a key');
+      expect(
+        () => ServerEnvironment.fromAudience('https://evil.example.org'),
+        throwsFormatException,
+      );
+      expect(ServerConfig.baseDomain, ServerConfig.devDomain);
     });
 
     test('nothing under lib/ offers a way to type or store an address', () {

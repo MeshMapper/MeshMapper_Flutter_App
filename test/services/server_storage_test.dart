@@ -1,27 +1,19 @@
+import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mesh_mapper/services/offline_session_service.dart';
 import 'package:mesh_mapper/services/portal_account_service.dart';
 import 'package:mesh_mapper/services/portal_token_store.dart';
 import 'package:mesh_mapper/services/server_config.dart';
-import 'package:mesh_mapper/services/server_settings_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-
-const _liveKey = 'live-key-for-tests';
-const _devKey = 'dev-key-for-tests';
 
 /// The keystore as a plain map, so the names written can be inspected.
 class _MapSecureStorage extends FlutterSecureStorage {
   final Map<String, String> values = {};
-  bool failRead = false;
-  bool failWrite = false;
-  bool ignoreWrite = false;
 
   @override
   Future<String?> read({
@@ -33,7 +25,6 @@ class _MapSecureStorage extends FlutterSecureStorage {
     MacOsOptions? mOptions,
     WindowsOptions? wOptions,
   }) async {
-    if (failRead) throw StateError('Keystore unavailable');
     return values[key];
   }
 
@@ -48,8 +39,6 @@ class _MapSecureStorage extends FlutterSecureStorage {
     MacOsOptions? mOptions,
     WindowsOptions? wOptions,
   }) async {
-    if (failWrite) throw StateError('Storage unavailable');
-    if (ignoreWrite) return;
     if (value == null) {
       values.remove(key);
     } else {
@@ -71,7 +60,19 @@ class _MapSecureStorage extends FlutterSecureStorage {
   }
 }
 
-void _useDev() => ServerConfig.useDev(key: _devKey);
+class _PausePortalDelete extends InMemoryTokenStore {
+  final deleting = Completer<void>();
+  final allowDelete = Completer<void>();
+
+  @override
+  Future<void> deleteToken() async {
+    await super.deleteToken();
+    deleting.complete();
+    await allowDelete.future;
+  }
+}
+
+void _useDev() => ServerConfig.useDev();
 
 List<Map<String, dynamic>> _pings(int n) =>
     List.generate(n, (i) => {'type': 'TX', 'seq': i});
@@ -81,7 +82,6 @@ void main() {
 
   setUp(() {
     ServerConfig.resetForTest();
-    ServerConfig.buildKeyForTest = _liveKey;
   });
   tearDown(ServerConfig.resetForTest);
 
@@ -204,6 +204,33 @@ void main() {
       expect(requests[1].headers['X-MM-App-Token'], 'C' * 64);
     });
 
+    test('a pending Live sign-out cannot touch Dev after a switch', () async {
+      final paused = _PausePortalDelete()..token = 'L' * 64;
+      final service = PortalAccountService(
+        store: paused,
+        client: MockClient((request) async {
+          requests.add(request);
+          return http.Response('{"ok":true}', 200);
+        }),
+      );
+      await service.init();
+      final logout = service.logout();
+      await paused.deleting.future;
+
+      _useDev();
+      paused.token = 'D' * 64;
+      await paused.writePendingPkce(PendingPkce(
+          verifier: 'v' * 43, state: 'dev-state', createdAt: DateTime.now()));
+      await service.reloadForServer();
+      paused.allowDelete.complete();
+      await logout;
+
+      expect(requests, isEmpty);
+      expect(await paused.readToken(), 'D' * 64);
+      expect((await paused.readPendingPkce())?.state, 'dev-state');
+      expect(service.isSignedIn, isTrue);
+    });
+
     test('an answer that lands after a switch is dropped', () async {
       store.token = 'L' * 64;
       final service = build((_) async {
@@ -274,6 +301,32 @@ void main() {
       expect(service.sessions, isEmpty);
       expect(service.getSession('2026-01-01.json'), isNull);
       expect(service.getSessionData('2026-01-01.json'), isNull);
+    });
+
+    test('ambiguous destinations stay local and retain their original value',
+        () async {
+      final values = ['', 42, 'unknown.example.invalid', ' DEV.MESHMAPPER.NET '];
+      final rows = [
+        for (final (index, value) in values.indexed)
+          jsonEncode({
+            'filename': 'unknown-$index.json',
+            'createdAt': '2026-01-01T10:00:00.000',
+            'pingCount': 1,
+            'data': {'pings': _pings(1)},
+            'server': value,
+          }),
+      ];
+      SharedPreferences.setMockInitialValues({'offline_sessions': rows});
+      final service = await fresh();
+      expect(service.sessions, isEmpty);
+      _useDev();
+      service.onServerChanged();
+      expect(service.sessions, isEmpty);
+      await service.clearAll();
+      final stored = (await SharedPreferences.getInstance())
+          .getStringList('offline_sessions')!.map(jsonDecode).toList();
+      expect(stored.map((row) => row['server']), values);
+      expect(stored.map((row) => row['data']['pings']), everyElement(_pings(1)));
     });
 
     test('only the active server can list, read, change or delete its own',
@@ -353,173 +406,4 @@ void main() {
     });
   });
 
-  group('the stored server choice', () {
-    late Directory dir;
-    late Box<dynamic> box;
-    late InMemoryTokenStore keys;
-    late ServerSettingsStore store;
-
-    setUp(() async {
-      dir = await Directory.systemTemp.createTemp('server_settings_test');
-      Hive.init(dir.path);
-      box = await Hive.openBox('user_preferences');
-      keys = InMemoryTokenStore();
-      store = ServerSettingsStore(keys: keys);
-    });
-
-    tearDown(() async {
-      await Hive.deleteFromDisk();
-      await Hive.close();
-      if (dir.existsSync()) dir.deleteSync(recursive: true);
-    });
-
-    for (final previous in [null, 'old']) {
-      for (final throws in [true, false]) {
-        test('failed key write leaves previous choice intact (old=$previous, throws=$throws)', () async {
-          final storage = _MapSecureStorage();
-          final secure = SecureTokenStore(storage: storage);
-          final settings = ServerSettingsStore(keys: secure);
-          if (previous != null) await secure.writeServerKey(previous);
-          storage.failWrite = throws;
-          storage.ignoreWrite = !throws;
-          await expectLater(settings.save(box, const ServerSettings(dev: true, key: _devKey)), throwsStateError);
-          expect(box.get(ServerSettingsStore.settingsKey), isNull);
-          expect(await secure.readServerKey(), previous);
-        });
-      }
-    }
-
-    test('a late connection prevents committing a server change', () async {
-      await store.save(box, const ServerSettings(key: 'previous'));
-      await expectLater(
-          store.save(box, const ServerSettings(dev: true, key: _devKey),
-              canCommit: () => false),
-          throwsStateError);
-      expect(keys.serverKey, 'previous');
-      expect(box.get('developer_server'), {'dev': false});
-    });
-
-    test('disabling Developer Mode returns to Live with the keystore offline',
-        () async {
-      final storage = _MapSecureStorage();
-      final secure = SecureTokenStore(storage: storage);
-      final settings = ServerSettingsStore(keys: secure);
-      await settings.save(box, const ServerSettings(dev: true, key: _devKey));
-      await box.put('preferences', {'developerModeEnabled': true, 'other': 42});
-      _useDev();
-      storage.failRead = true;
-      storage.failWrite = true;
-      await settings.disableDeveloperMode(box,
-          Map<String, dynamic>.from(box.get('preferences') as Map));
-      await box.close();
-      await settings.applyAtStartup();
-      box = Hive.box('user_preferences');
-      expect(ServerConfig.isDev, isFalse);
-      expect(box.get('preferences'), {'developerModeEnabled': false, 'other': 42});
-      expect(box.get('developer_server'), {'dev': false});
-      storage.failRead = false;
-      expect(await secure.readServerKey(), _devKey);
-    });
-
-    test('nothing stored reads as Live', () async {
-      final settings = await store.load(box);
-      expect(settings.dev, isFalse);
-      expect(settings.devActive, isFalse);
-    });
-
-    test('round trip: only the switch in the box, the key in the keystore',
-        () async {
-      await store.save(box, const ServerSettings(dev: true, key: _devKey));
-      expect(box.get('developer_server'), {'dev': true},
-          reason: 'no address is stored: the dev server is fixed');
-      expect(box.toMap().toString(), isNot(contains(_devKey)),
-          reason: 'the key is never written to the preferences box');
-      expect(keys.serverKey, _devKey);
-
-      final settings = await store.load(box);
-      expect(settings.dev, isTrue);
-      expect(settings.key, _devKey);
-      expect(settings.devActive, isTrue);
-    });
-
-    test('the key never appears in the text form', () {
-      const settings = ServerSettings(dev: true, key: _devKey);
-      expect(settings.toString(), isNot(contains(_devKey)));
-    });
-
-    test('clearing the key removes it from the keystore', () async {
-      await store.save(box, const ServerSettings(dev: true, key: _devKey));
-      await store.save(box, const ServerSettings(dev: true));
-      expect(keys.serverKey, isNull);
-    });
-
-    test('the dev server is not active until its key is entered', () {
-      const noKey = ServerSettings(dev: true);
-      const blankKey = ServerSettings(dev: true, key: '   ');
-      const notChosen = ServerSettings(key: _devKey);
-      for (final settings in [noKey, blankKey, notChosen]) {
-        expect(settings.devActive, isFalse, reason: '$settings');
-        ServerSettingsStore.apply(settings, developerMode: true);
-        expect(ServerConfig.isDev, isFalse, reason: '$settings');
-        expect(ServerConfig.apiKey, _liveKey);
-      }
-    });
-
-    test('the dev server is only used with developer mode on', () {
-      const settings = ServerSettings(dev: true, key: _devKey);
-      ServerSettingsStore.apply(settings, developerMode: false);
-      expect(ServerConfig.isDev, isFalse);
-      ServerSettingsStore.apply(settings, developerMode: true);
-      expect(ServerConfig.isDev, isTrue);
-      expect(ServerConfig.baseDomain, 'dev.meshmapper.net');
-      // Developer mode switched off: back to Live.
-      ServerSettingsStore.apply(settings, developerMode: false);
-      expect(ServerConfig.isDev, isFalse);
-      expect(ServerConfig.apiKey, _liveKey);
-    });
-
-    test('at startup: Live unless developer mode, the switch and the key',
-        () async {
-      await box.close();
-      await store.applyAtStartup();
-      expect(ServerConfig.isDev, isFalse, reason: 'a fresh install');
-
-      box = await Hive.openBox('user_preferences');
-      await store.save(box, const ServerSettings(dev: true, key: _devKey));
-      await box.put('preferences', {'developerModeEnabled': false});
-      await store.applyAtStartup();
-      expect(ServerConfig.isDev, isFalse, reason: 'developer mode is off');
-
-      await box.put('preferences', {'developerModeEnabled': true});
-      await store.applyAtStartup();
-      expect(ServerConfig.isDev, isTrue);
-      expect(ServerConfig.baseDomain, 'dev.meshmapper.net');
-      expect(ServerConfig.apiKey, _devKey);
-
-      await store.save(box, const ServerSettings(dev: false, key: _devKey));
-      await store.applyAtStartup();
-      expect(ServerConfig.isDev, isFalse, reason: 'the switch is off');
-    });
-
-    test('a lost key (keystore wiped) falls back to Live at startup', () async {
-      await store.save(box, const ServerSettings(dev: true, key: _devKey));
-      await box.put('preferences', {'developerModeEnabled': true});
-      keys.serverKey = null;
-      await store.applyAtStartup();
-      expect(ServerConfig.isDev, isFalse);
-      expect(ServerConfig.apiKey, _liveKey);
-    });
-
-    test('a stored address from an earlier build is ignored: Live', () async {
-      // An earlier dev build stored a typed address. It is never honoured.
-      await box.put('developer_server',
-          {'custom': true, 'domain': 'somewhere.example.org'});
-      await box.put('preferences', {'developerModeEnabled': true});
-      keys.serverKey = _devKey;
-      await store.applyAtStartup();
-      expect(ServerConfig.isDev, isFalse);
-      expect(ServerConfig.baseDomain, 'meshmapper.net');
-      expect((await store.load(box)).dev, isFalse);
-    });
-  });
 }

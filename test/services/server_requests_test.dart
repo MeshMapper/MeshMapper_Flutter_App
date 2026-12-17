@@ -134,7 +134,8 @@ void main() {
 
   test('Dev: every request goes to the dev server with the dev key only',
       () async {
-    ServerConfig.useDev(key: _devKey);
+    ServerConfig.useDev();
+    ServerConfig.devKeyForTest = _devKey;
     final requests = await _sendEverything();
     expect(requests.length, greaterThanOrEqualTo(10));
     for (final request in requests) {
@@ -174,7 +175,8 @@ void main() {
     final api = ApiService(client: client);
     final debug = DebugSubmitService(client: client, retryDelayUnit: Duration.zero);
 
-    ServerConfig.useDev(key: _devKey);
+    ServerConfig.useDev();
+    ServerConfig.devKeyForTest = _devKey;
     await api.checkZoneStatus(
         lat: 1, lon: 2, accuracyMeters: 3, appVersion: '1.0.0');
     await debug.createTicket(
@@ -206,7 +208,8 @@ void main() {
       }),
     );
     await api.fetchRecentCoverageTile(zone: 'YOW', x: 1, y: 2, gsize: 300, days: 7);
-    ServerConfig.useDev(key: _devKey);
+    ServerConfig.useDev();
+    ServerConfig.devKeyForTest = _devKey;
     await api.fetchRecentCoverageTile(zone: 'YOW', x: 1, y: 2, gsize: 300, days: 7);
     expect(urls[0].host, 'yow.meshmapper.net');
     expect(urls[1].host, 'yow.dev.meshmapper.net');
@@ -239,7 +242,8 @@ void main() {
     });
 
     test('is suspended on the dev server: nothing is sent', () async {
-      ServerConfig.useDev(key: _devKey);
+      ServerConfig.useDev();
+      ServerConfig.devKeyForTest = _devKey;
       final sent = <http.Request>[];
       build(sent).forwardPings(pings);
       build(sent).forwardPings(pings, source: 'offline');

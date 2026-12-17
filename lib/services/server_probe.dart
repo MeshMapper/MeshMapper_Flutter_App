@@ -6,16 +6,9 @@ import 'package:http/http.dart' as http;
 
 import 'server_config.dart';
 
-/// Asks the dev server's `/status` door who it is, for the Test button on
-/// the Developer Tools page, and says the answer in words.
-///
-/// The request always goes to [ServerConfig.devDomain], with the key GIVEN
-/// here, so the key can be tested before the switch is turned on. A typed
-/// key can therefore never be sent to live. Neither the key nor the body is
-/// logged. Request shape: `docs/APP_API.md` in the Server repo.
+/// Reads the fixed Dev server's public status without changing selection.
 Future<String> probeDevServer({
   required http.Client client,
-  required String key,
   required double lat,
   required double lon,
   required double accuracyMeters,
@@ -23,23 +16,22 @@ Future<String> probeDevServer({
   Duration timeout = const Duration(seconds: 10),
 }) async {
   const host = ServerConfig.devDomain;
-  if (key.trim().isEmpty) return 'Enter the API key first.';
 
   http.Response response;
   try {
-    response = await client
-        .post(
-          Uri.https(host, '/wardrive-api.php/status'),
-          headers: {'Content-Type': 'application/json'},
-          body: json.encode({
-            'lat': lat,
-            'lng': lon,
-            'accuracy_m': accuracyMeters,
-            'ver': appVersion,
-            'timestamp': DateTime.now().millisecondsSinceEpoch ~/ 1000,
-            'key': key.trim(),
-          }),
-        )
+    final request = http.Request(
+      'POST', Uri.https(host, '/wardrive-api.php/status'),
+    )
+      ..followRedirects = false
+      ..headers['Content-Type'] = 'application/json'
+      ..body = json.encode({
+        'lat': lat,
+        'lng': lon,
+        'accuracy_m': accuracyMeters,
+        'ver': appVersion,
+        'timestamp': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      });
+    response = await client.send(request).then(http.Response.fromStream)
         .timeout(timeout);
   } on TimeoutException {
     return 'No answer from $host within ${timeout.inSeconds} seconds. Check '
@@ -64,12 +56,12 @@ Future<String> probeDevServer({
   if (response.statusCode == 401 ||
       reason == 'bad_key' ||
       reason == 'invalid_key') {
-    return '$host answered, but this key is not valid there.';
+    return '$host answered, but public status is unavailable there.';
   }
   if (data['maintenance'] == true) {
     return '$host answered: it is in maintenance mode.';
   }
-  if (data['success'] == false) {
+  if (data['success'] != true || response.statusCode != 200) {
     final message = data['message'];
     final detail = message is String && message.trim().isNotEmpty
         ? message.trim()
@@ -84,7 +76,7 @@ Future<String> probeDevServer({
       if (name is String && name.isNotEmpty) name,
       if (code is String && code.isNotEmpty) '($code)',
     ].join(' ');
-    return 'Working. $host accepted the key and places you in '
+    return 'Working. $host places you in '
         '${where.isEmpty ? 'a region' : where}.';
   }
   final nearest = data['nearest_zone'];
@@ -94,6 +86,6 @@ Future<String> probeDevServer({
       ? ' The nearest is $nearestName'
           '${distance is num ? ', ${distance.toStringAsFixed(1)} km away' : ''}.'
       : '';
-  return 'Working. $host accepted the key. You are outside every region '
+  return 'Working. $host reports that you are outside every region '
       'there.$near';
 }

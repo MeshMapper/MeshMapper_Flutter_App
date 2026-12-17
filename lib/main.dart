@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -59,6 +60,8 @@ void main() async {
   await Hive.initFlutter();
   debugLog('[APP] Hive initialized');
 
+  final serverSettings = await _resolveStartupServer();
+
   // Load the theme preference BEFORE runApp to avoid a flash of the wrong
   // theme, and the debug log preference so the first file is only created
   // when the user wants one.
@@ -78,10 +81,6 @@ void main() async {
       DebugFileLogger.discardCapture();
     }
   }
-
-  // Which server this launch talks to. Read before anything can make a
-  // request; Live unless a developer turned on the dev server.
-  await ServerSettingsStore().applyAtStartup();
 
   // Register noise floor session adapters before opening any boxes
   // Note: MarkerRepeaterInfo (14) must be registered before PingEventMarker (12)
@@ -119,7 +118,48 @@ void main() async {
     await OfflineMapService().cleanupOrphanedNotification();
   }
 
-  runApp(MeshMapperApp(initialThemeMode: initialThemeMode));
+  runApp(MeshMapperApp(
+      initialThemeMode: initialThemeMode, initialServerSettings: serverSettings));
+}
+
+/// Keep the normal app, including its map and account services, inactive while
+/// the saved destination cannot be resolved. Retry with the same store.
+Future<ServerSettings> _resolveStartupServer() async {
+  final store = ServerSettingsStore();
+  while (true) {
+    try {
+      return await store.applyAtStartup();
+    } catch (e) {
+      debugWarn('[SERVER] Startup selection unavailable (${e.runtimeType})');
+      final retry = Completer<void>();
+      runApp(MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    'The saved server is unavailable. Unlock your device '
+                    'and try again.',
+                    textAlign: TextAlign.center,
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      if (!retry.isCompleted) retry.complete();
+                    },
+                    child: const Text('Retry'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ));
+      await retry.future;
+    }
+  }
 }
 
 /// The two preferences main needs before runApp, read from one box open:
@@ -260,7 +300,13 @@ const lightColorScheme = ColorScheme.light(
 class MeshMapperApp extends StatelessWidget {
   final String initialThemeMode;
 
-  const MeshMapperApp({super.key, required this.initialThemeMode});
+  final ServerSettings initialServerSettings;
+
+  const MeshMapperApp({
+    super.key,
+    required this.initialThemeMode,
+    this.initialServerSettings = ServerSettings.live,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -271,7 +317,10 @@ class MeshMapperApp extends StatelessWidget {
     return MultiProvider(
       providers: [
         ChangeNotifierProvider(
-          create: (_) => AppStateProvider(bluetoothService: bluetoothService),
+          create: (_) => AppStateProvider(
+            bluetoothService: bluetoothService,
+            initialServerSettings: initialServerSettings,
+          ),
         ),
         ChangeNotifierProvider(
           create: (_) => OfflineMapService()..initialize(),

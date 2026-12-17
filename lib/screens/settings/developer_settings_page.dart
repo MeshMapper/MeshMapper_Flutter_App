@@ -37,7 +37,7 @@ class DeveloperSettingsPage extends StatelessWidget {
               secondary: const Icon(Icons.developer_mode),
               title: const Text('Developer Mode'),
               subtitle: Text(appState.devServerActive
-                  ? 'Disable to hide developer tools and return to Prod'
+                  ? 'Disable to hide developer tools and return to Live'
                   : 'Disable to hide developer tools'),
               value: appState.developerModeEnabled,
               onChanged: (value) async {

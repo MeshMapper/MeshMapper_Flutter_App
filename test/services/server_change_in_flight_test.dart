@@ -52,7 +52,7 @@ void main() {
     await service.initialize();
     final live = service.refreshFuture;
     await storage.blocked.future;
-    ServerConfig.useDev(key: 'mock-dev');
+    ServerConfig.useDev();
     await service.reloadForServer();
     await service.refreshFuture;
     expect(service.catalog?.revision, 3);
@@ -69,7 +69,8 @@ void main() {
           () async {
         ServerConfig.resetForTest();
         ServerConfig.buildKeyForTest = 'mock-live';
-        if (dev) ServerConfig.useDev(key: 'mock-dev');
+        if (dev) ServerConfig.useDev();
+        ServerConfig.devKeyForTest = 'mock-dev';
         final started = Completer<void>(), resume = Completer<void>();
         final requests = <String>[];
         final api = ApiService(client: MockClient((r) async {
@@ -94,7 +95,7 @@ void main() {
         if (dev) {
           ServerConfig.useLive();
         } else {
-          ServerConfig.useDev(key: 'mock-dev');
+          ServerConfig.useDev();
         }
         resume.complete();
         try {

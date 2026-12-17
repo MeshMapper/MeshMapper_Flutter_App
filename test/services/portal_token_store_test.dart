@@ -237,7 +237,7 @@ void main() {
         SecureTokenStore.serverKeyKey: 'dev-key',
         SecureTokenStore.repeaterPasswordKey('ab' * 32): 'password',
       };
-      ServerConfig.useDev(key: 'dev-key');
+      ServerConfig.useDev();
       values[SecureTokenStore.tokenKey] = 'dev';
       final fake = _FakeSecureStorage(values: Map.of(values), throwOnRead: true);
       expect(await SecureTokenStore(storage: fake).readToken(), isNull);

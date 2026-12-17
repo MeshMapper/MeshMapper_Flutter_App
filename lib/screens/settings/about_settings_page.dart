@@ -52,7 +52,7 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
     }
   }
 
-  void _onVersionTap(AppStateProvider appState) {
+  Future<void> _onVersionTap(AppStateProvider appState) async {
     // Copy version to clipboard on every tap
     Clipboard.setData(ClipboardData(text: AppConstants.appVersion));
 
@@ -73,9 +73,14 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
     }
 
     if (_versionTapCount >= 7) {
-      appState.setDeveloperMode(true);
-      AppToast.success(context, 'Developer mode enabled!');
       _versionTapCount = 0;
+      final error = await appState.setDeveloperMode(true);
+      if (!mounted) return;
+      if (error == null) {
+        AppToast.success(context, 'Developer mode enabled!');
+      } else {
+        AppToast.error(context, error);
+      }
     } else if (_versionTapCount >= 3) {
       final remaining = 7 - _versionTapCount;
       AppToast.simple(

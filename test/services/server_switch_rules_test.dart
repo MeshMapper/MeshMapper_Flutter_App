@@ -26,7 +26,7 @@ void main() {
 
     for (final dev in [false, true]) {
       test('either operation excludes the other, starting dev=$dev', () {
-        if (dev) ServerConfig.useDev(key: 'synthetic');
+        if (dev) ServerConfig.useDev();
         final guard = ServerOperationGuard();
         expect(guard.beginSwitch(), isTrue);
         expect(guard.beginUpload(), isFalse);
@@ -43,14 +43,14 @@ void main() {
       });
 
       test('changing away and back invalidates the whole upload, dev=$dev', () {
-        if (dev) ServerConfig.useDev(key: 'synthetic');
+        if (dev) ServerConfig.useDev();
         final guard = ServerOperationGuard();
         expect(guard.beginUpload(), isTrue);
         void switchHost() {
           if (ServerConfig.isDev) {
             ServerConfig.useLive();
           } else {
-            ServerConfig.useDev(key: 'synthetic');
+            ServerConfig.useDev();
           }
         }
 
@@ -116,7 +116,7 @@ void main() {
     });
 
     test('on the dev server names that server', () {
-      ServerConfig.useDev(key: 'some-key');
+      ServerConfig.useDev();
       expect(badKeyMessage(), 'This key is not valid on dev.meshmapper.net.');
     });
   });

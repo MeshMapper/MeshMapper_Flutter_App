@@ -618,6 +618,9 @@ class ApiQueueService {
 
   bool get hasLiveRecords => _rxBuffer.isNotEmpty || queueSize > 0;
 
+  int get pendingLiveRecordCount =>
+      queueSize + _rxBuffer.values.fold(0, (count, items) => count + items.length);
+
   /// Get current queue size (Hive + in-memory fallback)
   int get queueSize => _safeRead((box) => box.length, 0) + _memoryQueue.length;
 

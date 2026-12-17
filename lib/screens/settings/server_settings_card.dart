@@ -7,13 +7,7 @@ import '../../services/server_settings_store.dart';
 import '../../widgets/app_toast.dart';
 import 'settings_section_card.dart';
 
-/// Developer Tools: which of the two servers the app is on, Prod or Dev.
-///
-/// Prod (the live server) is the default. The dev server is one fixed address (see
-/// [ServerConfig]); the app cannot be pointed anywhere else. It needs the
-/// dev server's own app key and is only active once the switch is on, the
-/// key is entered and both are saved. A change of server is refused while a
-/// session is active or anything is waiting to upload.
+/// Developer Tools selector for the two fixed servers.
 class ServerSettingsCard extends StatefulWidget {
   const ServerSettingsCard({super.key});
 
@@ -22,26 +16,16 @@ class ServerSettingsCard extends StatefulWidget {
 }
 
 class _ServerSettingsCardState extends State<ServerSettingsCard> {
-  final _keyController = TextEditingController();
   bool _dev = false;
   ServerSettings? _seededFrom;
   bool _busy = false;
   String? _testResult;
 
-  @override
-  void dispose() {
-    _keyController.dispose();
-    super.dispose();
-  }
-
   void _seed(ServerSettings stored) {
     _dev = stored.dev;
-    _keyController.text = stored.key;
     _seededFrom = stored;
     _testResult = null;
   }
-
-  String get _typedKey => _keyController.text.trim();
 
   void _select(bool dev) => setState(() {
         _dev = dev;
@@ -52,7 +36,7 @@ class _ServerSettingsCardState extends State<ServerSettingsCard> {
     FocusScope.of(context).unfocus();
     setState(() => _busy = true);
     final error = await appState
-        .setServer(ServerSettings(dev: _dev, key: _keyController.text));
+        .setServer(ServerSettings(dev: _dev));
     if (!mounted) return;
     setState(() {
       _busy = false;
@@ -63,7 +47,7 @@ class _ServerSettingsCardState extends State<ServerSettingsCard> {
     } else if (appState.devServerActive) {
       AppToast.warning(context, 'Now on Dev (${appState.serverName})');
     } else {
-      AppToast.success(context, 'Now on Prod (${appState.serverName})');
+      AppToast.success(context, 'Now on Live (${appState.serverName})');
     }
   }
 
@@ -73,7 +57,7 @@ class _ServerSettingsCardState extends State<ServerSettingsCard> {
       _busy = true;
       _testResult = null;
     });
-    final result = await appState.testServer(key: _keyController.text);
+    final result = await appState.testServer();
     if (!mounted) return;
     setState(() {
       _busy = false;
@@ -93,14 +77,13 @@ class _ServerSettingsCardState extends State<ServerSettingsCard> {
     final devActive = appState.devServerActive;
     final blocked = appState.serverChangeBlockedReason;
     final switching = _dev != devActive;
-    final keyChanged = _dev && _typedKey != stored.key;
-    final canSave = !_busy && (!_dev || _typedKey.isNotEmpty);
+    final canSave = !_busy && blocked == null;
 
     return SettingsSectionCard(title: 'Server', children: [
       _ServerOption(
         icon: Icons.cloud_done,
         color: Colors.green,
-        title: 'Prod',
+        title: 'Live',
         host: ServerConfig.liveDomain,
         selected: !_dev,
         active: !devActive,
@@ -116,28 +99,9 @@ class _ServerSettingsCardState extends State<ServerSettingsCard> {
         onTap: _busy ? null : () => _select(true),
       ),
       if (_dev)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-          child: TextField(
-            controller: _keyController,
-            enabled: !_busy,
-            obscureText: true,
-            autocorrect: false,
-            enableSuggestions: false,
-            decoration: InputDecoration(
-              labelText: 'Dev API key',
-              helperText: 'Needed to use Dev. Stored on this device',
-              border: const OutlineInputBorder(),
-              isDense: true,
-              suffixIcon: TextButton(
-                onPressed: _busy || _typedKey.isEmpty
-                    ? null
-                    : () => _test(appState),
-                child: const Text('Test'),
-              ),
-            ),
-            onChanged: (_) => setState(() => _testResult = null),
-          ),
+        TextButton(
+          onPressed: _busy ? null : () => _test(appState),
+          child: const Text('Check Dev status'),
         ),
       if (_dev && _testResult != null)
         _Note(
@@ -151,7 +115,7 @@ class _ServerSettingsCardState extends State<ServerSettingsCard> {
         ),
       if (blocked != null && switching)
         _Note(icon: Icons.lock, color: Colors.amber, text: blocked),
-      if (switching || keyChanged)
+      if (switching)
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
           child: SizedBox(
@@ -164,9 +128,7 @@ class _ServerSettingsCardState extends State<ServerSettingsCard> {
                       height: 18,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
-                  : Text(!switching
-                      ? 'Save key'
-                      : (_dev ? 'Switch to Dev' : 'Switch to Prod')),
+                  : Text(_dev ? 'Switch to Dev' : 'Switch to Live'),
             ),
           ),
         )

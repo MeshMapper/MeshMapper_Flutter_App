@@ -1,0 +1,682 @@
+{
+  "clock": 1797206400,
+  "contexts": {
+    "android": {
+      "challenge": {
+        "protocol": "mm-app-v1",
+        "audience": "https://dev.example.invalid",
+        "purpose": "enroll",
+        "challenge_id": "qRbJ4FPUmHLGJaf2cXtSLA",
+        "nonce": "8zlW0FdRUB3n-nbxvUbixY9OJzh-1dsRj3Wa6j3mvpw",
+        "expires_at": 1797206520,
+        "install_id_or_empty": "",
+        "generation": 0,
+        "provider": "android_key_attestation",
+        "requested_scope": "mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload"
+      },
+      "operation": {
+        "action": "create",
+        "environment": "dev",
+        "platform": "android",
+        "op_id": "ejlx0W-3i-UUNelf8MgW2g"
+      },
+      "operation_json": "{\"action\":\"create\",\"environment\":\"dev\",\"op_id\":\"ejlx0W-3i-UUNelf8MgW2g\",\"platform\":\"android\"}",
+      "jwk": {
+        "crv": "P-256",
+        "kty": "EC",
+        "x": "r9b7rIDB4HZWMLasqEELu46kT-omBjASO6qp28MI1-8",
+        "y": "0jqhG0JsgJ8tJT_8aPpyDB_Hoqls5rP3aKfFsKNfo9s"
+      },
+      "jwk_json": "{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"r9b7rIDB4HZWMLasqEELu46kT-omBjASO6qp28MI1-8\",\"y\":\"0jqhG0JsgJ8tJT_8aPpyDB_Hoqls5rP3aKfFsKNfo9s\"}",
+      "thumbprint": "KAs6FG2aricJAzRLMxmkCoaenp3_DA3gwt51JalvZIA",
+      "C": "{\"audience\":\"https://dev.example.invalid\",\"challenge_id\":\"qRbJ4FPUmHLGJaf2cXtSLA\",\"expires_at\":1797206520,\"generation\":0,\"install_id_or_empty\":\"\",\"nonce\":\"8zlW0FdRUB3n-nbxvUbixY9OJzh-1dsRj3Wa6j3mvpw\",\"operation_hash\":\"bj8r42kEPofr4hWjk3fH_7Brekhq6vwHBB_8hmyLHsE\",\"protocol\":\"mm-app-v1\",\"provider\":\"android_key_attestation\",\"purpose\":\"enroll\",\"requested_scope\":\"mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload\"}",
+      "E": "{\"audience\":\"https://dev.example.invalid\",\"challenge_id\":\"qRbJ4FPUmHLGJaf2cXtSLA\",\"expires_at\":1797206520,\"generation\":0,\"install_id_or_empty\":\"\",\"nonce\":\"8zlW0FdRUB3n-nbxvUbixY9OJzh-1dsRj3Wa6j3mvpw\",\"operation_hash\":\"bj8r42kEPofr4hWjk3fH_7Brekhq6vwHBB_8hmyLHsE\",\"protocol\":\"mm-app-v1\",\"provider\":\"android_key_attestation\",\"purpose\":\"enroll\",\"request_key_thumbprint\":\"KAs6FG2aricJAzRLMxmkCoaenp3_DA3gwt51JalvZIA\",\"requested_scope\":\"mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload\"}",
+      "androidHash": "Esx3_xhVMBE7ArNANlQITjWbMe5oldE2bKRoRAlB_9o",
+      "appleHash": "26PZuTuuQ3oV70ag58nKPKx4tSkkCwBnPEKu8CHpvUM",
+      "signature": "gtr9vl-1u1bWa_YZn0Jp_RRmnF4GCvq7wIP6N3gQqwnfHYeXpKP0W-AdGvpl_SgyVuuKVoSw8cseuaAQxUzDRg"
+    },
+    "apple": {
+      "challenge": {
+        "protocol": "mm-app-v1",
+        "audience": "https://dev.example.invalid",
+        "purpose": "enroll",
+        "challenge_id": "HiBDzj2t6FF2PRnsBq4kyA",
+        "nonce": "w2tMyAjhbzEncnGveD1VFRrnknyqiJPfmoJf6Y7HLmA",
+        "expires_at": 1797206520,
+        "install_id_or_empty": "",
+        "generation": 0,
+        "provider": "app_attest",
+        "requested_scope": "mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload"
+      },
+      "operation": {
+        "action": "create",
+        "environment": "dev",
+        "platform": "ios",
+        "op_id": "_u144YspX7siUN4JQLPxfw"
+      },
+      "operation_json": "{\"action\":\"create\",\"environment\":\"dev\",\"op_id\":\"_u144YspX7siUN4JQLPxfw\",\"platform\":\"ios\"}",
+      "jwk": {
+        "crv": "P-256",
+        "kty": "EC",
+        "x": "VZHKk9Lih_IOr-oX9j-jbs9fqhLozF6nLGPL8LPNGy4",
+        "y": "JPViuD0YgcEhLijJG1zUdYN36eHZY9nKR3Nmyg1JMBs"
+      },
+      "jwk_json": "{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"VZHKk9Lih_IOr-oX9j-jbs9fqhLozF6nLGPL8LPNGy4\",\"y\":\"JPViuD0YgcEhLijJG1zUdYN36eHZY9nKR3Nmyg1JMBs\"}",
+      "thumbprint": "WSY8zkaw_UPi1qPN9bFmi1_4gEqEpywQyAIM1NFDWBg",
+      "C": "{\"audience\":\"https://dev.example.invalid\",\"challenge_id\":\"HiBDzj2t6FF2PRnsBq4kyA\",\"expires_at\":1797206520,\"generation\":0,\"install_id_or_empty\":\"\",\"nonce\":\"w2tMyAjhbzEncnGveD1VFRrnknyqiJPfmoJf6Y7HLmA\",\"operation_hash\":\"oAL3wZoEfxx-0bhhSEcTPPxdB6yDVfDnjXrogJSUx-4\",\"protocol\":\"mm-app-v1\",\"provider\":\"app_attest\",\"purpose\":\"enroll\",\"requested_scope\":\"mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload\"}",
+      "E": "{\"audience\":\"https://dev.example.invalid\",\"challenge_id\":\"HiBDzj2t6FF2PRnsBq4kyA\",\"expires_at\":1797206520,\"generation\":0,\"install_id_or_empty\":\"\",\"nonce\":\"w2tMyAjhbzEncnGveD1VFRrnknyqiJPfmoJf6Y7HLmA\",\"operation_hash\":\"oAL3wZoEfxx-0bhhSEcTPPxdB6yDVfDnjXrogJSUx-4\",\"protocol\":\"mm-app-v1\",\"provider\":\"app_attest\",\"purpose\":\"enroll\",\"request_key_thumbprint\":\"WSY8zkaw_UPi1qPN9bFmi1_4gEqEpywQyAIM1NFDWBg\",\"requested_scope\":\"mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload\"}",
+      "androidHash": "UgWKcdV9jebFy92JHGGFoPZLazJcHdbMpNxQirMpei0",
+      "appleHash": "gm8ynCgtC3jhqTAjumd4t0TC1hNuLD3cTtrl6UPBRVE",
+      "signature": "skmKoN0VtmHR1o7ilNedhRaEnJtghJi6VxjJopYzmciKU1LhL2_M_OOJsV3eowdHqKRccnr4RR4xj5h_vhjSMA"
+    },
+    "rotation": {
+      "challenge": {
+        "protocol": "mm-app-v1",
+        "audience": "https://dev.example.invalid",
+        "purpose": "rotate",
+        "challenge_id": "W3ourdBY2F2wf8uuyeC8EA",
+        "nonce": "PwFaRuQ9eaxCKOqN3GxmP9H1dmBtgPEsfgTWrIFZ1KI",
+        "expires_at": 1797206520,
+        "install_id_or_empty": "DnnIZuCy0gBc4LsUisgQcg",
+        "generation": 1,
+        "provider": "android_key_attestation",
+        "requested_scope": "mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload"
+      },
+      "operation": {
+        "action": "rotate",
+        "environment": "dev",
+        "platform": "android",
+        "op_id": "4uBJA5m9UmaW551ZjOftxg",
+        "old_key_thumbprint": "KAs6FG2aricJAzRLMxmkCoaenp3_DA3gwt51JalvZIA"
+      },
+      "operation_json": "{\"action\":\"rotate\",\"environment\":\"dev\",\"old_key_thumbprint\":\"KAs6FG2aricJAzRLMxmkCoaenp3_DA3gwt51JalvZIA\",\"op_id\":\"4uBJA5m9UmaW551ZjOftxg\",\"platform\":\"android\"}",
+      "jwk": {
+        "crv": "P-256",
+        "kty": "EC",
+        "x": "Ypc9MOWjRH-jJnGNcbuZmU6k_UgDzDiOqJ6Tyyg35uc",
+        "y": "j3Bj6lc01hD79lffAZ3L6QkAxWFUsdCHdLBn8uf4tbo"
+      },
+      "jwk_json": "{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"Ypc9MOWjRH-jJnGNcbuZmU6k_UgDzDiOqJ6Tyyg35uc\",\"y\":\"j3Bj6lc01hD79lffAZ3L6QkAxWFUsdCHdLBn8uf4tbo\"}",
+      "thumbprint": "-_yajhdmhnPjyKuSpEKhduin5r6AO4rMhyoQgHLzwNI",
+      "C": "{\"audience\":\"https://dev.example.invalid\",\"challenge_id\":\"W3ourdBY2F2wf8uuyeC8EA\",\"expires_at\":1797206520,\"generation\":1,\"install_id_or_empty\":\"DnnIZuCy0gBc4LsUisgQcg\",\"nonce\":\"PwFaRuQ9eaxCKOqN3GxmP9H1dmBtgPEsfgTWrIFZ1KI\",\"operation_hash\":\"FDdNuST1N746BMpjw1X25DxDDf7zTvttKBezi5_07BY\",\"protocol\":\"mm-app-v1\",\"provider\":\"android_key_attestation\",\"purpose\":\"rotate\",\"requested_scope\":\"mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload\"}",
+      "E": "{\"audience\":\"https://dev.example.invalid\",\"challenge_id\":\"W3ourdBY2F2wf8uuyeC8EA\",\"expires_at\":1797206520,\"generation\":1,\"install_id_or_empty\":\"DnnIZuCy0gBc4LsUisgQcg\",\"nonce\":\"PwFaRuQ9eaxCKOqN3GxmP9H1dmBtgPEsfgTWrIFZ1KI\",\"operation_hash\":\"FDdNuST1N746BMpjw1X25DxDDf7zTvttKBezi5_07BY\",\"protocol\":\"mm-app-v1\",\"provider\":\"android_key_attestation\",\"purpose\":\"rotate\",\"request_key_thumbprint\":\"-_yajhdmhnPjyKuSpEKhduin5r6AO4rMhyoQgHLzwNI\",\"requested_scope\":\"mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload\"}",
+      "androidHash": "KSsma0fl4ZZOm-fexilGgwkigI_LcTSI6rvjGSpyxpM",
+      "appleHash": "vopxbQIjCFjUfvT06Z1_FseiS13rikduDYZqcnWA1WY",
+      "signature": "OeLBbhbxik8n9EBrJn5tJmQyFPkmvNtgyCUEZJe63LhhiDcDJQzcTp0OUmF_YPmtaVB0w_CB3BcZmS20dOew-g",
+      "old_jwk": {
+        "crv": "P-256",
+        "kty": "EC",
+        "x": "r9b7rIDB4HZWMLasqEELu46kT-omBjASO6qp28MI1-8",
+        "y": "0jqhG0JsgJ8tJT_8aPpyDB_Hoqls5rP3aKfFsKNfo9s"
+      },
+      "old_signature": "5kVop0-uXIQOdQbIPE5Ojhdh8YCxdKFDx62kOAhPTm8ZjAfqc8_wDNuSI25hQL2Fudsxx251oKjPPKXb7SqGeQ"
+    },
+    "recovery": {
+      "challenge": {
+        "protocol": "mm-app-v1",
+        "audience": "https://dev.example.invalid",
+        "purpose": "recover",
+        "challenge_id": "_7DBsfVuAYvKCrhMYCQ2Mg",
+        "nonce": "TvvsBjyco67xUukZbBN7JtnFetu45_K2icZi7ndz1Eo",
+        "expires_at": 1797206520,
+        "install_id_or_empty": "",
+        "generation": 0,
+        "provider": "android_key_attestation",
+        "requested_scope": "mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload"
+      },
+      "operation": {
+        "action": "recover",
+        "environment": "dev",
+        "platform": "android",
+        "op_id": "iXnDPrhtIZCPIw3BuJekJg",
+        "original_op_id": "ejlx0W-3i-UUNelf8MgW2g"
+      },
+      "operation_json": "{\"action\":\"recover\",\"environment\":\"dev\",\"op_id\":\"iXnDPrhtIZCPIw3BuJekJg\",\"original_op_id\":\"ejlx0W-3i-UUNelf8MgW2g\",\"platform\":\"android\"}",
+      "jwk": {
+        "crv": "P-256",
+        "kty": "EC",
+        "x": "r9b7rIDB4HZWMLasqEELu46kT-omBjASO6qp28MI1-8",
+        "y": "0jqhG0JsgJ8tJT_8aPpyDB_Hoqls5rP3aKfFsKNfo9s"
+      },
+      "jwk_json": "{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"r9b7rIDB4HZWMLasqEELu46kT-omBjASO6qp28MI1-8\",\"y\":\"0jqhG0JsgJ8tJT_8aPpyDB_Hoqls5rP3aKfFsKNfo9s\"}",
+      "thumbprint": "KAs6FG2aricJAzRLMxmkCoaenp3_DA3gwt51JalvZIA",
+      "C": "{\"audience\":\"https://dev.example.invalid\",\"challenge_id\":\"_7DBsfVuAYvKCrhMYCQ2Mg\",\"expires_at\":1797206520,\"generation\":0,\"install_id_or_empty\":\"\",\"nonce\":\"TvvsBjyco67xUukZbBN7JtnFetu45_K2icZi7ndz1Eo\",\"operation_hash\":\"OUb1Hg8YwiTJId2dX8NgXVRw2qY_2ypD9ijEC9AcpOo\",\"protocol\":\"mm-app-v1\",\"provider\":\"android_key_attestation\",\"purpose\":\"recover\",\"requested_scope\":\"mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload\"}",
+      "E": "{\"audience\":\"https://dev.example.invalid\",\"challenge_id\":\"_7DBsfVuAYvKCrhMYCQ2Mg\",\"expires_at\":1797206520,\"generation\":0,\"install_id_or_empty\":\"\",\"nonce\":\"TvvsBjyco67xUukZbBN7JtnFetu45_K2icZi7ndz1Eo\",\"operation_hash\":\"OUb1Hg8YwiTJId2dX8NgXVRw2qY_2ypD9ijEC9AcpOo\",\"protocol\":\"mm-app-v1\",\"provider\":\"android_key_attestation\",\"purpose\":\"recover\",\"request_key_thumbprint\":\"KAs6FG2aricJAzRLMxmkCoaenp3_DA3gwt51JalvZIA\",\"requested_scope\":\"mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload\"}",
+      "androidHash": "4cLT3PEig51-2Y8vpevj_U7NrX_GFXbV2rfMkn1bJfg",
+      "appleHash": "CIuR6cBSNSPBw3DPKAKM9tRkquh0n0zrbUKZKtFH0iw",
+      "signature": "9928s3L3QT50RQnsQGRSsp_6S9po2-Yj_MFmV7tNzfnNd80Dhhfju-4pvKOMEeFg5Ea5etXhTwpmm4nXCjGeiw"
+    },
+    "replacement": {
+      "challenge": {
+        "protocol": "mm-app-v1",
+        "audience": "https://dev.example.invalid",
+        "purpose": "portal_replace",
+        "challenge_id": "4A2d_DXvTFwS2ER2p4wbtQ",
+        "nonce": "f9rxTz7UGxhKYXruycaiYLrQ0LXZKVHLcPOzNwO370I",
+        "expires_at": 1797206520,
+        "install_id_or_empty": "bWSXOQ94pwaaG9qvTwqnqQ",
+        "generation": 1,
+        "provider": "portal",
+        "requested_scope": "mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload"
+      },
+      "operation": {
+        "action": "replace",
+        "environment": "dev",
+        "platform": "android",
+        "op_id": "bbM5t6Rj1Gj_r1caXG2_6g",
+        "approval_id": "7L5cU-bv8RzYYTfr6al5sA",
+        "consent_id": "ZXlQTeWI_jVMT1MKyQ5KyA"
+      },
+      "operation_json": "{\"action\":\"replace\",\"approval_id\":\"7L5cU-bv8RzYYTfr6al5sA\",\"consent_id\":\"ZXlQTeWI_jVMT1MKyQ5KyA\",\"environment\":\"dev\",\"op_id\":\"bbM5t6Rj1Gj_r1caXG2_6g\",\"platform\":\"android\"}",
+      "jwk": {
+        "crv": "P-256",
+        "kty": "EC",
+        "x": "K5g_Z56IfYqxrGrMwDmLkPygn_rS1OENGAxwkdf5mbo",
+        "y": "eat4ko8MFb-_FM5wdWZOvZsKFAUsInMi8zBGNcVVgTA"
+      },
+      "jwk_json": "{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"K5g_Z56IfYqxrGrMwDmLkPygn_rS1OENGAxwkdf5mbo\",\"y\":\"eat4ko8MFb-_FM5wdWZOvZsKFAUsInMi8zBGNcVVgTA\"}",
+      "thumbprint": "lCODQwmlBL56pYba94Ld5FS__2J6duvvoArZyb_qbm4",
+      "C": "{\"audience\":\"https://dev.example.invalid\",\"challenge_id\":\"4A2d_DXvTFwS2ER2p4wbtQ\",\"expires_at\":1797206520,\"generation\":1,\"install_id_or_empty\":\"bWSXOQ94pwaaG9qvTwqnqQ\",\"nonce\":\"f9rxTz7UGxhKYXruycaiYLrQ0LXZKVHLcPOzNwO370I\",\"operation_hash\":\"aBdPggVTh_rQA_pb0UGgu_vRpQIIVZccBts0f3oaTGU\",\"protocol\":\"mm-app-v1\",\"provider\":\"portal\",\"purpose\":\"portal_replace\",\"requested_scope\":\"mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload\"}",
+      "E": "{\"audience\":\"https://dev.example.invalid\",\"challenge_id\":\"4A2d_DXvTFwS2ER2p4wbtQ\",\"expires_at\":1797206520,\"generation\":1,\"install_id_or_empty\":\"bWSXOQ94pwaaG9qvTwqnqQ\",\"nonce\":\"f9rxTz7UGxhKYXruycaiYLrQ0LXZKVHLcPOzNwO370I\",\"operation_hash\":\"aBdPggVTh_rQA_pb0UGgu_vRpQIIVZccBts0f3oaTGU\",\"protocol\":\"mm-app-v1\",\"provider\":\"portal\",\"purpose\":\"portal_replace\",\"request_key_thumbprint\":\"lCODQwmlBL56pYba94Ld5FS__2J6duvvoArZyb_qbm4\",\"requested_scope\":\"mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload\"}",
+      "androidHash": "G34EjFjMwwvyNGJcQFNlpvW1Ujx84B66_WITT0NoV2Y",
+      "appleHash": "tHzryLaFk_naT1rTdRXbG_NyHiV7rhMEfT05tlw5wtM",
+      "signature": "3TTAw1rYUcDrW4jlMtreKNHnrGuJp8VXsbxYjfaMi_FJZBHrbApOgESP5guNXM_zxNauuF_v_SLQZ-EwdI8RKw"
+    },
+    "recover_replacement": {
+      "challenge": {
+        "protocol": "mm-app-v1",
+        "audience": "https://dev.example.invalid",
+        "purpose": "recover",
+        "challenge_id": "EBkAFHdAFkR9jjOhi-wdLA",
+        "nonce": "sNbYVnkfTHd3-57A5NG2rYducTv0cYQ8hBR-V-_0f1o",
+        "expires_at": 1797206520,
+        "install_id_or_empty": "bWSXOQ94pwaaG9qvTwqnqQ",
+        "generation": 1,
+        "provider": "portal",
+        "requested_scope": "mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload"
+      },
+      "operation": {
+        "action": "recover",
+        "environment": "dev",
+        "platform": "android",
+        "op_id": "klN0yOdAVO6VaJzetKXVZw",
+        "original_op_id": "bbM5t6Rj1Gj_r1caXG2_6g",
+        "prior_approval_id": "7L5cU-bv8RzYYTfr6al5sA"
+      },
+      "operation_json": "{\"action\":\"recover\",\"environment\":\"dev\",\"op_id\":\"klN0yOdAVO6VaJzetKXVZw\",\"original_op_id\":\"bbM5t6Rj1Gj_r1caXG2_6g\",\"platform\":\"android\",\"prior_approval_id\":\"7L5cU-bv8RzYYTfr6al5sA\"}",
+      "jwk": {
+        "crv": "P-256",
+        "kty": "EC",
+        "x": "K5g_Z56IfYqxrGrMwDmLkPygn_rS1OENGAxwkdf5mbo",
+        "y": "eat4ko8MFb-_FM5wdWZOvZsKFAUsInMi8zBGNcVVgTA"
+      },
+      "jwk_json": "{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"K5g_Z56IfYqxrGrMwDmLkPygn_rS1OENGAxwkdf5mbo\",\"y\":\"eat4ko8MFb-_FM5wdWZOvZsKFAUsInMi8zBGNcVVgTA\"}",
+      "thumbprint": "lCODQwmlBL56pYba94Ld5FS__2J6duvvoArZyb_qbm4",
+      "C": "{\"audience\":\"https://dev.example.invalid\",\"challenge_id\":\"EBkAFHdAFkR9jjOhi-wdLA\",\"expires_at\":1797206520,\"generation\":1,\"install_id_or_empty\":\"bWSXOQ94pwaaG9qvTwqnqQ\",\"nonce\":\"sNbYVnkfTHd3-57A5NG2rYducTv0cYQ8hBR-V-_0f1o\",\"operation_hash\":\"4d__fu9XtHldosAU5OFYZ_wOPOjQ3kEBmoBXf0PPMWA\",\"protocol\":\"mm-app-v1\",\"provider\":\"portal\",\"purpose\":\"recover\",\"requested_scope\":\"mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload\"}",
+      "E": "{\"audience\":\"https://dev.example.invalid\",\"challenge_id\":\"EBkAFHdAFkR9jjOhi-wdLA\",\"expires_at\":1797206520,\"generation\":1,\"install_id_or_empty\":\"bWSXOQ94pwaaG9qvTwqnqQ\",\"nonce\":\"sNbYVnkfTHd3-57A5NG2rYducTv0cYQ8hBR-V-_0f1o\",\"operation_hash\":\"4d__fu9XtHldosAU5OFYZ_wOPOjQ3kEBmoBXf0PPMWA\",\"protocol\":\"mm-app-v1\",\"provider\":\"portal\",\"purpose\":\"recover\",\"request_key_thumbprint\":\"lCODQwmlBL56pYba94Ld5FS__2J6duvvoArZyb_qbm4\",\"requested_scope\":\"mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload\"}",
+      "androidHash": "YFAACjefouu9WNwyp6i2s-jYYyuPR47wL8XWoLFhePc",
+      "appleHash": "FNMD9VC0ZKwHnIKBFlDMVdV5j88loos9Bn11nzPbrr8",
+      "signature": "JgwP0AP3abqBXKWVyyiSor9m1l1E2qxseEXo75PA7m0v0xOHXCTCc6rNRtU0S4C-UtXgr8rAIOODTZNebruGYg"
+    },
+    "pending_reauth": {
+      "challenge": {
+        "protocol": "mm-app-v1",
+        "audience": "https://dev.example.invalid",
+        "purpose": "portal_reauth",
+        "challenge_id": "Nbs1ikESkfJrLXo_Jh5rmg",
+        "nonce": "Fo1uF7lL2rqjb_Uo2SJ_hPzYU_s418Syvupnyz9dq0M",
+        "expires_at": 1797206520,
+        "install_id_or_empty": "",
+        "generation": 0,
+        "provider": "portal",
+        "requested_scope": "mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload"
+      },
+      "operation": {
+        "action": "reauthorize",
+        "environment": "dev",
+        "platform": "android",
+        "op_id": "sf3eFV036GXjW6eWCB36-w",
+        "request_id": "SOzRBUtHdUnRW32FCAPWgQ",
+        "consent_id": "qtN2sVQwo2jx3mYJtgKbWQ"
+      },
+      "operation_json": "{\"action\":\"reauthorize\",\"consent_id\":\"qtN2sVQwo2jx3mYJtgKbWQ\",\"environment\":\"dev\",\"op_id\":\"sf3eFV036GXjW6eWCB36-w\",\"platform\":\"android\",\"request_id\":\"SOzRBUtHdUnRW32FCAPWgQ\"}",
+      "jwk": {
+        "crv": "P-256",
+        "kty": "EC",
+        "x": "pS9KSDnlXk45mOC48QLApbGZrKtcHDa59s__kimc49c",
+        "y": "KpUQ3wBvsMsZoBBU-u8BGNR6uud9GIT8t6ZWPx-3uEc"
+      },
+      "jwk_json": "{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"pS9KSDnlXk45mOC48QLApbGZrKtcHDa59s__kimc49c\",\"y\":\"KpUQ3wBvsMsZoBBU-u8BGNR6uud9GIT8t6ZWPx-3uEc\"}",
+      "thumbprint": "8CQuAIcwhnvEiYm625sgK8546nUHHT67GQw5ROK-bpE",
+      "C": "{\"audience\":\"https://dev.example.invalid\",\"challenge_id\":\"Nbs1ikESkfJrLXo_Jh5rmg\",\"expires_at\":1797206520,\"generation\":0,\"install_id_or_empty\":\"\",\"nonce\":\"Fo1uF7lL2rqjb_Uo2SJ_hPzYU_s418Syvupnyz9dq0M\",\"operation_hash\":\"mIpp1h9DLKewjNFKgXjFMDRk4_YdZuoeRohlC2m8IAs\",\"protocol\":\"mm-app-v1\",\"provider\":\"portal\",\"purpose\":\"portal_reauth\",\"requested_scope\":\"mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload\"}",
+      "E": "{\"audience\":\"https://dev.example.invalid\",\"challenge_id\":\"Nbs1ikESkfJrLXo_Jh5rmg\",\"expires_at\":1797206520,\"generation\":0,\"install_id_or_empty\":\"\",\"nonce\":\"Fo1uF7lL2rqjb_Uo2SJ_hPzYU_s418Syvupnyz9dq0M\",\"operation_hash\":\"mIpp1h9DLKewjNFKgXjFMDRk4_YdZuoeRohlC2m8IAs\",\"protocol\":\"mm-app-v1\",\"provider\":\"portal\",\"purpose\":\"portal_reauth\",\"request_key_thumbprint\":\"8CQuAIcwhnvEiYm625sgK8546nUHHT67GQw5ROK-bpE\",\"requested_scope\":\"mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload\"}",
+      "androidHash": "RPv0phc1hGUBmM8nXqQN1JAhacKPXxz9vP-H3DXYzkM",
+      "appleHash": "goYNtkdFHT2T6MIBhEhBGC6DMUo3KudMcg3woQTycpc",
+      "signature": "7Pl5kR09vtLqgfLnC1TGVSd5exHPXvNupHJPgF1AKoo4Tk522UrmrFwol6YQz-c3U0G5FwtIrjhk_Ya6u9NMwg"
+    },
+    "apple_first_a": {
+      "challenge": {
+        "protocol": "mm-app-v1",
+        "audience": "https://dev.example.invalid",
+        "purpose": "rotate",
+        "challenge_id": "XLJtBEI4p4G9FZk-c4i93Q",
+        "nonce": "hpYPgKJYjUxody9k-FikSa9pachHwiBAdDGNYrmLeoo",
+        "expires_at": 1797206520,
+        "install_id_or_empty": "Mt8ftPgZ5jQuba_9hYDXmA",
+        "generation": 1,
+        "provider": "app_attest",
+        "requested_scope": "mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload"
+      },
+      "operation": {
+        "action": "rotate",
+        "environment": "dev",
+        "platform": "ios",
+        "op_id": "dKat-daXAqN6EWLImzvFSQ",
+        "old_key_thumbprint": "qLDIOA9A55JVvrASUf1dLXHJNivRdRV956NaJ2RVE4k",
+        "apple_attestation": "initial"
+      },
+      "operation_json": "{\"action\":\"rotate\",\"apple_attestation\":\"initial\",\"environment\":\"dev\",\"old_key_thumbprint\":\"qLDIOA9A55JVvrASUf1dLXHJNivRdRV956NaJ2RVE4k\",\"op_id\":\"dKat-daXAqN6EWLImzvFSQ\",\"platform\":\"ios\"}",
+      "jwk": {
+        "crv": "P-256",
+        "kty": "EC",
+        "x": "TrUOYLgvqI0eh3bhD-QxwTi6nXtGOluObChsznYNaPg",
+        "y": "rq0dRijFa6HnM2VMYo7W711WE6eMeaw9BU3z4VxBz-I"
+      },
+      "jwk_json": "{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"TrUOYLgvqI0eh3bhD-QxwTi6nXtGOluObChsznYNaPg\",\"y\":\"rq0dRijFa6HnM2VMYo7W711WE6eMeaw9BU3z4VxBz-I\"}",
+      "thumbprint": "D4MlTXFctUbRhXj1G8h2JqbwPxuIwwHUPQysZqjoZ4I",
+      "C": "{\"audience\":\"https://dev.example.invalid\",\"challenge_id\":\"XLJtBEI4p4G9FZk-c4i93Q\",\"expires_at\":1797206520,\"generation\":1,\"install_id_or_empty\":\"Mt8ftPgZ5jQuba_9hYDXmA\",\"nonce\":\"hpYPgKJYjUxody9k-FikSa9pachHwiBAdDGNYrmLeoo\",\"operation_hash\":\"Ip2Dg58LQ7FouuwfAmCJ6CNKWrJDG7YGIEyrrvrfBHk\",\"protocol\":\"mm-app-v1\",\"provider\":\"app_attest\",\"purpose\":\"rotate\",\"requested_scope\":\"mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload\"}",
+      "E": "{\"audience\":\"https://dev.example.invalid\",\"challenge_id\":\"XLJtBEI4p4G9FZk-c4i93Q\",\"expires_at\":1797206520,\"generation\":1,\"install_id_or_empty\":\"Mt8ftPgZ5jQuba_9hYDXmA\",\"nonce\":\"hpYPgKJYjUxody9k-FikSa9pachHwiBAdDGNYrmLeoo\",\"operation_hash\":\"Ip2Dg58LQ7FouuwfAmCJ6CNKWrJDG7YGIEyrrvrfBHk\",\"protocol\":\"mm-app-v1\",\"provider\":\"app_attest\",\"purpose\":\"rotate\",\"request_key_thumbprint\":\"D4MlTXFctUbRhXj1G8h2JqbwPxuIwwHUPQysZqjoZ4I\",\"requested_scope\":\"mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload\"}",
+      "androidHash": "XU4YEAJ_NY5vBeTjsXdkE79xDCyQcwfBJ7Bf9WAQvn4",
+      "appleHash": "k5klz2ZMOI521ZLI7LzFN3vL-xoUarTBdj6YZC5fbFc",
+      "signature": "ZQk3AEAjnTqJ7UHHFmp-HO8SnjpQN3v7jUbdpxPOV8JCrblrJHnqD8LGmpjdAfnwVknWovBQptc4-onMpHbQcA",
+      "old_jwk": {
+        "crv": "P-256",
+        "kty": "EC",
+        "x": "CvibgN5rXkjb3W4IceefHCL_84tXceo2_ljzutH0rZ8",
+        "y": "5QearhTDo_Itdr9D2CpJNsBzDS5p5DJlIDyNvR5tnJw"
+      },
+      "old_signature": "7qfsCGGKUHs7sp12llKREIfoleijbLxi1Vfp0TZDaXP7dA3s55J7FKE2yKF5GKBByQC_AWPQftWhhvh9_iz9WA"
+    },
+    "apple_existing_a": {
+      "challenge": {
+        "protocol": "mm-app-v1",
+        "audience": "https://dev.example.invalid",
+        "purpose": "rotate",
+        "challenge_id": "CVa4l7PfIuNTFZKA6LkQYw",
+        "nonce": "4I7dXh48dGmMuoDgNu1507rWEZ6BJEgSlGvSG5JP6y8",
+        "expires_at": 1797206520,
+        "install_id_or_empty": "Mt8ftPgZ5jQuba_9hYDXmA",
+        "generation": 1,
+        "provider": "app_attest",
+        "requested_scope": "mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload"
+      },
+      "operation": {
+        "action": "rotate",
+        "environment": "dev",
+        "platform": "ios",
+        "op_id": "ykF7b2ATNd1EY8woYmF7-g",
+        "old_key_thumbprint": "qLDIOA9A55JVvrASUf1dLXHJNivRdRV956NaJ2RVE4k"
+      },
+      "operation_json": "{\"action\":\"rotate\",\"environment\":\"dev\",\"old_key_thumbprint\":\"qLDIOA9A55JVvrASUf1dLXHJNivRdRV956NaJ2RVE4k\",\"op_id\":\"ykF7b2ATNd1EY8woYmF7-g\",\"platform\":\"ios\"}",
+      "jwk": {
+        "crv": "P-256",
+        "kty": "EC",
+        "x": "TrUOYLgvqI0eh3bhD-QxwTi6nXtGOluObChsznYNaPg",
+        "y": "rq0dRijFa6HnM2VMYo7W711WE6eMeaw9BU3z4VxBz-I"
+      },
+      "jwk_json": "{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"TrUOYLgvqI0eh3bhD-QxwTi6nXtGOluObChsznYNaPg\",\"y\":\"rq0dRijFa6HnM2VMYo7W711WE6eMeaw9BU3z4VxBz-I\"}",
+      "thumbprint": "D4MlTXFctUbRhXj1G8h2JqbwPxuIwwHUPQysZqjoZ4I",
+      "C": "{\"audience\":\"https://dev.example.invalid\",\"challenge_id\":\"CVa4l7PfIuNTFZKA6LkQYw\",\"expires_at\":1797206520,\"generation\":1,\"install_id_or_empty\":\"Mt8ftPgZ5jQuba_9hYDXmA\",\"nonce\":\"4I7dXh48dGmMuoDgNu1507rWEZ6BJEgSlGvSG5JP6y8\",\"operation_hash\":\"PF4c3gMkBorzaU-MoTWLObvsLBY2iuldq_IiugkPb30\",\"protocol\":\"mm-app-v1\",\"provider\":\"app_attest\",\"purpose\":\"rotate\",\"requested_scope\":\"mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload\"}",
+      "E": "{\"audience\":\"https://dev.example.invalid\",\"challenge_id\":\"CVa4l7PfIuNTFZKA6LkQYw\",\"expires_at\":1797206520,\"generation\":1,\"install_id_or_empty\":\"Mt8ftPgZ5jQuba_9hYDXmA\",\"nonce\":\"4I7dXh48dGmMuoDgNu1507rWEZ6BJEgSlGvSG5JP6y8\",\"operation_hash\":\"PF4c3gMkBorzaU-MoTWLObvsLBY2iuldq_IiugkPb30\",\"protocol\":\"mm-app-v1\",\"provider\":\"app_attest\",\"purpose\":\"rotate\",\"request_key_thumbprint\":\"D4MlTXFctUbRhXj1G8h2JqbwPxuIwwHUPQysZqjoZ4I\",\"requested_scope\":\"mapping device.report repeater.mine repeater.neighbours repeater.claim repeater.unclaim debug.upload\"}",
+      "androidHash": "cgqzcoftWQrEVP3prl2tfxDSAGwd6jCKUA-LXtnVDWI",
+      "appleHash": "oaWKkh8sqQh-LmW1R2bw_kv6a3QQ9Kn9yIaV0WPjxvE",
+      "signature": "91GRSuQQM4swEz2zIVYFKCLyiup-9T0ThGcLaRPVhRRTkLyvh2MLyKzhmmN0oONf_OpVNZPaOJnlq_XR9wuxZg",
+      "old_jwk": {
+        "crv": "P-256",
+        "kty": "EC",
+        "x": "CvibgN5rXkjb3W4IceefHCL_84tXceo2_ljzutH0rZ8",
+        "y": "5QearhTDo_Itdr9D2CpJNsBzDS5p5DJlIDyNvR5tnJw"
+      },
+      "old_signature": "DrPyXG7wzYQqIBhlvQGpcaCngsFlHkIezzZuArEogghllOtRUhPeZiyejyZNSKLxuoB6XfVFusvlBznOdY3EQA"
+    }
+  },
+  "requests": {
+    "batch": {
+      "path": "/wardrive-api.php/wardrive",
+      "raw_query": "",
+      "token": "sz41RTmEDq5rbCdMm4nd8PIfhNQK64y4JS-LsSwN6Og",
+      "op_id": "sCsQrrzd9FT-p0OwWpdAjA",
+      "jti": "afUWq-yaY5xXBQpl9S0QWw",
+      "changed_body": "{\"session_id\":\"ZZ-20261214-0001\", \"action\":\"batch\",\"batch_id\":\"sCsQrrzd9FT-p0OwWpdAjA\",\"data\":[{\"type\":\"RX\",\"lat\":0.00,\"lon\":0.00,\"timestamp\":1797206391,\"heard_repeats\":\"None\"}]}",
+      "changed_hash": "BRdmaPtvtBJ2E-ET1YCtvgC4ZOxJVWV4oqyU0TJ0QeU",
+      "claims": {
+        "ath": "momSddNFInRUAHSR0x8YnSZRLaDUUAKaZgjiJWCvfNY",
+        "body_hash": "cKA2OZTxCbwRQheyzzPpVC5DtRiJn_4uY6TRH3_R5hE",
+        "htm": "POST",
+        "htu": "https://dev.example.invalid/wardrive-api.php/wardrive",
+        "iat": 1797206400,
+        "jti": "afUWq-yaY5xXBQpl9S0QWw",
+        "op_id": "sCsQrrzd9FT-p0OwWpdAjA",
+        "query_hash": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU"
+      },
+      "signing_input": "eyJhbGciOiJFUzI1NiIsImp3ayI6eyJjcnYiOiJQLTI1NiIsImt0eSI6IkVDIiwieCI6InI5YjdySURCNEhaV01MYXNxRUVMdTQ2a1Qtb21CakFTTzZxcDI4TUkxLTgiLCJ5IjoiMGpxaEcwSnNnSjh0SlRfOGFQcHlEQl9Ib3FsczVyUDNhS2ZGc0tOZm85cyJ9LCJ0eXAiOiJkcG9wK2p3dCJ9.eyJhdGgiOiJtb21TZGRORkluUlVBSFNSMHg4WW5TWlJMYURVVUFLYVpnamlKV0N2Zk5ZIiwiYm9keV9oYXNoIjoiY0tBMk9aVHhDYndSUWhleXp6UHBWQzVEdFJpSm5fNHVZNlRSSDNfUjVoRSIsImh0bSI6IlBPU1QiLCJodHUiOiJodHRwczovL2Rldi5leGFtcGxlLmludmFsaWQvd2FyZHJpdmUtYXBpLnBocC93YXJkcml2ZSIsImlhdCI6MTc5NzIwNjQwMCwianRpIjoiYWZVV3EteWFZNXhYQlFwbDlTMFFXdyIsIm9wX2lkIjoic0NzUXJyemQ5RlQtcDBPd1dwZEFqQSIsInF1ZXJ5X2hhc2giOiI0N0RFUXBqOEhCU2EtX1RJbVctNUpDZXVRZVJrbTVOTXBKV1pHM2hTdUZVIn0",
+      "signature": "d_Haep7UemwDXbKXPFR_hCdQ_nHA93O4gEsYVkna_A94ybI6SYGvM52qojqb1M-jR0hgesuEzxThuF0ehN7_rQ",
+      "proof": "eyJhbGciOiJFUzI1NiIsImp3ayI6eyJjcnYiOiJQLTI1NiIsImt0eSI6IkVDIiwieCI6InI5YjdySURCNEhaV01MYXNxRUVMdTQ2a1Qtb21CakFTTzZxcDI4TUkxLTgiLCJ5IjoiMGpxaEcwSnNnSjh0SlRfOGFQcHlEQl9Ib3FsczVyUDNhS2ZGc0tOZm85cyJ9LCJ0eXAiOiJkcG9wK2p3dCJ9.eyJhdGgiOiJtb21TZGRORkluUlVBSFNSMHg4WW5TWlJMYURVVUFLYVpnamlKV0N2Zk5ZIiwiYm9keV9oYXNoIjoiY0tBMk9aVHhDYndSUWhleXp6UHBWQzVEdFJpSm5fNHVZNlRSSDNfUjVoRSIsImh0bSI6IlBPU1QiLCJodHUiOiJodHRwczovL2Rldi5leGFtcGxlLmludmFsaWQvd2FyZHJpdmUtYXBpLnBocC93YXJkcml2ZSIsImlhdCI6MTc5NzIwNjQwMCwianRpIjoiYWZVV3EteWFZNXhYQlFwbDlTMFFXdyIsIm9wX2lkIjoic0NzUXJyemQ5RlQtcDBPd1dwZEFqQSIsInF1ZXJ5X2hhc2giOiI0N0RFUXBqOEhCU2EtX1RJbVctNUpDZXVRZVJrbTVOTXBKV1pHM2hTdUZVIn0.d_Haep7UemwDXbKXPFR_hCdQ_nHA93O4gEsYVkna_A94ybI6SYGvM52qojqb1M-jR0hgesuEzxThuF0ehN7_rQ",
+      "body": "{\"session_id\":\"ZZ-20261214-0001\", \"action\":\"batch\",\"batch_id\":\"sCsQrrzd9FT-p0OwWpdAjA\",\"data\":[{\"type\":\"RX\",\"lat\":0.00,\"lon\":0.00,\"timestamp\":1797206390,\"heard_repeats\":\"None\"}]}"
+    },
+    "upload": {
+      "path": "/debug/submitdebug.php/upload/",
+      "raw_query": "session_id=3521ea3e1a6e72e1e42d1df2-1797206400",
+      "token": "sz41RTmEDq5rbCdMm4nd8PIfhNQK64y4JS-LsSwN6Og",
+      "op_id": "Lrc8zufSgjr5oPSyEibh_g",
+      "jti": "LBU9-rygDj3y7wYlentylA",
+      "fields": {
+        "debug_file": "test\r\nπ\n",
+        "upload_token": "8f727f99dd80cdc1d621635c16579bb4b31582528fce59b28434ec48c2ce7b8c"
+      },
+      "manifest": "{\"file_field\":\"debug_file\",\"file_hash\":\"FTZ2MLik-q7Zma1tUroV1XKjBTFXVj6QvjPKa1fiw44\",\"file_size_bytes\":9,\"route\":\"/debug/submitdebug.php/upload/\",\"session_id\":\"3521ea3e1a6e72e1e42d1df2-1797206400\",\"upload_token\":\"8f727f99dd80cdc1d621635c16579bb4b31582528fce59b28434ec48c2ce7b8c\"}",
+      "claims": {
+        "ath": "momSddNFInRUAHSR0x8YnSZRLaDUUAKaZgjiJWCvfNY",
+        "body_hash": "xsro9ov9c2oiT4fw48DYP8Ik4o1-1b4sFtmWxuXQ3Ik",
+        "htm": "POST",
+        "htu": "https://dev.example.invalid/debug/submitdebug.php/upload/",
+        "iat": 1797206400,
+        "jti": "LBU9-rygDj3y7wYlentylA",
+        "op_id": "Lrc8zufSgjr5oPSyEibh_g",
+        "query_hash": "Fx3R_QKtJdwbIjM3S5E0xJOb9l39YBsz5yF8SBhgNhE"
+      },
+      "signing_input": "eyJhbGciOiJFUzI1NiIsImp3ayI6eyJjcnYiOiJQLTI1NiIsImt0eSI6IkVDIiwieCI6InI5YjdySURCNEhaV01MYXNxRUVMdTQ2a1Qtb21CakFTTzZxcDI4TUkxLTgiLCJ5IjoiMGpxaEcwSnNnSjh0SlRfOGFQcHlEQl9Ib3FsczVyUDNhS2ZGc0tOZm85cyJ9LCJ0eXAiOiJkcG9wK2p3dCJ9.eyJhdGgiOiJtb21TZGRORkluUlVBSFNSMHg4WW5TWlJMYURVVUFLYVpnamlKV0N2Zk5ZIiwiYm9keV9oYXNoIjoieHNybzlvdjljMm9pVDRmdzQ4RFlQOElrNG8xLTFiNHNGdG1XeHVYUTNJayIsImh0bSI6IlBPU1QiLCJodHUiOiJodHRwczovL2Rldi5leGFtcGxlLmludmFsaWQvZGVidWcvc3VibWl0ZGVidWcucGhwL3VwbG9hZC8iLCJpYXQiOjE3OTcyMDY0MDAsImp0aSI6IkxCVTktcnlnRGozeTd3WWxlbnR5bEEiLCJvcF9pZCI6IkxyYzh6dWZTZ2pyNW9QU3lFaWJoX2ciLCJxdWVyeV9oYXNoIjoiRngzUl9RS3RKZHdiSWpNM1M1RTB4Sk9iOWwzOVlCc3o1eUY4U0JoZ05oRSJ9",
+      "signature": "oE9uEWun0zC1KU5zwc0i-I7bFntYIpqhyjoPuW4s_inRrizuh0QmNM3S1K6l0gVWUoUZ35o5MMJ8CbvPFqZn-A",
+      "proof": "eyJhbGciOiJFUzI1NiIsImp3ayI6eyJjcnYiOiJQLTI1NiIsImt0eSI6IkVDIiwieCI6InI5YjdySURCNEhaV01MYXNxRUVMdTQ2a1Qtb21CakFTTzZxcDI4TUkxLTgiLCJ5IjoiMGpxaEcwSnNnSjh0SlRfOGFQcHlEQl9Ib3FsczVyUDNhS2ZGc0tOZm85cyJ9LCJ0eXAiOiJkcG9wK2p3dCJ9.eyJhdGgiOiJtb21TZGRORkluUlVBSFNSMHg4WW5TWlJMYURVVUFLYVpnamlKV0N2Zk5ZIiwiYm9keV9oYXNoIjoieHNybzlvdjljMm9pVDRmdzQ4RFlQOElrNG8xLTFiNHNGdG1XeHVYUTNJayIsImh0bSI6IlBPU1QiLCJodHUiOiJodHRwczovL2Rldi5leGFtcGxlLmludmFsaWQvZGVidWcvc3VibWl0ZGVidWcucGhwL3VwbG9hZC8iLCJpYXQiOjE3OTcyMDY0MDAsImp0aSI6IkxCVTktcnlnRGozeTd3WWxlbnR5bEEiLCJvcF9pZCI6IkxyYzh6dWZTZ2pyNW9QU3lFaWJoX2ciLCJxdWVyeV9oYXNoIjoiRngzUl9RS3RKZHdiSWpNM1M1RTB4Sk9iOWwzOVlCc3o1eUY4U0JoZ05oRSJ9.oE9uEWun0zC1KU5zwc0i-I7bFntYIpqhyjoPuW4s_inRrizuh0QmNM3S1K6l0gVWUoUZ35o5MMJ8CbvPFqZn-A"
+    }
+  },
+  "errors": {
+    "approval_pending": {
+      "status": 202,
+      "body": {
+        "reason": "approval_pending",
+        "request_id": "SOzRBUtHdUnRW32FCAPWgQ"
+      }
+    },
+    "account_sign_in_required": {
+      "status": 401,
+      "body": {
+        "success": false,
+        "reason": "account_sign_in_required"
+      }
+    },
+    "grant_expired": {
+      "status": 401,
+      "body": {
+        "success": false,
+        "reason": "grant_expired"
+      }
+    },
+    "session_expired": {
+      "status": 401,
+      "body": {
+        "success": false,
+        "reason": "session_expired"
+      }
+    },
+    "upload_consent_withdrawn": {
+      "status": 403,
+      "body": {
+        "success": false,
+        "reason": "upload_consent_withdrawn"
+      }
+    },
+    "approval_declined": {
+      "status": 403,
+      "body": {
+        "success": false,
+        "reason": "approval_declined"
+      }
+    },
+    "account_suspended": {
+      "status": 403,
+      "body": {
+        "success": false,
+        "reason": "account_suspended"
+      }
+    },
+    "install_revoked": {
+      "status": 403,
+      "body": {
+        "success": false,
+        "reason": "install_revoked"
+      }
+    },
+    "radio_revoked": {
+      "status": 403,
+      "body": {
+        "success": false,
+        "reason": "radio_revoked"
+      }
+    },
+    "proof_invalid": {
+      "status": 403,
+      "body": {
+        "success": false,
+        "reason": "proof_invalid"
+      }
+    },
+    "build_blocked": {
+      "status": 403,
+      "body": {
+        "success": false,
+        "reason": "build_blocked"
+      }
+    },
+    "update_required": {
+      "status": 403,
+      "body": {
+        "success": false,
+        "reason": "update_required"
+      }
+    },
+    "verification_unsupported": {
+      "status": 403,
+      "body": {
+        "success": false,
+        "reason": "verification_unsupported"
+      }
+    },
+    "operation_conflict": {
+      "status": 409,
+      "body": {
+        "success": false,
+        "reason": "operation_conflict"
+      }
+    },
+    "rate_limited": {
+      "status": 429,
+      "body": {
+        "success": false,
+        "reason": "rate_limited"
+      },
+      "headers": {
+        "Retry-After": "30"
+      }
+    },
+    "verification_unavailable": {
+      "status": 503,
+      "body": {
+        "success": false,
+        "reason": "verification_unavailable"
+      },
+      "headers": {
+        "Retry-After": "30"
+      }
+    }
+  },
+  "recordings": {
+    "chunk_bytes": [
+      "[{\"type\":\"DISC\",\"lat\":0.00,\"lon\":1e-3,\"timestamp\":1797206370,\"repeater_id\":\"None\"}, {\"type\":\"RX\",\"timestamp\":1797206375,\"lat\":0.2,\"lon\":0.1,\"heard_repeats\":\"None\"}]",
+      "[{\"type\":\"DEFER\",\"held\":\"tx\",\"lat\":0.3,\"lon\":0.2,\"timestamp\":1797206390}]"
+    ],
+    "chunks_json": "{\"chunk\":0,\"chunk_hash\":\"e6a_Jw6L4SMdHBRo7XP64A5LesSfjMjtCB0hQo2m-ho\",\"first_position\":0,\"positions\":2}\n{\"chunk\":1,\"chunk_hash\":\"kzjZ1cMQz685-cuedZqxTqycCY1tf5PNbKV-lGr47q8\",\"first_position\":2,\"positions\":1}",
+    "registered": {
+      "recording": {
+        "opening": {
+          "protocol": "mm-app-v1",
+          "action": "open",
+          "kind": "registered",
+          "audience": "https://dev.example.invalid",
+          "environment": "dev",
+          "started_at": 1797206360,
+          "recording_id": "ptCO85uoYyge5DVtWJMF-Q",
+          "public_key": "3DB6EEE0AA883E5D4862B201D610B896FB159DD25F49785D5FF15E7937C4B5F0",
+          "ver": "APP-1.4.1",
+          "who": "Tést / é",
+          "model": "Example",
+          "power_dbm": 22,
+          "radio_freq": "910.525,62.5,7,5",
+          "thumbprint": "KAs6FG2aricJAzRLMxmkCoaenp3_DA3gwt51JalvZIA"
+        },
+        "chunks": [
+          {
+            "chunk": 0,
+            "first_position": 0,
+            "positions": 2,
+            "chunk_hash": "e6a_Jw6L4SMdHBRo7XP64A5LesSfjMjtCB0hQo2m-ho"
+          },
+          {
+            "chunk": 1,
+            "first_position": 2,
+            "positions": 1,
+            "chunk_hash": "kzjZ1cMQz685-cuedZqxTqycCY1tf5PNbKV-lGr47q8"
+          }
+        ],
+        "opening_signature": "6bBXlDDxi0AA54ms5nWCkJNzpdG6A-YckW9WfRi-k6x4T65lUCnXDoBxR0ivSYzYIZwHbdNcXUm19aGjnxPwJA",
+        "signature": "Ni_p1A_YzJt3tJMYRqsQ1qpYsl8vFUuifj3sMQw_s_d51ppop88fYFL2diiMclI17Oy4FCZ2lmnY6qEXkKv68Q"
+      },
+      "opening_json": "{\"action\":\"open\",\"audience\":\"https://dev.example.invalid\",\"environment\":\"dev\",\"kind\":\"registered\",\"model\":\"Example\",\"power_dbm\":22,\"protocol\":\"mm-app-v1\",\"public_key\":\"3DB6EEE0AA883E5D4862B201D610B896FB159DD25F49785D5FF15E7937C4B5F0\",\"radio_freq\":\"910.525,62.5,7,5\",\"recording_id\":\"ptCO85uoYyge5DVtWJMF-Q\",\"started_at\":1797206360,\"thumbprint\":\"KAs6FG2aricJAzRLMxmkCoaenp3_DA3gwt51JalvZIA\",\"ver\":\"APP-1.4.1\",\"who\":\"Tést / é\"}",
+      "final_json": "{\"action\":\"final\",\"chunk_count\":2,\"chunks_hash\":\"fRbv_zSNIePmnpphi7lkGblwdWjCi2GPwA7ciJTIX-I\",\"opening_hash\":\"ecGc_4H5W1XB_BfhpGjjZ43C7q2uGat87DC8UtEI6P0\",\"protocol\":\"mm-app-v1\",\"recording_id\":\"ptCO85uoYyge5DVtWJMF-Q\"}",
+      "manifest_hash": "Fvh3O2thiP4bVbmAHasyBDpqR2G2D8EWxlJQVJOTLnA"
+    },
+    "local": {
+      "recording": {
+        "opening": {
+          "protocol": "mm-app-v1",
+          "action": "open",
+          "kind": "local",
+          "audience": "https://dev.example.invalid",
+          "environment": "dev",
+          "started_at": 1797206360,
+          "recording_id": "89qAdgfyJ69aGPa6QKMUBQ",
+          "public_key": "3DB6EEE0AA883E5D4862B201D610B896FB159DD25F49785D5FF15E7937C4B5F0",
+          "ver": "APP-1.4.1",
+          "who": "Tést / é",
+          "model": "Example",
+          "power_dbm": 22,
+          "radio_freq": "910.525,62.5,7,5",
+          "thumbprint": "zF-yTq-FPMd-4C35KHlsw9X-zSomn2ieFilrubgAM90"
+        },
+        "chunks": [
+          {
+            "chunk": 0,
+            "first_position": 0,
+            "positions": 2,
+            "chunk_hash": "e6a_Jw6L4SMdHBRo7XP64A5LesSfjMjtCB0hQo2m-ho"
+          },
+          {
+            "chunk": 1,
+            "first_position": 2,
+            "positions": 1,
+            "chunk_hash": "kzjZ1cMQz685-cuedZqxTqycCY1tf5PNbKV-lGr47q8"
+          }
+        ],
+        "opening_signature": "h9OINvci7WmHnrsNWlPM2Jmlguv5NcGQ8OjW-urPxV2paK3UNmPDIDme0FQR0FSWF8m7eLpSb4MsNX3rjPhu2g",
+        "signature": "tQcJDmeK-DCZK_5EElh2kOC7FW90KA9LiDil2pf5-VYxp6TWTZC8E2UqYcYQrL5D8DSIWWDF0CADfWh2cEJyvA",
+        "jwk": {
+          "crv": "P-256",
+          "kty": "EC",
+          "x": "WKnH9BPBUbojCydDpZpCjjDV8q9nc53rlu9Tv3JN704",
+          "y": "FhL_0Y3mNdKYfuzOVdEInjQz0lsDiwSe4cMkybMI8SQ"
+        },
+        "binding": {
+          "challenge": {
+            "protocol": "mm-app-v1",
+            "audience": "https://dev.example.invalid",
+            "purpose": "first_binding",
+            "challenge_id": "rY3VAQ9tFVUqh3f6qw4Xsw",
+            "nonce": "4wZ1eIwBrs7C0LmDHs_WBv5VIoN9iQoSf_WYOE5W-8s",
+            "expires_at": 1797206520,
+            "install_id_or_empty": "DnnIZuCy0gBc4LsUisgQcg",
+            "generation": 1,
+            "provider": "android_key_attestation",
+            "requested_scope": "mapping"
+          },
+          "operation": {
+            "action": "bind",
+            "environment": "dev",
+            "platform": "android",
+            "op_id": "VraYZC6RywGED35X6FDMlw",
+            "recording_id": "89qAdgfyJ69aGPa6QKMUBQ",
+            "recording_key_thumbprint": "zF-yTq-FPMd-4C35KHlsw9X-zSomn2ieFilrubgAM90",
+            "manifest_hash": "pvRk4g_Vgduf_LqcHnKK2E5krKXHA0joMEXW_urmcak"
+          },
+          "request_key_thumbprint": "KAs6FG2aricJAzRLMxmkCoaenp3_DA3gwt51JalvZIA",
+          "signature": "MX5zVr9eATD--M86imHkU5F-kEIuiBxtdwI0xdwxRpuQ9ZdPqB-2583aMrG6tJA6wXCNM3Se1xj-7kMsX8_dxQ"
+        }
+      },
+      "opening_json": "{\"action\":\"open\",\"audience\":\"https://dev.example.invalid\",\"environment\":\"dev\",\"kind\":\"local\",\"model\":\"Example\",\"power_dbm\":22,\"protocol\":\"mm-app-v1\",\"public_key\":\"3DB6EEE0AA883E5D4862B201D610B896FB159DD25F49785D5FF15E7937C4B5F0\",\"radio_freq\":\"910.525,62.5,7,5\",\"recording_id\":\"89qAdgfyJ69aGPa6QKMUBQ\",\"started_at\":1797206360,\"thumbprint\":\"zF-yTq-FPMd-4C35KHlsw9X-zSomn2ieFilrubgAM90\",\"ver\":\"APP-1.4.1\",\"who\":\"Tést / é\"}",
+      "final_json": "{\"action\":\"final\",\"chunk_count\":2,\"chunks_hash\":\"fRbv_zSNIePmnpphi7lkGblwdWjCi2GPwA7ciJTIX-I\",\"opening_hash\":\"NO8MTskO3K31MGGaxm5IzoXHLMX743ekit9gF29sINE\",\"protocol\":\"mm-app-v1\",\"recording_id\":\"89qAdgfyJ69aGPa6QKMUBQ\"}",
+      "manifest_hash": "pvRk4g_Vgduf_LqcHnKK2E5krKXHA0joMEXW_urmcak",
+      "statement": "{\"audience\":\"https://dev.example.invalid\",\"challenge_id\":\"rY3VAQ9tFVUqh3f6qw4Xsw\",\"expires_at\":1797206520,\"generation\":1,\"install_id_or_empty\":\"DnnIZuCy0gBc4LsUisgQcg\",\"nonce\":\"4wZ1eIwBrs7C0LmDHs_WBv5VIoN9iQoSf_WYOE5W-8s\",\"operation_hash\":\"PuoXJ63YZlbtUxyJIy1vhcL3yTJ1lQE5uMoxu501els\",\"protocol\":\"mm-app-v1\",\"provider\":\"android_key_attestation\",\"purpose\":\"first_binding\",\"request_key_thumbprint\":\"KAs6FG2aricJAzRLMxmkCoaenp3_DA3gwt51JalvZIA\",\"requested_scope\":\"mapping\"}",
+      "binding_hash": "WMQnCvqVLsgf4YrbSY0qpLSuAdYUMevkfVc3TqcEBCw"
+    },
+    "admission": {
+      "body": "{\"coords\":{\"accuracy_m\":3,\"lat\":0,\"lng\":0,\"timestamp\":1797206400},\"manifest_hash\":\"pvRk4g_Vgduf_LqcHnKK2E5krKXHA0joMEXW_urmcak\",\"model\":\"Example\",\"offline_mode\":true,\"power_dbm\":22,\"public_key\":\"3DB6EEE0AA883E5D4862B201D610B896FB159DD25F49785D5FF15E7937C4B5F0\",\"radio_freq\":\"910.525,62.5,7,5\",\"reason\":\"connect\",\"recording\":{\"binding\":{\"challenge\":{\"audience\":\"https://dev.example.invalid\",\"challenge_id\":\"rY3VAQ9tFVUqh3f6qw4Xsw\",\"expires_at\":1797206520,\"generation\":1,\"install_id_or_empty\":\"DnnIZuCy0gBc4LsUisgQcg\",\"nonce\":\"4wZ1eIwBrs7C0LmDHs_WBv5VIoN9iQoSf_WYOE5W-8s\",\"protocol\":\"mm-app-v1\",\"provider\":\"android_key_attestation\",\"purpose\":\"first_binding\",\"requested_scope\":\"mapping\"},\"operation\":{\"action\":\"bind\",\"environment\":\"dev\",\"manifest_hash\":\"pvRk4g_Vgduf_LqcHnKK2E5krKXHA0joMEXW_urmcak\",\"op_id\":\"VraYZC6RywGED35X6FDMlw\",\"platform\":\"android\",\"recording_id\":\"89qAdgfyJ69aGPa6QKMUBQ\",\"recording_key_thumbprint\":\"zF-yTq-FPMd-4C35KHlsw9X-zSomn2ieFilrubgAM90\"},\"request_key_thumbprint\":\"KAs6FG2aricJAzRLMxmkCoaenp3_DA3gwt51JalvZIA\",\"signature\":\"MX5zVr9eATD--M86imHkU5F-kEIuiBxtdwI0xdwxRpuQ9ZdPqB-2583aMrG6tJA6wXCNM3Se1xj-7kMsX8_dxQ\"},\"chunks\":[{\"chunk\":0,\"chunk_hash\":\"e6a_Jw6L4SMdHBRo7XP64A5LesSfjMjtCB0hQo2m-ho\",\"first_position\":0,\"positions\":2},{\"chunk\":1,\"chunk_hash\":\"kzjZ1cMQz685-cuedZqxTqycCY1tf5PNbKV-lGr47q8\",\"first_position\":2,\"positions\":1}],\"jwk\":{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"WKnH9BPBUbojCydDpZpCjjDV8q9nc53rlu9Tv3JN704\",\"y\":\"FhL_0Y3mNdKYfuzOVdEInjQz0lsDiwSe4cMkybMI8SQ\"},\"opening\":{\"action\":\"open\",\"audience\":\"https://dev.example.invalid\",\"environment\":\"dev\",\"kind\":\"local\",\"model\":\"Example\",\"power_dbm\":22,\"protocol\":\"mm-app-v1\",\"public_key\":\"3DB6EEE0AA883E5D4862B201D610B896FB159DD25F49785D5FF15E7937C4B5F0\",\"radio_freq\":\"910.525,62.5,7,5\",\"recording_id\":\"89qAdgfyJ69aGPa6QKMUBQ\",\"started_at\":1797206360,\"thumbprint\":\"zF-yTq-FPMd-4C35KHlsw9X-zSomn2ieFilrubgAM90\",\"ver\":\"APP-1.4.1\",\"who\":\"Tést / é\"},\"opening_signature\":\"h9OINvci7WmHnrsNWlPM2Jmlguv5NcGQ8OjW-urPxV2paK3UNmPDIDme0FQR0FSWF8m7eLpSb4MsNX3rjPhu2g\",\"signature\":\"tQcJDmeK-DCZK_5EElh2kOC7FW90KA9LiDil2pf5-VYxp6TWTZC8E2UqYcYQrL5D8DSIWWDF0CADfWh2cEJyvA\"},\"recording_id\":\"89qAdgfyJ69aGPa6QKMUBQ\",\"uploader_ver\":\"APP-1.4.2\",\"ver\":\"APP-1.4.1\",\"who\":\"Tést / é\"}",
+      "claims": {
+        "htm": "POST",
+        "htu": "https://dev.example.invalid/wardrive-api.php/auth",
+        "iat": 1797206400,
+        "jti": "epArLUayxZum0VftWFUN1Q",
+        "op_id": "VraYZC6RywGED35X6FDMlw",
+        "ath": "RZirZzbNzCXgd4KQ597dIsPW7Hl1MEdGQDO_GX8j1G0",
+        "body_hash": "z2oY0FBigc5gfv2u3gsYa6li3Y2r4lvhaX439WQh0V8",
+        "query_hash": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU"
+      },
+      "token": "atgwjafSOl44hg03EOmlg6EkR1TWwFiViuKEDtKGFJs",
+      "proof": "eyJhbGciOiJFUzI1NiIsImp3ayI6eyJjcnYiOiJQLTI1NiIsImt0eSI6IkVDIiwieCI6InI5YjdySURCNEhaV01MYXNxRUVMdTQ2a1Qtb21CakFTTzZxcDI4TUkxLTgiLCJ5IjoiMGpxaEcwSnNnSjh0SlRfOGFQcHlEQl9Ib3FsczVyUDNhS2ZGc0tOZm85cyJ9LCJ0eXAiOiJkcG9wK2p3dCJ9.eyJhdGgiOiJSWmlyWnpiTnpDWGdkNEtRNTk3ZElzUFc3SGwxTUVkR1FET19HWDhqMUcwIiwiYm9keV9oYXNoIjoiejJvWTBGQmlnYzVnZnYydTNnc1lhNmxpM1kycjRsdmhhWDQzOVdRaDBWOCIsImh0bSI6IlBPU1QiLCJodHUiOiJodHRwczovL2Rldi5leGFtcGxlLmludmFsaWQvd2FyZHJpdmUtYXBpLnBocC9hdXRoIiwiaWF0IjoxNzk3MjA2NDAwLCJqdGkiOiJlcEFyTFVheXhadW0wVmZ0V0ZVTjFRIiwib3BfaWQiOiJWcmFZWkM2Unl3R0VEMzVYNkZETWx3IiwicXVlcnlfaGFzaCI6IjQ3REVRcGo4SEJTYS1fVEltVy01SkNldVFlUmttNU5NcEpXWkczaFN1RlUifQ.aYPAfmXBz0iZWC265tK5Lx5zpie4YYRqvbjVs32vPyDaW2sbJueEJBo9pZNG09PRrj99Z5VBEviia5zsCJhiQw"
+    },
+    "legacy": {
+      "recording": {
+        "opening": {
+          "protocol": "mm-app-v1",
+          "action": "open",
+          "kind": "legacy",
+          "audience": "https://dev.example.invalid",
+          "environment": "dev",
+          "started_at": 1797206360,
+          "recording_id": "GsT0dGrbK9o7UtF6TL3uKw",
+          "public_key": "3DB6EEE0AA883E5D4862B201D610B896FB159DD25F49785D5FF15E7937C4B5F0",
+          "ver": "UNKNOWN",
+          "who": "Tést / é",
+          "model": "Example",
+          "power_dbm": 22,
+          "radio_freq": "910.525,62.5,7,5"
+        },
+        "chunks": [
+          {
+            "chunk": 0,
+            "first_position": 0,
+            "positions": 2,
+            "chunk_hash": "e6a_Jw6L4SMdHBRo7XP64A5LesSfjMjtCB0hQo2m-ho"
+          },
+          {
+            "chunk": 1,
+            "first_position": 2,
+            "positions": 1,
+            "chunk_hash": "kzjZ1cMQz685-cuedZqxTqycCY1tf5PNbKV-lGr47q8"
+          }
+        ]
+      },
+      "opening_json": "{\"action\":\"open\",\"audience\":\"https://dev.example.invalid\",\"environment\":\"dev\",\"kind\":\"legacy\",\"model\":\"Example\",\"power_dbm\":22,\"protocol\":\"mm-app-v1\",\"public_key\":\"3DB6EEE0AA883E5D4862B201D610B896FB159DD25F49785D5FF15E7937C4B5F0\",\"radio_freq\":\"910.525,62.5,7,5\",\"recording_id\":\"GsT0dGrbK9o7UtF6TL3uKw\",\"started_at\":1797206360,\"ver\":\"UNKNOWN\",\"who\":\"Tést / é\"}",
+      "final_json": "{\"action\":\"final\",\"chunk_count\":2,\"chunks_hash\":\"fRbv_zSNIePmnpphi7lkGblwdWjCi2GPwA7ciJTIX-I\",\"opening_hash\":\"TFHRmFl0GFB8zjLZpB0fO6cP94kGA-ZyPgzmXqrgXSE\",\"protocol\":\"mm-app-v1\",\"recording_id\":\"GsT0dGrbK9o7UtF6TL3uKw\"}",
+      "manifest_hash": "ylpWwi1YvuP_H4cCpg4212S5FNJmcHCUUihnIPG5D3A"
+    }
+  }
+}

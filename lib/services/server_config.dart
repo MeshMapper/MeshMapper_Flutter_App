@@ -1,22 +1,28 @@
 import 'package:flutter/foundation.dart';
 
+import 'app_auth/legacy_web_key_stub.dart'
+    if (dart.library.js_interop) 'app_auth/legacy_web_key.dart';
+
+/// Each environment has a fixed origin and its own credential and data scope.
+enum ServerEnvironment {
+  live(ServerConfig.liveDomain),
+  dev(ServerConfig.devDomain);
+
+  const ServerEnvironment(this.domain);
+
+  final String domain;
+  String get audience => 'https://$domain';
+  String? get recordTag => this == live ? null : domain;
+
+  static ServerEnvironment fromAudience(String audience) =>
+      values.firstWhere((server) => server.audience == audience,
+          orElse: () => throw const FormatException('Unknown server audience'));
+}
+
 /// The one place that knows which MeshMapper server the app talks to.
 ///
-/// Every address the app builds (the main site, a region's host, the portal,
-/// the debug upload) is derived here from ONE base domain, and the app key
-/// sent with a request is chosen here too. Nothing else under `lib/` writes
-/// the domain or reads the build-time key: `test/server_domain_guard_test.dart`
-/// fails when a file does.
-///
-/// There are exactly two servers, both fixed here: Live (the default) and
-/// the dev server. The app cannot be pointed anywhere else. The dev server
-/// is a developer setting (Developer Tools) and is only active once its own
-/// app key has been entered. The two keys never cross: while the dev server
-/// is active [apiKey] is the dev key and nothing else, and on Live it is the
-/// build-time key and nothing else.
-///
-/// Paths are the same on both servers; see `docs/APP_API.md` in the Server
-/// repo for the contract.
+/// Every address the app builds derives from the selected base domain. See
+/// `docs/APP_API.md` in the Server repo for the released HTTP contract.
 class ServerConfig {
   ServerConfig._();
 
@@ -26,21 +32,17 @@ class ServerConfig {
   /// The dev server's base domain. Fixed: it is never typed or stored.
   static const String devDomain = 'dev.$liveDomain';
 
-  /// Injected at build time via `--dart-define=API_KEY=...`. Valid on Live
-  /// only.
-  static const String _buildApiKey = String.fromEnvironment('API_KEY');
+  static ServerEnvironment _environment = ServerEnvironment.live;
+  static ServerEnvironment get environment => _environment;
 
-  static String? _devKey;
-  static String? _buildKeyForTest;
+  static String? _liveKeyForTest;
+  static String? _devKeyForTest;
 
   /// Bumped on every change of server, so a listener can tell one happened.
   static final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
-  /// True while the dev server is active.
-  static bool get isDev => _devKey != null;
-
-  /// Base domain of the active server: [liveDomain] or [devDomain].
-  static String get baseDomain => _devKey != null ? devDomain : liveDomain;
+  static bool get isDev => environment == ServerEnvironment.dev;
+  static String get baseDomain => environment.domain;
 
   /// Main site, no trailing slash.
   static String get siteUrl => 'https://$baseDomain';
@@ -65,52 +67,41 @@ class ServerConfig {
   /// First-run guide on the main site.
   static String get onboardingUrl => '$siteUrl/?onboarding';
 
-  /// The app key to send to the ACTIVE server.
-  static String get apiKey => _devKey ?? _buildKeyForTest ?? _buildApiKey;
+  /// Compatibility with released browser requests while mobile transport moves
+  /// to installation authorization.
+  static String get apiKey =>
+      isDev ? _devKeyForTest ?? '' : _liveKeyForTest ?? legacyWebApiKey;
 
-  /// Appended to the name of everything stored that belongs to one server.
-  /// Empty on Live, so a normal install keeps every key it has today.
-  static String get storageSuffix => _devKey == null ? '' : '@$devDomain';
+  /// Preserve existing Live names and Dev's existing namespace.
+  static String get storageSuffix => isDev ? '@$devDomain' : '';
 
-  /// [key] as it is stored for the active server.
   static String scoped(String key) => '$key$storageSuffix';
 
-  /// Tag written on a stored record that may only go back to the server it
-  /// was recorded on. Null on Live: an untagged record means Live.
-  static String? get recordTag => _devKey == null ? null : devDomain;
+  static String? get recordTag => environment.recordTag;
 
-  /// Whether a stored record carrying [tag] belongs to the active server.
-  static bool ownsRecord(String? tag) =>
-      (tag == null || tag.isEmpty ? null : tag) == recordTag;
+  /// A missing or null legacy tag means Live. Any other value must match
+  /// the exact stored Dev domain to qualify for upload.
+  static bool ownsRecord(Object? tag) => tag == recordTag;
 
-  /// Returns to the live server.
-  static void useLive() {
-    if (_devKey == null) return;
-    _devKey = null;
+  static void use(ServerEnvironment value) {
+    if (_environment == value) return;
+    _environment = value;
     revision.value++;
   }
 
-  /// Activates the dev server with its own app [key]. Returns false,
-  /// changing nothing, when [key] is blank: the dev server is never used
-  /// with the live key.
-  static bool useDev({required String key}) {
-    final trimmedKey = key.trim();
-    if (trimmedKey.isEmpty) return false;
-    if (_devKey == trimmedKey) return true;
-    _devKey = trimmedKey;
-    revision.value++;
-    return true;
-  }
+  static void useLive() => use(ServerEnvironment.live);
+  static void useDev() => use(ServerEnvironment.dev);
 
-  /// Tests only: stands in for the build-time key, which is empty under
-  /// `flutter test`.
   @visibleForTesting
-  static set buildKeyForTest(String? key) => _buildKeyForTest = key;
+  static set buildKeyForTest(String? key) => _liveKeyForTest = key;
 
-  /// Tests only: back to Live with no stand-in key.
+  @visibleForTesting
+  static set devKeyForTest(String? key) => _devKeyForTest = key;
+
   @visibleForTesting
   static void resetForTest() {
-    _devKey = null;
-    _buildKeyForTest = null;
+    _environment = ServerEnvironment.live;
+    _liveKeyForTest = null;
+    _devKeyForTest = null;
   }
 }

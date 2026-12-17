@@ -183,7 +183,7 @@ class SecureTokenStore
   @override
   Future<void> deletePendingPkce() => _deleteSafely(pendingPkceKey);
 
-  /// The dev server's app key, entered on the Developer Tools page.
+  /// The retired Dev app key, accessed only during the server migration.
   static const String serverKeyKey = 'developer_server_api_key';
 
   // Settings must distinguish an absent key from an unavailable keystore.
@@ -191,10 +191,6 @@ class SecureTokenStore
   @override
   Future<String?> readServerKey() => _storage.read(
       key: serverKeyKey, iOptions: _iosOptions, aOptions: _androidOptions);
-
-  @override
-  Future<void> writeServerKey(String key) => _storage.write(
-      key: serverKeyKey, value: key, iOptions: _iosOptions, aOptions: _androidOptions);
 
   @override
   Future<void> deleteServerKey() => _storage.delete(
@@ -252,9 +248,6 @@ class InMemoryTokenStore
 
   @override
   Future<String?> readServerKey() async => serverKey;
-
-  @override
-  Future<void> writeServerKey(String key) async => serverKey = key;
 
   @override
   Future<void> deleteServerKey() async => serverKey = null;

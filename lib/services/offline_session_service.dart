@@ -26,10 +26,9 @@ class OfflineSession {
       placementCounts; // Per-IATA counts the server routed this upload into
   final int? tooFarRegion; // Pings dropped for being >50km outside every region
 
-  /// Base domain of the dev server when this drive was recorded on it, or null
-  /// for the live server (every session saved before the tag existed is a
-  /// live one). A session only ever uploads to the server it names.
-  final String? server;
+  /// Original destination field. Null means Live and the exact Dev domain
+  /// means Dev. Keep any unrecognized value intact for local recovery.
+  final Object? server;
 
   OfflineSession({
     required this.filename,
@@ -69,12 +68,9 @@ class OfflineSession {
       placementCounts: (json['placementCounts'] as Map?)
           ?.map((k, v) => MapEntry(k.toString(), (v as num).toInt())),
       tooFarRegion: json['tooFarRegion'] as int?,
-      server: _serverTag(json['server']),
+      server: json['server'],
     );
   }
-
-  static String? _serverTag(Object? raw) =>
-      raw is String && raw.trim().isNotEmpty ? raw.trim().toLowerCase() : null;
 
   /// Convert to JSON for storage
   Map<String, dynamic> toJson() {
@@ -173,7 +169,9 @@ class OfflineSessionService {
   List<OfflineSession> _sessions = [];
   List<OfflineSession>? _pending;
   Future<void> _writes = Future.value();
+  int _writesInFlight = 0;
 
+  bool get isSaving => _writesInFlight > 0;
   bool get hasPendingSave => _pending != null;
 
   /// Tracks the filename of the session currently being accumulated via periodic auto-save.
@@ -239,6 +237,7 @@ class OfflineSessionService {
     void Function(T result)? onCommit,
   }) {
     final revision = ServerConfig.revision.value;
+    _writesInFlight++;
     final write = _writes.then((_) async {
       if (revision != ServerConfig.revision.value) {
         throw const OfflineSaveException();
@@ -268,8 +267,9 @@ class OfflineSessionService {
       onSessionsUpdated?.call(sessions);
       return result;
     });
-    _writes = write.then<void>((_) {}, onError: (Object _) {});
-    return write;
+    final settled = write.whenComplete(() => _writesInFlight--);
+    _writes = settled.then<void>((_) {}, onError: (Object _) {});
+    return settled;
   }
 
   Future<void> retryPendingSave() => _edit<void>((_) {}, retryOnly: true);
