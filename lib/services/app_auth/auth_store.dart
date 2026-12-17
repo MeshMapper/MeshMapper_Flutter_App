@@ -25,6 +25,7 @@ class InstallationState {
     this.pendingOperation,
     this.proposedRequestKeyAlias,
     this.recoveryOperation,
+    this.journal = const {},
   });
 
   final String requestKeyAlias;
@@ -42,7 +43,34 @@ class InstallationState {
   final String? proposedRequestKeyAlias;
   final AuthOperation? recoveryOperation;
 
+  /// The coordinator's secure, per-environment exchange checkpoint.
+  /// Stored with the aliases and operation in the same compare-and-swap.
+  final Map<String, Object> journal;
+
+  InstallationState checkpoint({
+    required Map<String, Object> journal,
+    AuthOperation? operation,
+    AuthOperation? recovery,
+    String? proposed,
+    AppleKeyInfo? apple,
+  }) =>
+      InstallationState(
+        requestKeyAlias: requestKeyAlias,
+        provider: provider,
+        generation: generation,
+        installId: installId,
+        requestId: requestId,
+        approvalId: approvalId,
+        appleKeyAlias: apple?.alias ?? appleKeyAlias,
+        appleKeyId: apple?.keyId ?? appleKeyId,
+        pendingOperation: operation,
+        recoveryOperation: recovery,
+        proposedRequestKeyAlias: proposed,
+        journal: Map.unmodifiable(journal),
+      );
+
   Map<String, Object> _toJson() => {
+        if (journal.isNotEmpty) 'journal': jsonEncode(journal),
         'request_key_alias': requestKeyAlias,
         'provider': provider.wire,
         'generation': generation,
@@ -72,10 +100,15 @@ class InstallationState {
           'pending_operation',
           'proposed_request_key_alias',
           'recovery_operation',
+          'journal',
         }.contains(key))) {
       throw const FormatException('Unknown installation state');
     }
     return InstallationState(
+      journal: json.containsKey('journal')
+          ? Map.unmodifiable(
+              authJsonObject(json['journal'] as String).cast<String, Object>())
+          : const {},
       requestKeyAlias: json['request_key_alias'] as String,
       provider: AuthProvider.values.firstWhere(
           (provider) => provider.wire == json['provider'],
@@ -99,7 +132,71 @@ class InstallationState {
     );
   }
 
+  void _checkJournal(ServerEnvironment server) {
+    if (journal.isEmpty) return;
+    for (final field in journal.entries) {
+      final valid = switch (field.key) {
+        'due' ||
+        'retry' ||
+        'attempts' ||
+        'codeUntil' =>
+          field.value is int && (field.value as int) >= 0,
+        'hold' => AuthStatus.values.any((status) => status.name == field.value),
+        'method' =>
+          AuthProvider.values.any((provider) => provider.wire == field.value),
+        'reserveApple' => field.value is String &&
+            NativeKeyAlias.parse(field.value as String).server == server &&
+            NativeKeyAlias.parse(field.value as String).kind ==
+                NativeKeyKind.apple,
+        'account' ||
+        'build' ||
+        'session' ||
+        'applicant' ||
+        'pendingSession' ||
+        'signedBuild' ||
+        'proposal' ||
+        'challenge' ||
+        'envelope' ||
+        'code' ||
+        'pair' =>
+          field.value is String,
+        _ => false,
+      };
+      if (!valid) throw const FormatException('Invalid exchange checkpoint');
+    }
+    final pending = pendingOperation;
+    final challenge = journal['challenge'] as String?;
+    final envelope = journal['envelope'] as String?;
+    if (journal['proposal'] case final String id) {
+      authDecodeBase64Url(id, length: 16);
+    }
+    if (challenge == null) {
+      if (envelope != null) throw const FormatException('Missing challenge');
+      return;
+    }
+    final saved = AuthChallenge.fromJson(authJsonObject(challenge));
+    if (pending == null ||
+        saved.audience != server.audience ||
+        saved.provider.wire != journal['method'] ||
+        saved.installIdOrEmpty != (installId ?? '') ||
+        saved.generation < generation) {
+      throw const FormatException('Mismatched saved challenge');
+    }
+    saved.challengeBytes(pending);
+    if (envelope == null) return;
+    final body = authJsonObject(envelope);
+    final fields = {...saved.toJson()}
+      ..remove('generation')
+      ..remove('expires_at');
+    if (journal['attempts'] == null ||
+        fields.entries.any((entry) => body[entry.key] != entry.value) ||
+        jsonEncode(body['operation']) != jsonEncode(pending.toJson())) {
+      throw const FormatException('Mismatched saved exchange');
+    }
+  }
+
   void _check(ServerEnvironment server) {
+    _checkJournal(server);
     final request = NativeKeyAlias.parse(requestKeyAlias);
     final original = pendingOperation;
     if (proposedRequestKeyAlias case final value?) {
@@ -176,7 +273,7 @@ class AuthStore {
     try {
       InstallationState? state;
       if (raw != null) {
-        final decoded = (jsonDecode(raw) as Map).cast<String, Object?>();
+        final decoded = authJsonObject(raw);
         if (decoded.length != 4 ||
             decoded['version'] != _version ||
             decoded['environment'] != server.name ||

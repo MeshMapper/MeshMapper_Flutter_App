@@ -1227,7 +1227,10 @@ Ping observations and repeater adverts share one persistent upload queue.
   headers are required before the mobile transport can be released.
 - **Retry Logic**: Exponential backoff on failures. A 429 storm-brake answer holds the whole queue for the server's `Retry-After` without spending a retry (see Session Heartbeat)
 - **Scheduled uploads can be paused**: `ApiQueueService.pauseScheduledUploads()` cancels the periodic batch timer and the post-enqueue ping flush without touching the queue, remembering which of the two was running (or asked for while the pause held), and `resumeScheduledUploads()` puts back exactly that, plus a flush when anything was enqueued meanwhile. Explicit uploads (`forceUploadWithHoldWait`, `flushQueue`) still run while paused, which is how a group handoff drains the queue under a session it is about to release without a timer starting a batch that would land after the close and answer `bad_session`. `clearOnDisconnect` drops the pause with the timers, so a resume from a handoff that a disconnect superseded restarts nothing. `waitForUploadToFinish()` awaits an upload already on the wire (a `Completer` claimed with `_isUploading`) for at most 15 s: true when idle or once it lands, false at the bound. Both calls are idempotent; logged under `[API QUEUE]`. See Multi-region groups.
-- **Closed keep-alive sockets are replayed once**: every request `ApiService` makes goes through `_send`, which sends it again when the first attempt comes back `ClientException: Connection closed before full header was received`. The server closes an idle connection after 5 seconds while Dart's HttpClient keeps it pooled for 15, so a request made in that gap goes out on a socket that is already gone; a backgrounded app widens the gap further, because a frozen event loop cannot notice the close. Such a request never reaches the server (no access-log entry there), so replaying it changes nothing about what the server did. One replay only, and the per-attempt timeout stays at the call site so the replay gets a full allowance. Without it a single dead socket failed the whole connect on `/auth` and the user had to press Connect again.
+- **Closed keep-alive sockets**. Browser requests using `_send` retry once when
+  a pooled socket closes before the full response header arrives. Each attempt
+  gets the timeout at its call site. Signed requests need fresh proofs even
+  when the request bytes and operation ID are unchanged.
 
 ### Switching between Live and Dev
 
@@ -1269,6 +1272,58 @@ signing, Apple App Attest and local recording. The channel exchanges public
 JWKs, evidence and signatures. It sends the protocol's exact bytes for each
 declared signature purpose. Private keys stay with the platform. Both native
 platforms and the signed upload transport must be ready before shipping.
+
+#### Online verification and personal uploads
+
+`GrantCoordinator` owns one selected server revision and secure store. BLE,
+TCP, USB and serial connections check access before an online start. Switching
+online and manually uploading a saved drive check it separately. Offline Mode
+can start without the enrollment service. Dismissing a verification prompt
+stops that attempt. A late answer can update credentials but cannot start a
+drive, change modes, drain a queue or submit a recording.
+
+`EnrollmentClient` exchanges challenges only with the selected main origin.
+A supported installation proves its key silently. Portal sign-in and linking
+have no effect on verified grants. Only an authenticated unsupported verdict
+or a personal build selected explicitly with `--dart-define=PERSONAL_CLIENT=true`
+allows an initial personal application. A local verifier error or outage keeps
+the original verification method. A new application after withdrawal needs
+fresh consent. Never ship a verified distribution with that override.
+
+In Account settings, confirm the intended account and complete the separate
+browser authorization. The portal token authenticates `upload_start` only on
+the portal origin. A fresh PKCE pair, consent ID and any proposed request ID
+go into the installation checkpoint before opening the browser. Only the exact
+callback with matching state can redeem the code. Keep the pending or approved
+reference through logout. A personal sign-out immediately invalidates permission
+to submit. A password change or restoration requires a fresh same-account
+browser flow. Changing accounts requires explicit replacement confirmation.
+A pending application can be checked with the same key. No sign-in or approval
+automatically submits a saved drive.
+
+The v1 record's optional `journal` saves the in-flight challenge, bounded exact
+exchange envelope, retry deadline and application metadata alongside both key
+roles. Never copy it to preferences, diagnostics, a backup or a forwarding body.
+Recover a lost outcome with a new challenge for the original operation. Only
+an uncommitted exchange can retry its original envelope within the challenge
+lifetime. Keep the confirmed generation until the result commits. Both platforms
+support read-only `readRequestKey`. A confirmed missing registered key requires
+fresh enrollment. Locking the device or losing a network response cannot
+replace a key.
+
+Always call `requireGrant` for the requested scope. Heartbeat and batch sends
+share a renewal, bounded by both grant and evidence expiry. Renewal leaves
+the live session, counter and transmit expiry unchanged. Pass the exact grant
+to `handleStatus` so a late refusal cannot evict its successor. Respect retry
+delays. A revoked installation stays paused until explicit retry after review.
+Keep radio denials specific to the affected drive.
+
+`MappingAuthorization` receives the mobile signed POST transport separately.
+It checks session ownership and retries an expired grant once with the same
+operation ID. Without the signer it holds protected sends locally. Device
+reports are also held. Mobile release requires the signed transport on all
+protected routes, durable recording and receipt handling, and radio deadline
+and tag enforcement. The browser continues on its released transport.
 
 #### Android installation keys
 
@@ -1346,7 +1401,7 @@ Renewal and lost-result recovery use fresh assertions from the same Apple
 key. The server owns its counter across request key rotations. Keep pending
 work queued on lock or outage and recheck the challenge before retrying.
 
-Two optional fields in the v1 installation record preserve a pending exchange.
+Two optional key and operation fields accompany the exchange journal.
 For rotation, keep `request_key_alias` current and save the new request alias
 as `proposed_request_key_alias`. For recovery, retain the original operation
 and add `recovery_operation` with its own ID and the matching `original_op_id`.

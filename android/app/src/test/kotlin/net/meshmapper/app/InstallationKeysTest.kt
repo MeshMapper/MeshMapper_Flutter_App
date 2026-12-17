@@ -91,6 +91,11 @@ class InstallationKeysTest {
     private fun deny(block: () -> Unit) {
         try { block(); fail("accepted") } catch (_: IllegalArgumentException) {}
     }
+    @Test fun exchangeJournalCanHoldFullEvidence() {
+        val record = state().replace("\"generation\"", "\"journal\":\"" + "A".repeat(131072) + "\",\"generation\"")
+        replace(record)
+        assertEquals(record, read()["record"])
+    }
     private fun read() = keys.handle("readInstallationState", site) as Map<*, *>
     private fun replace(record: String, expected: Any? = read()["record"]) =
         keys.handle("replaceInstallationState", site + mapOf("expected_record" to expected, "record" to record))
@@ -450,7 +455,12 @@ class InstallationKeysTest {
         val info = keys.handle("readRequestKey", site + ("alias" to old)) as Map<*, *>
         assertEquals(setOf("alias", "jwk"), info.keys)
         pairs.remove(old)
-        deny { keys.handle("readRequestKey", site + ("alias" to old)) }
+        try {
+            keys.handle("readRequestKey", site + ("alias" to old))
+            fail("missing key")
+        } catch (e: InstallationError) {
+            assertEquals("missing", e.code)
+        }
         assertTrue(pairs.isEmpty())
     }
 

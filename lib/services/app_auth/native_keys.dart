@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import '../server_config.dart';
 import 'models.dart';
 
-enum NativeKeyFailure { unavailable, unsupported, denied, locked }
+enum NativeKeyFailure { unavailable, unsupported, denied, locked, missing }
 
 class NativeKeyException implements Exception {
   const NativeKeyException(this.failure);
@@ -256,7 +256,7 @@ class NativeKeys {
       return;
     }
 
-    final control = _jsonObject(text);
+    final control = authJsonObject(text);
     if (text != utf8.decode(authControlBytes(control)) ||
         control['protocol'] != appAuthProtocol) {
       throw const FormatException('Invalid signed control');
@@ -314,8 +314,8 @@ class NativeKeys {
     if (alias.kind != NativeKeyKind.request || parts.length != 2) {
       throw const FormatException('Invalid proof input');
     }
-    final header = _jsonObject(_inputText(authDecodeBase64Url(parts[0])));
-    final claims = _jsonObject(_inputText(authDecodeBase64Url(parts[1])));
+    final header = authJsonObject(_inputText(authDecodeBase64Url(parts[0])));
+    final claims = authJsonObject(_inputText(authDecodeBase64Url(parts[1])));
     final target = claims['htu'];
     final origin = alias.server.audience;
     final time = claims['iat'];
@@ -437,27 +437,4 @@ class NativeKeys {
     return utf8.decode(bytes);
   }
 
-  static final _jsonTokens = RegExp(r'"(?:[^"\\]|\\.)*"|[{}:]', dotAll: true);
-  static final _memberColon = RegExp(r'\s*:');
-
-  Map<String, Object?> _jsonObject(String text) {
-    final decoded = (jsonDecode(text) as Map).cast<String, Object?>();
-    // Dart's JSON decoder collapses duplicate names. Scan the already-validated
-    // source and compare the decoded names within each object before signing.
-    final objectNames = <Set<String>>[];
-    for (final token in _jsonTokens.allMatches(text)) {
-      final value = token[0]!;
-      if (value == '{') {
-        objectNames.add({});
-      } else if (value == '}') {
-        objectNames.removeLast();
-      } else if (value.startsWith('"') &&
-          _memberColon.matchAsPrefix(text, token.end) != null) {
-        if (!objectNames.last.add(jsonDecode(value) as String)) {
-          throw const FormatException('Duplicate signed JSON member');
-        }
-      }
-    }
-    return decoded;
-  }
 }

@@ -43,8 +43,8 @@ internal fun Any?.fields(): Fields {
 
 // Objects, strings, null and unsigned integers only. Never collapse duplicate
 // decoded member names, coerce numbers, or accept a leading UTF-8 BOM.
-internal fun parseFields(text: String): Fields {
-    require(!text.startsWith('\uFEFF') && text.encodeToByteArray(throwOnInvalidSequence = true).size <= 65536)
+internal fun parseFields(text: String, limit: Int = 65536): Fields {
+    require(!text.startsWith('\uFEFF') && text.encodeToByteArray(throwOnInvalidSequence = true).size <= limit)
     val input = JsonReader(StringReader(text)).apply { strictness = Strictness.STRICT }
     fun read(depth: Int): Fields {
         require(depth <= 4)
@@ -153,13 +153,14 @@ internal class InstallationSite(val audience: String) {
     }
 
     fun record(raw: String): Fields? {
-        val envelope = parseFields(raw)
+        val envelope = parseFields(raw, limit = 196608)
         envelope.shape("version environment audience installation")
         require(envelope["version"] == 1L && envelope["environment"] == environment && envelope["audience"] == audience)
         if (envelope["installation"] == null) return null
         val state = envelope["installation"].fields()
         state.shape("request_key_alias provider generation",
-            "install_id request_id approval_id pending_operation proposed_request_key_alias recovery_operation")
+            "install_id request_id approval_id pending_operation proposed_request_key_alias recovery_operation journal")
+        if ("journal" in state) state.text("journal")
         require(!local(state.text("request_key_alias")) && state["provider"] in listOf(ANDROID_PROVIDER, "portal"))
         require((state.number("generation") > 0) == ("install_id" in state))
         for (name in listOf("install_id", "request_id", "approval_id")) if (name in state) state.text(name, 16)

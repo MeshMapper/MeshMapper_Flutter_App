@@ -84,7 +84,7 @@ internal class InstallationKeys(
             "readRequestKey" -> {
                 args.shape(base)
                 require(!local)
-                info = existing(alias)
+                info = existing(alias, site)
             }
             "createRecordingKey" -> {
                 args.shape(base)
@@ -156,8 +156,14 @@ internal class InstallationKeys(
         return info
     }
 
-    private fun existing(alias: String): KeyInfo {
-        val info = requireNotNull(store.lookup(alias))
+    private fun existing(alias: String, reading: InstallationSite? = null): KeyInfo {
+        val info = store.lookup(alias)
+        if (info == null && reading != null) {
+            val state = current(reading)
+            if (state != null && state["request_key_alias"] == alias &&
+                ("install_id" in state || "request_id" in state)) throw InstallationError("missing")
+        }
+        requireNotNull(info)
         require(vault.read("key.$alias")?.utf8()?.substringAfter(':', "") == info.thumbprint)
         return info
     }

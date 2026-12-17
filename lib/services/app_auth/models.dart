@@ -499,3 +499,27 @@ class IssuedTags {
     return IssuedTags._(first, limit, List<String>.unmodifiable(tags));
   }
 }
+
+final _jsonTokens = RegExp(r'"(?:[^"\\]|\\.)*"|[{}:]', dotAll: true);
+final _memberColon = RegExp(r'\s*:');
+
+Map<String, Object?> authJsonObject(String text) {
+  final decoded = (jsonDecode(text) as Map).cast<String, Object?>();
+  // Dart's JSON decoder collapses duplicate names. Scan the already-validated
+  // source and compare the decoded names within each object before signing.
+  final objectNames = <Set<String>>[];
+  for (final token in _jsonTokens.allMatches(text)) {
+    final value = token[0]!;
+    if (value == '{') {
+      objectNames.add({});
+    } else if (value == '}') {
+      objectNames.removeLast();
+    } else if (value.startsWith('"') &&
+        _memberColon.matchAsPrefix(text, token.end) != null) {
+      if (!objectNames.last.add(jsonDecode(value) as String)) {
+        throw const FormatException('Duplicate signed JSON member');
+      }
+    }
+  }
+  return decoded;
+}

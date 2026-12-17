@@ -1,0 +1,996 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+
+import '../portal_account_service.dart';
+import '../portal_token_store.dart';
+import '../server_config.dart';
+import 'android_proof.dart';
+import 'apple_proof.dart';
+import 'auth_store.dart';
+import 'enrollment_client.dart';
+import 'models.dart';
+import 'native_keys.dart';
+
+enum StartChoice { retry, offline, online }
+
+class Grant {
+  Grant._(this.audience, this.keyAlias, this.provider, this.credentials,
+      this.expiresAt);
+
+  final String audience;
+  final String keyAlias;
+  final AuthProvider provider;
+  final AuthGrant credentials;
+  final DateTime expiresAt;
+
+  String get installId => credentials.installId;
+  int get generation => credentials.generation;
+  List<AuthScope> get scopes => credentials.scopes;
+  String get accessToken => credentials.accessToken;
+}
+
+typedef VerificationPrompt = Future<StartChoice?> Function(
+    GrantFailure failure);
+
+/// Owns exactly one store handle for one selection of a server. It has
+/// no authority to start drives, update transmit clocks or drain queues.
+class GrantCoordinator extends ChangeNotifier {
+  GrantCoordinator({
+    required this.store,
+    required this.platform,
+    required this.portal,
+    required this.build,
+    this.personalBuild = const bool.fromEnvironment('PERSONAL_CLIENT'),
+    EnrollmentClient? client,
+    DateTime Function()? now,
+    NativeKeys keys = const NativeKeys(),
+  })  : _client = client ?? EnrollmentClient(store.server),
+        _now = now ?? DateTime.now,
+        _keys = keys {
+    portal.onUploadSignOut = signOutUpload;
+    portal.onUploadCallback = _callback;
+  }
+
+  final AuthStore store;
+  final AuthPlatform platform;
+  final PortalAccountService portal;
+  final String build;
+  final bool personalBuild;
+  final EnrollmentClient _client;
+  final NativeKeys _keys;
+  final DateTime Function() _now;
+  final _revision = ServerConfig.revision.value;
+  Future<void> _tail = Future.value();
+  Future<Grant>? _renewal;
+  Future<void>? _pendingWrite;
+  bool _missing = false;
+  Grant? _grant;
+  int _epoch = 0;
+  int get authorityEpoch => _epoch;
+  int _busy = 0;
+  bool _closed = false;
+  AuthStatus? _event;
+
+  bool get busy => _busy > 0;
+  bool get current =>
+      !_closed &&
+      store.isOpen &&
+      _revision == ServerConfig.revision.value &&
+      store.server == ServerConfig.environment &&
+      _client.server == store.server;
+  InstallationState? get _state => current ? store.state : null;
+  Map<String, Object> get _journal => _state?.journal ?? const {};
+  int get _seconds => _now().millisecondsSinceEpoch ~/ 1000;
+  AuthProvider get _verified =>
+      platform == AuthPlatform.ios ? AuthProvider.apple : AuthProvider.android;
+  bool get personal => _state?.provider == AuthProvider.portal;
+  bool get awaitingConsent =>
+      _journal['pair'] != null &&
+      _journal['code'] == null &&
+      _journal['envelope'] == null;
+  String? get accountName => _journal['account'] as String?;
+  bool get hasApplication =>
+      _state?.approvalId != null || _state?.requestId != null;
+  bool get enrolled => _state?.installId != null;
+  bool get _sessionMatches =>
+      portal.uploadSession != null &&
+      _journal['session'] == portal.uploadSession;
+  bool get _personalExchange => _journal['method'] == AuthProvider.portal.wire;
+  bool get needsRecovery =>
+      _state?.pendingOperation != null && !awaitingConsent;
+  bool get keyMissing =>
+      _missing &&
+      !_uncertain &&
+      _state?.proposedRequestKeyAlias == null &&
+      {null, AuthStatus.signInRequired, AuthStatus.approvalPending}
+          .contains(_hold);
+  bool get _uncertain => _journal['envelope'] != null;
+
+  AuthStatus? get _hold {
+    final status = _journal['hold'];
+    if (personal &&
+        hasApplication &&
+        !_sessionMatches &&
+        (status == null || status == AuthStatus.approvalPending.name)) {
+      return AuthStatus.signInRequired;
+    }
+    return status == null ? null : AuthStatus.values.byName(status as String);
+  }
+
+  AuthStatus? get status => _hold ?? _event;
+  Duration? get retryAfter {
+    final until = _journal['retry'] as int?;
+    final remaining = until == null ? 0 : until - _now().millisecondsSinceEpoch;
+    return remaining > 0 ? Duration(milliseconds: remaining) : null;
+  }
+
+  bool get canConsent => current && !busy && _canApply;
+  bool get _canApply =>
+      _state?.pendingOperation == null &&
+      (_hold == AuthStatus.verificationUnsupported ||
+          _hold == AuthStatus.consentWithdrawn ||
+          personal &&
+              !hasApplication &&
+              (_hold == null || _hold == AuthStatus.signInRequired) ||
+          personalBuild && _state == null);
+
+  bool owns(Grant grant) =>
+      current &&
+      identical(_grant, grant) &&
+      grant.audience == store.audience &&
+      grant.keyAlias == _state?.requestKeyAlias &&
+      grant.generation == _state?.generation &&
+      (grant.provider != AuthProvider.portal || _sessionMatches);
+
+  bool sameOwner(Grant grant) =>
+      current &&
+      grant.installId == _state?.installId &&
+      grant.provider == _state?.provider &&
+      grant.credentials.approvalId == _state?.approvalId &&
+      (!personal || _sessionMatches);
+
+  bool usable(Grant grant) => owns(grant) && _now().isBefore(grant.expiresAt);
+
+  void _check(int epoch) {
+    if (!current || epoch != _epoch) throw unavailable;
+  }
+
+  DateTime _clock(int epoch) {
+    _check(epoch);
+    return _now();
+  }
+
+  /// Serialize complete transactions, including native work and acknowledgement.
+  Future<T> _exclusive<T>(Future<T> Function(int) action) {
+    final epoch = _epoch;
+    _busy++;
+    final work = _tail.then((_) async {
+      _check(epoch);
+      try {
+        final result = await action(epoch);
+        _check(epoch);
+        return result;
+      } on NativeKeyException catch (failure) {
+        _check(epoch);
+        _missing = failure.failure == NativeKeyFailure.missing;
+        _event = unavailable.status;
+        throw unavailable;
+      } on GrantFailure catch (failure) {
+        _check(epoch);
+        _event = failure.status;
+        rethrow;
+      } catch (_) {
+        if (current && _epoch == epoch) _event = unavailable.status;
+        throw unavailable;
+      }
+    }).whenComplete(() {
+      _busy--;
+      if (!_closed) notifyListeners();
+    });
+    _tail = work.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return work;
+  }
+
+  Future<void> _save(int epoch, InstallationState? next) async {
+    _check(epoch);
+    final write = _pendingWrite = store.replace(next, basedOn: store.state);
+    try {
+      await write;
+    } finally {
+      if (identical(write, _pendingWrite)) _pendingWrite = null;
+    }
+    _check(epoch);
+  }
+
+  Future<void> _patch(int epoch, Map<String, Object?> edits,
+      {AuthOperation? recovery,
+      bool clearRecovery = false,
+      AppleKeyInfo? apple}) async {
+    _check(epoch);
+    final state = store.state!;
+    final journal = {...state.journal};
+    edits.forEach((key, value) {
+      if (value == null) {
+        journal.remove(key);
+      } else {
+        journal[key] = value;
+      }
+    });
+    await _save(
+        epoch,
+        state.checkpoint(
+            journal: journal,
+            operation: state.pendingOperation,
+            proposed: state.proposedRequestKeyAlias,
+            recovery:
+                clearRecovery ? null : recovery ?? state.recoveryOperation,
+            apple: apple));
+  }
+
+  Map<String, Object> _confirmed(InstallationState state) => {
+        for (final key in [
+          'session',
+          'account',
+          'hold',
+          'due',
+          'build',
+          'retry'
+        ])
+          if (state.journal.containsKey(key)) key: state.journal[key]!,
+      };
+
+  void _backoff() {
+    if (retryAfter case final delay?) {
+      throw GrantFailure(AuthStatus.rateLimited, retryAfter: delay);
+    }
+  }
+
+  Future<Grant> requireGrant(AuthScope scope) async {
+    if (scope == AuthScope.regionRead) throw invalidProof;
+    _backoff();
+    final active = _grant;
+    if (active != null && usable(active) && active.scopes.contains(scope)) {
+      return active;
+    }
+    final grant = await (_renewal ??= _exclusive((epoch) => _require(epoch))
+        .whenComplete(() => _renewal = null));
+    if (!usable(grant) || !grant.scopes.contains(scope)) throw invalidProof;
+    return grant;
+  }
+
+  /// Only an explicit action and a second native lookup may retire an
+  /// irrecoverably lost key. A locked device and a lost response do not qualify.
+  Future<void> startFreshInstallation() => _exclusive((epoch) async {
+        _backoff();
+        if (!keyMissing) throw invalidProof;
+        try {
+          await _keys.readRequestKey(store.audience, _state!.requestKeyAlias);
+          _missing = false;
+          throw unavailable;
+        } on NativeKeyException catch (failure) {
+          if (failure.failure != NativeKeyFailure.missing) rethrow;
+        }
+        await _save(epoch, null);
+        _grant = null;
+        _event = null;
+        _missing = false;
+      });
+
+  /// Explicit retry after review or restoration. It never resumes a drive.
+  Future<Grant> verifyAgain({bool rotate = false}) =>
+      _exclusive((epoch) => _require(epoch, manual: true, rotate: rotate));
+
+  Future<StartChoice?> authorizeStart({
+    required VerificationPrompt prompt,
+    required bool Function() current,
+    Duration timeout = const Duration(seconds: 20),
+    bool allowOffline = true,
+  }) async {
+    var manual = false;
+    while (current() && this.current) {
+      try {
+        final grant =
+            await (manual ? verifyAgain() : requireGrant(AuthScope.mapping))
+                .timeout(timeout, onTimeout: () => throw unavailable);
+        if (!grant.scopes.contains(AuthScope.mapping)) throw invalidProof;
+        return current() && usable(grant) ? StartChoice.online : null;
+      } on GrantFailure catch (failure) {
+        if (!current() || _closed) return null;
+        final choice = await prompt(failure);
+        if (!current() || _closed) return null;
+        if (choice == StartChoice.offline && allowOffline) return choice;
+        if (choice != StartChoice.retry || retryAfter != null) return null;
+        manual = !busy && _hold != null;
+      }
+    }
+    return null;
+  }
+
+  String _id() {
+    final rng = Random.secure();
+    return authBase64Url(List.generate(16, (_) => rng.nextInt(256)));
+  }
+
+  AuthOperation _operation(AuthPurpose purpose,
+          [Map<String, Object> inputs = const {}]) =>
+      AuthOperation.fromJson({
+        'environment': store.server.name,
+        'platform': platform.name,
+        'action': purpose.action,
+        'op_id': _id(),
+        ...inputs
+      });
+
+  String _alias([NativeKeyKind kind = NativeKeyKind.request]) =>
+      NativeKeyAlias.reserve(store.audience, kind);
+
+  Future<Grant> _require(int epoch,
+      {bool manual = false, bool rotate = false}) async {
+    _backoff();
+    if (awaitingConsent) throw const GrantFailure(AuthStatus.signInRequired);
+    final held = _hold;
+    if (held != null) {
+      // Recovery resolves an already-authorized operation. It cannot
+      // substitute for a new browser decision or an administrator review.
+      final interactive = held == AuthStatus.signInRequired ||
+          held == AuthStatus.consentWithdrawn ||
+          personal && held == AuthStatus.installRevoked;
+      if (!manual ||
+          interactive && !needsRecovery ||
+          held == AuthStatus.approvalDeclined ||
+          held == AuthStatus.accountSuspended) {
+        throw GrantFailure(held);
+      }
+    }
+    if (_state?.pendingOperation != null) {
+      if (_state!.pendingOperation!.purpose == AuthPurpose.firstBinding) {
+        throw unavailable;
+      }
+      return _run(epoch);
+    }
+    if (personal && (!_sessionMatches || !hasApplication) && !rotate ||
+        _state == null && personalBuild) {
+      throw const GrantFailure(AuthStatus.signInRequired);
+    }
+    final state = _state;
+    if (state == null || !enrolled && !personal) {
+      final op = _operation(AuthPurpose.enroll);
+      await _save(
+          epoch,
+          InstallationState(
+              requestKeyAlias: _alias(),
+              provider: _verified,
+              pendingOperation: op,
+              journal: {
+                'method': _verified.wire,
+                'signedBuild': build,
+                if (_verified == AuthProvider.apple)
+                  'reserveApple': _alias(NativeKeyKind.apple),
+              }));
+    } else {
+      final due = state.journal['due'] as int?;
+      final refreshAndroid = state.provider == AuthProvider.android &&
+          AndroidProof.needsRotation(
+              now: _now(),
+              evidenceDue: due == null
+                  ? null
+                  : DateTime.fromMillisecondsSinceEpoch(due * 1000),
+              updated: build != state.journal['build']);
+      final pending = state.requestId != null;
+      final replace = rotate || refreshAndroid;
+      if (replace && (!enrolled || pending)) throw invalidProof;
+      final provider = replace ? _verified : state.provider;
+      final key = replace
+          ? await _keys.readRequestKey(store.audience, state.requestKeyAlias)
+          : null;
+      _check(epoch);
+      final op = replace
+          ? _operation(AuthPurpose.rotate, {
+              'old_key_thumbprint': key!.jwk.thumbprint,
+              if (provider == AuthProvider.apple && state.appleKeyId == null)
+                'apple_attestation': 'initial',
+            })
+          : pending
+              ? _operation(
+                  AuthPurpose.collect, {'request_id': state.requestId!})
+              : _operation(AuthPurpose.renew,
+                  {if (personal) 'approval_id': state.approvalId!});
+      await _save(
+          epoch,
+          state.checkpoint(
+              operation: op,
+              proposed: replace ? _alias() : null,
+              journal: {
+                ..._confirmed(state),
+                'method': provider.wire,
+                'signedBuild': build,
+                if (provider == AuthProvider.apple && state.appleKeyId == null)
+                  'reserveApple': _alias(NativeKeyKind.apple),
+              }));
+    }
+    return _run(epoch);
+  }
+
+  /// Only a user action can open a consent request. The management bearer
+  /// and authorization code travel to different endpoints.
+  Future<void> beginConsent(AuthPurpose purpose,
+          {bool confirmedReplacement = false}) =>
+      _exclusive((epoch) async {
+        _backoff();
+        final session = portal.uploadSession;
+        if (session == null) {
+          throw const GrantFailure(AuthStatus.signInRequired);
+        }
+        final state = _state;
+        final initial = purpose == AuthPurpose.portalConsent;
+        final replacing = purpose == AuthPurpose.portalReplace;
+        final rotating = purpose == AuthPurpose.rotate;
+        final returning = purpose == AuthPurpose.portalReauth;
+        if (_uncertain ||
+            state?.pendingOperation != null ||
+            initial && !_canApply ||
+            !initial &&
+                (!personal ||
+                    !hasApplication ||
+                    !{
+                      null,
+                      AuthStatus.approvalPending,
+                      AuthStatus.signInRequired,
+                      AuthStatus.installRevoked
+                    }.contains(_hold) ||
+                    !(returning ||
+                        replacing && confirmedReplacement ||
+                        rotating && state!.approvalId != null) ||
+                    _hold == AuthStatus.installRevoked && !returning)) {
+          throw invalidProof;
+        }
+        final fresh = initial && !enrolled && !personal;
+        final base = fresh
+            ? InstallationState(
+                requestKeyAlias: _alias(), provider: AuthProvider.portal)
+            : state!;
+        if (fresh) await _save(epoch, base);
+        final proposed = rotating ? _alias() : null;
+        final alias = proposed ?? base.requestKeyAlias;
+        final key = (fresh ||
+                rotating ||
+                initial && !enrolled && !hasApplication)
+            ? await _keys.createRequestKey(store.audience, null, alias: alias)
+            : await _keys.readRequestKey(store.audience, alias);
+        _check(epoch);
+        final previous = rotating
+            ? await _keys.readRequestKey(store.audience, base.requestKeyAlias)
+            : null;
+        _check(epoch);
+        final references = <String, String>{
+          if (!initial)
+            (returning && base.installId == null
+                ? 'request_id'
+                : 'approval_id'): (base.approvalId ?? base.requestId)!,
+        };
+        final pair = PendingPkce.upload(_now());
+        if (portal.uploadSession != session) throw unavailable;
+        final started = await portal.startUploadConsent({
+          'purpose': purpose.wire,
+          'install_id_or_empty': base.installId ?? '',
+          'thumbprint': key.jwk.thumbprint,
+          ...references,
+        }, pair).onError<GrantFailure>((failure, stack) async {
+          if (_transient(failure.status)) {
+            await _remember(epoch, failure);
+          }
+          throw failure;
+        });
+        _check(epoch);
+        if (portal.uploadSession != session) throw unavailable;
+        final op = _operation(purpose, {
+          ...references,
+          'consent_id': started.consentId,
+          if (previous != null) 'old_key_thumbprint': previous.jwk.thumbprint,
+        });
+        await _save(
+            epoch,
+            base.checkpoint(operation: op, proposed: proposed, journal: {
+              ..._confirmed(base),
+              'method': AuthProvider.portal.wire,
+              'pair': jsonEncode(pair.toJson()),
+              'pendingSession': session,
+              if (portal.account case final account?)
+                'applicant': account.username,
+              if (started.proposal != null) 'proposal': started.proposal!,
+            }));
+        if (!await portal.openUploadConsent(pair.state)) {
+          await _cancel(epoch);
+          throw unavailable;
+        }
+      });
+
+  Future<void> cancelConsent() => _exclusive(_cancel);
+
+  Future<void> _cancel(int epoch) async {
+    if (!awaitingConsent) return;
+    final state = _state!;
+    await _save(epoch, state.checkpoint(journal: _confirmed(state)));
+  }
+
+  Future<bool> _callback(String nonce, String? code) async {
+    if (!awaitingConsent) return false;
+    return _exclusive((epoch) async {
+      if (!awaitingConsent) return false;
+      final pair = PendingPkce.fromJson(jsonDecode(_journal['pair'] as String));
+      if (pair == null || pair.state != nonce) return false;
+      if (code == null ||
+          !pair.acceptsUpload(nonce, _now()) ||
+          portal.uploadSession != _journal['pendingSession']) {
+        await _cancel(epoch);
+        return true;
+      }
+      _grant = null;
+      await _patch(epoch, {'code': code, 'codeUntil': _seconds + 300});
+      await _run(epoch);
+      return true;
+    });
+  }
+
+  Future<void> signOutUpload() async {
+    if (!personal && !_personalExchange) return;
+    _epoch++;
+    _grant = null;
+    _event = AuthStatus.signInRequired;
+    if (!_closed) notifyListeners();
+    // Do not wait for a network exchange to invalidate a local sign-in.
+    // If it committed, recovery must resolve that operation before reauth.
+    final epoch = _epoch;
+    try {
+      await _pendingWrite;
+      _check(epoch);
+      if (_personalExchange && !_uncertain) {
+        final base = _state!;
+        await _save(epoch, base.checkpoint(journal: _confirmed(base)));
+      }
+      if (personal && (hasApplication || _uncertain) || _personalExchange) {
+        final previous = _journal['hold'];
+        await _patch(epoch, {
+          if (previous == null || previous == AuthStatus.approvalPending.name)
+            'hold': AuthStatus.signInRequired.name,
+          'session': null,
+        });
+      }
+    } catch (_) {
+      // A failed compare-and-swap invalidates the store. Reopening also
+      // requires a matching portal session before any personal renewal.
+    }
+    if (!_closed) notifyListeners();
+  }
+
+  /// Pass the exact grant used by the request. A late 401 must not
+  /// invalidate the successor shared by a concurrent sender.
+  Future<void> handleStatus(AuthStatus status,
+      {Grant? forGrant, Duration? retryAfter}) async {
+    if (!current || forGrant != null && !owns(forGrant)) return;
+    if (status == AuthStatus.grantExpired) {
+      _grant = null;
+      return;
+    }
+    if (status == AuthStatus.radioRevoked) {
+      _event = status;
+      notifyListeners();
+      return;
+    }
+    if (status == AuthStatus.sessionExpired ||
+        status == AuthStatus.sessionRevoked ||
+        status == AuthStatus.operationConflict) {
+      return;
+    }
+    if (!personal &&
+        {
+          AuthStatus.signInRequired,
+          AuthStatus.consentWithdrawn,
+          AuthStatus.accountSuspended,
+          AuthStatus.approvalDeclined
+        }.contains(status)) {
+      return;
+    }
+    if (status == AuthStatus.verificationUnsupported) {
+      status = AuthStatus.proofInvalid;
+    }
+    final failure = GrantFailure(status, retryAfter: retryAfter);
+    if (!_transient(status)) {
+      _epoch++;
+      _grant = null;
+    }
+    _event = status;
+    notifyListeners();
+    await _exclusive((epoch) => _remember(epoch, failure));
+  }
+
+  bool _transient(AuthStatus status) =>
+      status == AuthStatus.rateLimited ||
+      status == AuthStatus.verificationUnavailable;
+
+  Future<void> _remember(int epoch, GrantFailure failure) async {
+    _check(epoch);
+    if (_state == null) return;
+    if (_transient(failure.status)) {
+      if (failure.retryAfter case final delay?) {
+        final until = _now().add(delay).millisecondsSinceEpoch;
+        await _patch(
+            epoch, {'retry': max(until, _journal['retry'] as int? ?? 0)});
+      }
+      return;
+    }
+    _grant = null;
+    await _patch(epoch, {'hold': failure.status.name});
+  }
+
+  @override
+  void dispose() {
+    _closed = true;
+    _epoch++;
+    _grant = null;
+    if (portal.onUploadSignOut == signOutUpload) portal.onUploadSignOut = null;
+    if (portal.onUploadCallback == _callback) portal.onUploadCallback = null;
+    _client.close();
+    super.dispose();
+  }
+
+  AuthProvider get _method => AuthProvider.values
+      .firstWhere((value) => value.wire == _journal['method']);
+  AuthChallenge? get _original => _journal['challenge'] == null
+      ? null
+      : AuthChallenge.fromJson(authJsonObject(_journal['challenge'] as String));
+
+  Future<Grant> _run(int epoch) async {
+    _check(epoch);
+    final state = _state!;
+    final method = _method;
+    final op = state.pendingOperation!;
+    final (AuthGrant, AuthChallenge, DateTime) issued;
+    try {
+      issued =
+          _uncertain ? await _recover(epoch, op) : await _prepare(epoch, op);
+    } on GrantFailure catch (failure) {
+      _check(epoch);
+      if (_transient(failure.status)) {
+        await _remember(epoch, failure);
+      } else if (failure.status == AuthStatus.approvalPending) {
+        if (method != AuthProvider.portal || failure.requestId != _reference) {
+          throw invalidProof;
+        }
+        await _commitPersonal(epoch,
+            approval: null, request: failure.requestId);
+      } else if (failure.status == AuthStatus.signInRequired &&
+          method == AuthProvider.portal &&
+          _state!.recoveryOperation != null &&
+          _reference != null) {
+        // The server found this committed operation, but the token or
+        // password changed. The proposal is only a reference for reauth.
+        await _commitPersonal(epoch,
+            approval: enrolled ? _reference : null,
+            request: enrolled ? null : _reference,
+            reauth: true);
+      } else {
+        final unsupported =
+            failure.status == AuthStatus.verificationUnsupported;
+        final allowed = !unsupported ||
+            method != AuthProvider.portal &&
+                (op.purpose == AuthPurpose.enroll ||
+                    op.purpose == AuthPurpose.rotate);
+        final hold = allowed ? failure.status : AuthStatus.proofInvalid;
+        final journal = _confirmed(state);
+        if (unsupported && personal && method != AuthProvider.portal ||
+            method == AuthProvider.portal &&
+                failure.status == AuthStatus.signInRequired &&
+                op.purpose == AuthPurpose.portalConsent) {
+          await _save(epoch, state.checkpoint(journal: journal));
+        } else {
+          _grant = null;
+          await _save(epoch,
+              state.checkpoint(journal: {...journal, 'hold': hold.name}));
+        }
+        if (!allowed) throw invalidProof;
+      }
+      rethrow;
+    }
+    // Local acceptance can retain a committed reference while rejecting a
+    // grant for the previous sign-in. Never roll that decision back.
+    _check(epoch);
+    return _accept(epoch, issued.$1, issued.$2, issued.$3);
+  }
+
+  String? get _reference =>
+      (_journal['proposal'] ?? _state?.requestId ?? _state?.approvalId)
+          as String?;
+
+  Future<void> _commitPersonal(int epoch,
+      {String? approval,
+      String? request,
+      bool reauth = false,
+      AuthGrant? grant}) async {
+    final state = _state!;
+    final session = state.journal['pendingSession'] ?? state.journal['session'];
+    final account = state.journal['applicant'] ?? state.journal['account'];
+    final signedOut =
+        reauth || session == null || portal.uploadSession != session;
+    await _save(
+        epoch,
+        InstallationState(
+          requestKeyAlias:
+              state.proposedRequestKeyAlias ?? state.requestKeyAlias,
+          provider: AuthProvider.portal,
+          installId: grant?.installId ?? state.installId,
+          generation: grant?.generation ?? state.generation,
+          approvalId: approval,
+          requestId: request,
+          appleKeyAlias: state.appleKeyAlias,
+          appleKeyId: state.appleKeyId,
+          journal: {
+            if (account != null) 'account': account,
+            if (!signedOut) 'session': session,
+            if (signedOut)
+              'hold': AuthStatus.signInRequired.name
+            else if (request != null)
+              'hold': AuthStatus.approvalPending.name,
+          },
+        ));
+    _grant = null;
+    if (signedOut && !reauth) {
+      throw const GrantFailure(AuthStatus.signInRequired);
+    }
+  }
+
+  Future<Grant> _accept(int epoch, AuthGrant issued, AuthChallenge challenge,
+      DateTime started) async {
+    final state = _state!;
+    final method = _method;
+    final op = state.pendingOperation!;
+    final advances = {
+      AuthPurpose.portalConsent,
+      AuthPurpose.portalReplace,
+      AuthPurpose.rotate
+    }.contains(op.purpose);
+    final original = _original!;
+    final expected = original.generation + (advances ? 1 : 0);
+    if (state.installId != null &&
+            (issued.installId != state.installId ||
+                issued.generation != expected) ||
+        op.purpose == AuthPurpose.enroll && issued.generation != 1 ||
+        issued.approvalId !=
+            (method == AuthProvider.portal ? _reference : null) ||
+        method == AuthProvider.portal && issued.approvalId == null ||
+        (issued.evidenceDueAt != null) != (method == AuthProvider.android) ||
+        issued.scopes.any((s) => !challenge.requestedScopes.contains(s))) {
+      throw unavailable;
+    }
+    final alias = state.proposedRequestKeyAlias ?? state.requestKeyAlias;
+    if (method == AuthProvider.portal) {
+      await _commitPersonal(epoch, approval: issued.approvalId, grant: issued);
+    } else {
+      await _save(
+          epoch,
+          InstallationState(
+              requestKeyAlias: alias,
+              provider: method,
+              generation: issued.generation,
+              installId: issued.installId,
+              appleKeyAlias: state.appleKeyAlias,
+              appleKeyId: state.appleKeyId,
+              journal: {
+                if (issued.evidenceDueAt != null) 'due': issued.evidenceDueAt!,
+                'build': state.journal['signedBuild']!
+              }));
+    }
+    final deadline = started.add(Duration(seconds: issued.expiresIn));
+    final due = issued.evidenceDueAt;
+    final expiry = due == null
+        ? deadline
+        : DateTime.fromMillisecondsSinceEpoch(
+            min(deadline.millisecondsSinceEpoch, due * 1000));
+    _check(epoch);
+    if (!_now().isBefore(expiry) ||
+        method == AuthProvider.android &&
+            state.journal['signedBuild'] != build) {
+      throw unavailable;
+    }
+    _event = null;
+    _missing = false;
+    return _grant = Grant._(store.audience, alias, method, issued, expiry);
+  }
+
+  Future<AuthChallenge> _challenge(int epoch, AuthOperation op) async {
+    _check(epoch);
+    final state = _state!;
+    final c = await _client.challenge(
+        op, _method, state.installId, state.generation, () => _clock(epoch));
+    _check(epoch);
+    return c;
+  }
+
+  Future<(AuthGrant, AuthChallenge, DateTime)> _prepare(
+      int epoch, AuthOperation op) async {
+    final state = _state!;
+    final method = _method;
+    if (_journal['codeUntil'] case final int expiry) {
+      if (_seconds >= expiry ||
+          _journal['pendingSession'] != portal.uploadSession) {
+        throw const GrantFailure(AuthStatus.signInRequired);
+      }
+    }
+    final saved = _original;
+    if (saved != null && saved.expiresAt <= _seconds) {
+      // Nothing was sent. The old attestation may only sign its original C.
+      await _discardExpired(epoch);
+      throw unavailable;
+    }
+    if (method == AuthProvider.apple &&
+        (op.purpose == AuthPurpose.enroll ||
+            op.purpose == AuthPurpose.rotate) &&
+        saved == null) {
+      await _keys.createRequestKey(store.audience, null,
+          alias: state.proposedRequestKeyAlias ?? state.requestKeyAlias);
+      _check(epoch);
+      if (state.appleKeyId == null) {
+        final apple = await _keys.createAppleKey(store.audience,
+            alias: state.journal['reserveApple'] as String);
+        await _patch(epoch, {'reserveApple': null}, apple: apple);
+      }
+    }
+    final challenge = saved ?? await _challenge(epoch, op);
+    if (saved == null) {
+      await _patch(epoch, {'challenge': jsonEncode(challenge.toJson())});
+    }
+    final envelope = await _envelope(epoch, challenge, op);
+    await _patch(epoch,
+        {'envelope': envelope, 'attempts': 1, 'code': null, 'pair': null});
+    return _send(epoch, challenge, envelope);
+  }
+
+  Future<void> _discardExpired(int epoch) async {
+    final state = _state!;
+    final firstApple =
+        state.pendingOperation!.toJson()['apple_attestation'] == 'initial';
+    await _save(
+        epoch,
+        InstallationState(
+            requestKeyAlias: state.requestKeyAlias,
+            provider: state.provider,
+            installId: state.installId,
+            generation: state.generation,
+            requestId: state.requestId,
+            approvalId: state.approvalId,
+            appleKeyAlias: firstApple ? null : state.appleKeyAlias,
+            appleKeyId: firstApple ? null : state.appleKeyId,
+            journal: _confirmed(state)));
+  }
+
+  Future<(AuthGrant, AuthChallenge, DateTime)> _send(
+      int epoch, AuthChallenge c, String envelope) async {
+    _check(epoch);
+    final started = _now();
+    if (c.expiresAt <= _seconds) throw unavailable;
+    final response = await _client.exchange(c.purpose, envelope);
+    _check(epoch);
+    return (response, c, started);
+  }
+
+  Future<(AuthGrant, AuthChallenge, DateTime)> _recover(
+      int epoch, AuthOperation original) async {
+    final saved = _original!;
+    final old = original.toJson();
+    final prior = old['approval_id'] ?? old['request_id'];
+    Future<(AuthGrant, AuthChallenge, DateTime)> attempt(
+        {bool denialOnly = false}) async {
+      final op = _operation(AuthPurpose.recover, {
+        'original_op_id': original.id,
+        if (prior != null) 'prior_approval_id': prior,
+      });
+      await _patch(epoch, {}, recovery: op);
+      final c = await _challenge(epoch, op);
+      final changes = {
+        AuthPurpose.rotate,
+        AuthPurpose.portalConsent,
+        AuthPurpose.portalReplace
+      }.contains(original.purpose);
+      if (c.generation != saved.generation &&
+          !(changes &&
+              saved.generation > 0 &&
+              c.generation == saved.generation + 1)) {
+        throw invalidProof;
+      }
+      final envelope = await _envelope(epoch, c, op, denialOnly: denialOnly);
+      final result = await _send(epoch, c, envelope);
+      if (denialOnly) throw invalidProof;
+      return result;
+    }
+
+    try {
+      return await attempt();
+    } on GrantFailure catch (failure) {
+      if (failure.status != AuthStatus.proofInvalid) rethrow;
+    }
+    if (saved.provider == AuthProvider.android &&
+        original.purpose == AuthPurpose.rotate &&
+        _state!.provider == AuthProvider.android) {
+      try {
+        await attempt(denialOnly: true);
+      } on GrantFailure catch (failure) {
+        if (failure.status != AuthStatus.proofInvalid) rethrow;
+      }
+    }
+    final attempts = _journal['attempts'] as int;
+    final sameLogin = !_personalExchange ||
+        portal.uploadSession != null &&
+            portal.uploadSession ==
+                (_journal['pendingSession'] ?? _journal['session']);
+    if (sameLogin &&
+        _seconds < saved.expiresAt &&
+        attempts < 5 &&
+        (_journal['codeUntil'] == null ||
+            _seconds < (_journal['codeUntil'] as int))) {
+      // A refusal of this exact replay is not evidence of a committed
+      // replacement. Only a successful lookup can resolve the proposal.
+      await _patch(epoch, {'attempts': attempts + 1}, clearRecovery: true);
+      return _send(epoch, saved, _journal['envelope'] as String);
+    }
+    await _discardExpired(epoch);
+    throw unavailable;
+  }
+
+  Future<String> _envelope(int epoch, AuthChallenge c, AuthOperation op,
+      {bool denialOnly = false}) async {
+    _check(epoch);
+    final state = _state!;
+    final method = _method;
+    final fields = <String, Object>{
+      ..._client.fields(op, method, state.installId),
+      'challenge_id': c.challengeId,
+      'nonce': c.nonce,
+    };
+    if (method == AuthProvider.android) {
+      fields.addAll(await AndroidProof(keys: _keys).prepare(
+          store: store,
+          challenge: c,
+          now: () => _clock(epoch),
+          recoverUnsupported: denialOnly));
+    } else {
+      final key = await _keys.readRequestKey(store.audience,
+          state.proposedRequestKeyAlias ?? state.requestKeyAlias);
+      _check(epoch);
+      fields['jwk'] = key.jwk.toJson();
+      if (method == AuthProvider.apple) {
+        final previous = op.purpose == AuthPurpose.rotate
+            ? await _keys.readRequestKey(store.audience, state.requestKeyAlias)
+            : null;
+        fields.addAll(await AppleProof(keys: _keys).prepare(
+            challenge: c,
+            operation: op,
+            key: key,
+            apple: AppleKeyInfo(state.appleKeyAlias!, state.appleKeyId!),
+            previous: previous,
+            now: () => _clock(epoch)));
+      } else {
+        final bytes = c.evidenceBytes(op, key.jwk);
+        fields['signature'] = authBase64Url(await _keys.sign(key.alias, bytes,
+            purpose: SignaturePurpose.enrollment));
+        _check(epoch);
+        if (op.purpose == AuthPurpose.rotate) {
+          fields['old_signature'] = authBase64Url(await _keys.sign(
+              state.requestKeyAlias, bytes,
+              purpose: SignaturePurpose.rotationPrevious));
+        }
+        if (op.purpose != AuthPurpose.recover &&
+            state.journal['code'] != null) {
+          final pair = PendingPkce.fromJson(
+              jsonDecode(state.journal['pair'] as String))!;
+          fields['consent_code'] = state.journal['code']!;
+          fields['code_verifier'] = pair.verifier;
+        }
+      }
+    }
+    _check(epoch);
+    return jsonEncode(fields);
+  }
+}

@@ -113,6 +113,10 @@ actor InstallationKeys {
     let kind = try site.kind(alias)
     let base: Set<String> = ["audience","environment","alias"]
     switch method {
+    case "readRequestKey":
+      try args.fields(base)
+      try requireInstallation(kind == "request")
+      return ["alias": alias, "jwk": try key(alias, reading: site).info.jwk] as InstallationFields
     case "createRequestKey", "createRecordingKey":
       try args.fields(base)
       try requireInstallation(kind == (method == "createRequestKey" ? "request" : "recording"))
@@ -186,7 +190,8 @@ actor InstallationKeys {
 
   // A durable witness distinguishes key loss from a creation interrupted after
   // the system stored the key. Never regenerate a confirmed alias in place.
-  private func key(_ alias: String, createFor site: InstallationSite? = nil) throws -> (info: KeyInfo, key: SecKey) {
+  private func key(_ alias: String, createFor site: InstallationSite? = nil,
+                   reading: InstallationSite? = nil) throws -> (info: KeyInfo, key: SecKey) {
     let marker = try vault.installation()
     let tag = marker + "." + alias
     let witness = try vault.read(alias)
@@ -197,6 +202,11 @@ actor InstallationKeys {
           state["approval_id"] == nil && state["apple_key_alias"] == nil)
       }
       privateKey = try vault.key(tag, create: true)
+    }
+    if privateKey == nil, let reading, let state = try current(reading),
+       state["request_key_alias"] as? String == alias,
+       state["install_id"] != nil || state["request_id"] != nil {
+      throw InstallationFailure.missing
     }
     guard let privateKey else { throw InstallationFailure.denied }
     let info = try KeyInfo(alias: alias, key: privateKey)
@@ -216,7 +226,8 @@ actor InstallationKeys {
     let hash = bytes.installationHash
     var context: SignedContext?
     if purpose == "request_proof" {
-      try requireInstallation(!local)
+      guard !local, let state = try current(site), state["install_id"] != nil,
+            state["request_key_alias"] as? String == alias else { throw InstallationFailure.denied }
       try site.validateProof(bytes, jwk: info.jwk)
     } else {
       let value = try site.control(bytes)
@@ -266,9 +277,7 @@ actor InstallationKeys {
           context = pending
         } else {
           try requireInstallation(!local && action != "first_binding" && thumbprint == info.thumbprint)
-          if value["provider"] as? String == "app_attest" || action == "rotate" {
-            context = try exchange(site, marker: marker, alias: alias, value: value)
-          }
+          context = try exchange(site, marker: marker, alias: alias, value: value)
         }
       default: throw InstallationFailure.denied
       }
@@ -302,9 +311,11 @@ actor InstallationKeys {
     let operation: InstallationFields
     if recovering {
       guard let recovery = state["recovery_operation"] as? InstallationFields,
-            recovery["prior_approval_id"] == nil else { throw InstallationFailure.denied }
+            recovery["prior_approval_id"] as? String ==
+              (original["approval_id"] ?? original["request_id"]) as? String else { throw InstallationFailure.denied }
       operation = recovery
     } else {
+      try requireInstallation(state["recovery_operation"] == nil)
       operation = original
     }
     let canonical = try JSONSerialization.data(withJSONObject: operation, options: [.sortedKeys, .withoutEscapingSlashes])
@@ -313,20 +324,31 @@ actor InstallationKeys {
     let generation = try state.number("generation")
     let challenged = try value.number("generation")
     let currentAlias = try state.text("request_key_alias")
+    try requireInstallation(challenged >= generation)
+    if let reference = original["approval_id"] as? String {
+      try requireInstallation(reference == (state["approval_id"] ?? state["request_id"]) as? String)
+    }
+    if let reference = original["request_id"] as? String {
+      try requireInstallation(reference == state["request_id"] as? String)
+    }
     var initial = false
     switch role {
     case "create":
       try requireInstallation(try (purpose == "enroll" || recovering) && generation == 0 &&
-        alias == currentAlias && provider == state.text("provider"))
+        alias == currentAlias && provider == "app_attest" && provider == state.text("provider"))
       initial = !recovering
     case "refresh":
       // A server-side revoke and restore advances generation without rotating K.
       try requireInstallation(try (purpose == "renew" || recovering) && generation > 0 &&
         challenged >= generation && alias == currentAlias && provider == state.text("provider") &&
-        original["approval_id"] == nil)
+        (original["approval_id"] != nil) == (provider == "portal"))
+    case "authorize", "reauthorize", "replace", "collect":
+      let purposes = ["authorize": "portal_consent", "reauthorize": "portal_reauth",
+                      "replace": "portal_replace", "collect": "collect"]
+      try requireInstallation((purpose == purposes[role] || recovering) && alias == currentAlias &&
+        provider == "portal" && (role != "reauthorize" || (generation > 0) == (original["approval_id"] != nil)))
     case "rotate":
       try requireInstallation(try (purpose == "rotate" || recovering) && generation > 0 &&
-        (challenged == generation || (recovering && challenged == generation + 1)) &&
         state.text("proposed_request_key_alias") == alias)
       // Recovery proves the proposed key against the original operation ID.
       // A committed rotation may already have retired the previous key.
@@ -346,6 +368,27 @@ actor InstallationKeys {
     if provider == "app_attest" {
       guard let apple else { throw InstallationFailure.denied }
       try requireInstallation(try appleSite(site, alias: apple) == marker)
+    }
+    // Preserve the generation actually signed, even when restoration
+    // advanced it beyond the last confirmed installation snapshot.
+    let witness = try "operation." + account(site)
+    let inputs = try [marker, currentAlias, alias, provider, value.text("requested_scope"),
+      value.text("install_id_or_empty"), apple ?? "", original.text("op_id")]
+    let digest = try (JSONSerialization.data(withJSONObject: original, options: .sortedKeys) + JSONEncoder().encode(inputs)).installationHash.installationB64
+    let previous = try vault.read(witness)
+    let prefix = digest + "."
+    if recovering {
+      guard let previous, let saved = String(data: previous, encoding: .utf8), saved.hasPrefix(prefix),
+            let signed = Int(saved.dropFirst(prefix.count)) else { throw InstallationFailure.denied }
+      let advance = signed > 0 && ["rotate", "authorize", "replace"].contains(role)
+      try requireInstallation(challenged == signed || (advance && challenged == signed + 1))
+    } else {
+      let data = Data((prefix + String(challenged)).utf8)
+      if let previous, String(decoding: previous, as: UTF8.self).hasPrefix(prefix) {
+        try requireInstallation(data == previous)
+      } else {
+        try vault.save(witness, data: data, replacing: previous != nil)
+      }
     }
     return try SignedContext(installation: marker, site: site.audience, purpose: purpose,
       provider: provider, expires: value.number("expires_at"), appleAlias: apple, requestAlias: alias,

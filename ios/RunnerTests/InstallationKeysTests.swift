@@ -232,6 +232,35 @@ final class InstallationKeysTests: XCTestCase {
               "request_key_thumbprint": digest(try json(jwk))])
   }
 
+  func testLookupAndPersonalRecoveryAfterRestore() async throws {
+    await failure { try await self.invoke("readRequestKey", ["alias": request]) }
+    XCTAssertTrue(vault.keys.isEmpty)
+    let jwk = try await create(request)
+    let read = try await result("readRequestKey", ["alias": request])
+    XCTAssertEqual(Set(read.keys), ["alias", "jwk"])
+    XCTAssertEqual(try json(XCTUnwrap(read["jwk"] as? Fields)), try json(jwk))
+    var original = createOp
+    original["action"] = "reauthorize"
+    original["approval_id"] = id
+    original["consent_id"] = id
+    var active: Fields = ["install_id": id, "generation": 1, "provider": "portal", "journal": "{}",
+      "request_key_alias": request, "approval_id": id, "pending_operation": original]
+    let prior = try state(active)
+    _ = try await invoke("replaceInstallationState", ["record": prior, "expected_record": NSNull()])
+    let bytes = try context(jwk, "portal_reauth", operation: original, generation: 3, provider: "portal")
+    _ = try await sign(bytes)
+    let recovery: Fields = ["action": "recover", "environment": "dev", "platform": "ios",
+      "op_id": "_7DBsfVuAYvKCrhMYCQ2Mg", "original_op_id": id, "prior_approval_id": id]
+    active["recovery_operation"] = recovery
+    _ = try await invoke("replaceInstallationState", ["record": state(active), "expected_record": prior])
+    bridge = makeBridge()
+    for generation in [1, 4] {
+      let wrong = try context(jwk, "recover", operation: recovery, generation: generation, provider: "portal")
+      await failure { try await self.sign(wrong) }
+    }
+    _ = try await sign(context(jwk, "recover", operation: recovery, generation: 3, provider: "portal"))
+  }
+
   func testKeyScopeAndNativeSignatures() async throws {
     await failure { try await self.invoke("createRequestKey", ["alias": request, "jwk": [:]]) }
     await failure { try await self.invoke("createRequestKey", ["alias": recording]) }
@@ -271,6 +300,7 @@ final class InstallationKeysTests: XCTestCase {
                                "generation": 1, "install_id": id])
     _ = try await invoke("replaceInstallationState", ["record": liveState, "expected_record": NSNull()])
     vault.keys.removeAll()
+    await failure(.missing) { try await self.invoke("readRequestKey", ["alias": request]) }
     vault.records[request] = nil
     bridge = makeBridge()
     await failure { try await self.create(request) }
@@ -344,6 +374,10 @@ final class InstallationKeysTests: XCTestCase {
     func proof(_ header: Data, _ body: Data) -> Data {
       Data((encoded(header) + "." + encoded(body)).utf8)
     }
+    await failure { try await self.sign(proof(header, json(claims)), "request_proof") }
+    let install = try state(["request_key_alias": request, "provider": "app_attest",
+                             "generation": 1, "install_id": id])
+    _ = try await invoke("replaceInstallationState", ["record": install, "expected_record": NSNull()])
     for path in ["/wardrive-api.php/auth", "/wardrive-api.php/devices", "/wardrive-api.php/wardrive",
                  "/wardrive-api.php/repeater", "/debug/submitdebug.php/request-upload",
                  "/debug/submitdebug.php/create-ticket", "/debug/submitdebug.php/upload/",
@@ -415,7 +449,7 @@ final class InstallationKeysTests: XCTestCase {
     var active: Fields = ["install_id": id, "generation": 1, "pending_operation": rotate,
                           "proposed_request_key_alias": next]
     try await saveAppleState(active)
-    let rotated = try context(proposed, "rotate", operation: rotate)
+    let rotated = try context(proposed, "rotate", operation: rotate, generation: 3)
     await failure { try await self.sign(self.context(old, "rotate", operation: rotate)) }
     _ = try await sign(rotated, "enrollment", next)
     _ = try await sign(rotated, "rotation_previous")
@@ -436,12 +470,16 @@ final class InstallationKeysTests: XCTestCase {
     active["recovery_operation"] = recovery
     try await saveAppleState(active)
     bridge = makeBridge()
-    let recover = try context(proposed, "recover", operation: recovery, generation: 2)
-    await failure { try await self.sign(self.context(old, "recover", operation: recovery, generation: 2)) }
+    let recover = try context(proposed, "recover", operation: recovery, generation: 4)
+    await failure { try await self.sign(self.context(old, "recover", operation: recovery, generation: 4)) }
     let substitute = String(next.dropLast()) + "g"
     let unrelated = try await create(substitute)
-    let substituted = try context(unrelated, "recover", operation: recovery, generation: 2)
+    let substituted = try context(unrelated, "recover", operation: recovery, generation: 4)
     await failure { try await self.sign(substituted, "enrollment", substitute) }
+    for generation in [1, 2, 5] {
+      let wrong = try context(proposed, "recover", operation: recovery, generation: generation)
+      await failure { try await self.sign(wrong, "enrollment", next) }
+    }
     _ = try await sign(recover, "enrollment", next)
     service.expectedHash = Data(SHA256.hash(data: recover))
     let resume: Fields = ["alias": apple, "hash": service.expectedHash, "initial": false]

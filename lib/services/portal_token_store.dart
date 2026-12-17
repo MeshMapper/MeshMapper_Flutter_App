@@ -4,6 +4,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../utils/debug_logger_io.dart';
 import '../utils/public_key.dart';
+import '../utils/pkce.dart';
+import 'app_auth/models.dart';
 import 'server_config.dart';
 
 /// The half-finished PKCE handshake for one sign-in attempt.
@@ -22,6 +24,21 @@ class PendingPkce {
     required this.state,
     required this.createdAt,
   });
+
+  /// Consent has its own state, verifier and ten-minute browser window.
+  /// The installation transaction persists this pair alongside the key.
+  factory PendingPkce.upload(DateTime now) => PendingPkce(
+        verifier: PkcePair.generate().verifier,
+        state: PkcePair.generate().verifier,
+        createdAt: now,
+      );
+
+  bool acceptsUpload(String nonce, DateTime now) {
+    authDecodeBase64Url(verifier, length: 32);
+    authDecodeBase64Url(state, length: 32);
+    return nonce == state && !now.isBefore(createdAt) &&
+        now.isBefore(createdAt.add(const Duration(minutes: 10)));
+  }
 
   Map<String, dynamic> toJson() => {
         'verifier': verifier,

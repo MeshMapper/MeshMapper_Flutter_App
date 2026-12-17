@@ -118,7 +118,7 @@ internal fun sealRecord(key: SecretKey, name: String, bytes: ByteArray): ByteArr
 
 internal fun openRecord(key: SecretKey, name: String, bytes: ByteArray): ByteArray =
     Cipher.getInstance("AES/GCM/NoPadding").run {
-        require(bytes.size in 28..65564)
+        require(bytes.size in 28..196636)
         init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 0, 12))
         updateAAD(name.toByteArray())
         doFinal(bytes, 12, bytes.size - 12)
@@ -160,7 +160,7 @@ private class AndroidInstallationVault(private val context: Context) : Installat
     override fun read(name: String): ByteArray? {
         val file = file(name)
         if (file.confirmedAbsent()) return null
-        if (file.length() !in 28L..65564L) throw IOException()
+        if (file.length() !in 28L..196636L) throw IOException()
         return openRecord(key(false), name, file.readBytes())
     }
 

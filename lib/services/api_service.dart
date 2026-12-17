@@ -12,6 +12,8 @@ import '../models/device_catalog.dart';
 import '../models/repeater.dart';
 import '../utils/debug_logger_io.dart';
 import '../utils/mvt_cells.dart';
+import 'app_auth/enrollment_client.dart';
+import 'app_auth/mapping_authorization.dart';
 import 'api_queue_service.dart' show altitudeLabelSummary;
 import 'border_loader.dart' show BorderAnswer;
 import 'meshcore/regional_carpeater_filter.dart';
@@ -157,6 +159,7 @@ class ApiService {
       _repeaterReadHolds = {};
 
   final http.Client _client;
+  final MappingAuthorization? installation;
   final NetworkStateSource _networkState;
   final Duration _deviceCatalogTimeout;
   final Duration _borderTimeout;
@@ -276,6 +279,7 @@ class ApiService {
   void Function(List<String> keys, String? error)? onRegionalCarpeaters;
 
   ApiService({
+    this.installation,
     http.Client? client,
     NetworkStateSource? networkState,
     Duration deviceCatalogTimeout = const Duration(seconds: 10),
@@ -290,7 +294,7 @@ class ApiService {
   /// Fetches the public model catalog without affecting session callbacks.
   Future<DeviceCatalog?> fetchDeviceCatalog() async {
     final stopwatch = Stopwatch()..start();
-    final payload = <String, dynamic>{'key': apiKey, 'action': 'list'};
+    final payload = <String, dynamic>{if (installation == null) 'key': apiKey, 'action': 'list'};
     final deadline = _now().add(_deviceCatalogTimeout);
     try {
       final response = await _send(
@@ -342,6 +346,7 @@ class ApiService {
     required String appVersion,
     String? firmwareVersion,
   }) async {
+    if (installation != null) return null;
     final payload = <String, dynamic>{
       'key': apiKey,
       'action': 'report_unknown',
@@ -548,6 +553,10 @@ class ApiService {
     Map<String, dynamic>? request,
     dynamic response,
   }) {
+    if (installation != null) {
+      debugLog('[API] $method $endpoint HTTP $statusCode');
+      return;
+    }
     final durationSec =
         (stopwatch.elapsedMilliseconds / 1000).toStringAsFixed(2);
 
@@ -624,7 +633,7 @@ class ApiService {
         'accuracy_m': accuracyMeters,
         'ver': appVersion,
         'timestamp': timestamp,
-        'key': apiKey,
+        if (installation == null) 'key': apiKey,
         // The radio preset picks which of the zone's preset rows answers
         // slots_max and flood_disabled. Without it the server uses the `*` row.
         if (radioFreq != null) 'radio_freq': radioFreq,
@@ -643,7 +652,7 @@ class ApiService {
 
       stopwatch.stop();
 
-      if (response.statusCode != 200) {
+      if (installation == null && response.statusCode != 200) {
         debugError(
             '[API] /wardrive-api.php/status returned HTTP ${response.statusCode}');
         debugError(
@@ -708,7 +717,7 @@ class ApiService {
         'lng': lon,
         'ver': appVersion,
         'timestamp': timestamp,
-        'key': apiKey,
+        if (installation == null) 'key': apiKey,
       };
 
       Future<http.Response> post() async {
@@ -827,7 +836,7 @@ class ApiService {
     final stopwatch = Stopwatch()..start();
     try {
       final payload = <String, dynamic>{
-        'key': apiKey,
+        if (installation == null) 'key': apiKey,
         'reason': reason,
       };
 
@@ -900,7 +909,9 @@ class ApiService {
       final authTimeout = _networkState.current.isConstrained
           ? const Duration(seconds: 30)
           : const Duration(seconds: 10);
-      final response = await _send(
+      final response = installation != null
+          ? await installation!.post('auth', payload, stillCurrent: shouldStoreSession)
+          : await _send(
         'POST /wardrive-api.php/auth',
         () => _client
             .post(
@@ -913,7 +924,7 @@ class ApiService {
 
       stopwatch.stop();
 
-      if (response.statusCode != 200) {
+      if (installation == null && response.statusCode != 200) {
         debugError(
             '[API] /wardrive-api.php/auth returned HTTP ${response.statusCode}');
         debugError('[API]   Response body: ${_redactBodyForLog(response.body)}');
@@ -1230,7 +1241,7 @@ class ApiService {
     try {
       final autoMode = currentAutoMode?.call();
       final payload = {
-        'key': apiKey,
+        if (installation == null) 'key': apiKey,
         'session_id': _sessionId,
         'data': entries,
         if (autoMode != null) 'auto_mode': autoMode,
@@ -1244,7 +1255,9 @@ class ApiService {
           )
           .timeout(const Duration(seconds: 30));
 
-      final response = await _send(
+      final response = installation != null
+          ? await installation!.post('wardrive', payload, stillCurrent: () => payload['session_id'] == _sessionId)
+          : await _send(
         'POST /wardrive-api.php/wardrive',
         () => post(payload),
         // Auth may change while a stale socket is failing. Recheck both
@@ -1268,7 +1281,7 @@ class ApiService {
 
       stopwatch.stop();
 
-      if (response.statusCode != 200) {
+      if (installation == null && response.statusCode != 200) {
         debugError(
             '[API] /wardrive-api.php/wardrive returned HTTP ${response.statusCode}');
         debugError(
@@ -1315,6 +1328,8 @@ class ApiService {
       }
 
       return data;
+    } on GrantFailure {
+      return {'success': false, 'reason': 'upload_paused'};
     } catch (e) {
       stopwatch.stop();
       debugError('[API] POST /wardrive-api.php/wardrive failed: $e');
@@ -1340,7 +1355,7 @@ class ApiService {
     try {
       final autoMode = currentAutoMode?.call();
       final payload = <String, dynamic>{
-        'key': apiKey,
+        if (installation == null) 'key': apiKey,
         'session_id': _sessionId,
         'heartbeat': true,
         if (autoMode != null) 'auto_mode': autoMode,
@@ -1354,7 +1369,9 @@ class ApiService {
         };
       }
 
-      final response = await _send(
+      final response = installation != null
+          ? await installation!.post('wardrive', payload, stillCurrent: () => payload['session_id'] == _sessionId)
+          : await _send(
         'POST /wardrive-api.php/wardrive (heartbeat)',
         () => _client
             .post(
@@ -1367,7 +1384,7 @@ class ApiService {
 
       stopwatch.stop();
 
-      if (response.statusCode != 200) {
+      if (installation == null && response.statusCode != 200) {
         debugError(
             '[API] /wardrive-api.php/wardrive (heartbeat) returned HTTP ${response.statusCode}');
         debugError(
@@ -1860,6 +1877,7 @@ class ApiService {
   /// the previous server may be used on the new one: the session, its zone
   /// policy, the per-host read holds and the region's CARpeater list all go.
   void resetForServerChange() {
+    installation?.reset();
     _clearSession();
     _repeaterReadHolds.clear();
     _regionalCarpeaters = const [];
@@ -2134,6 +2152,7 @@ class ApiService {
       // same field before its first await).
       final sentSessionId = _sessionId;
       final result = await submitWardriveData(pings);
+      if (result?['reason'] == 'upload_paused') return UploadResult.held;
 
       if (result == null) {
         debugError('[API] Upload batch failed: no response');
@@ -2440,12 +2459,14 @@ class ApiService {
     final stopwatch = Stopwatch()..start();
     try {
       final payload = {
-        'key': apiKey,
+        if (installation == null) 'key': apiKey,
         'session_id': sessionId,
         'data': entries,
       };
 
-      final response = await _send(
+      final response = installation != null
+          ? await installation!.post('wardrive', payload)
+          : await _send(
         'POST /wardrive-api.php/wardrive (offline)',
         () => _client
             .post(
@@ -2458,7 +2479,7 @@ class ApiService {
 
       stopwatch.stop();
 
-      if (response.statusCode != 200) {
+      if (installation == null && response.statusCode != 200) {
         debugError(
             '[API] /wardrive-api.php/wardrive (offline) returned HTTP ${response.statusCode}');
         debugError(
@@ -2493,6 +2514,8 @@ class ApiService {
 
       // Do NOT update shared _sessionExpiresAt or schedule heartbeat
       return data;
+    } on GrantFailure {
+      return {'success': false, 'reason': 'upload_paused'};
     } catch (e) {
       stopwatch.stop();
       debugError('[API] POST /wardrive-api.php/wardrive (offline) failed: $e');
@@ -2511,6 +2534,7 @@ class ApiService {
 
     try {
       final result = await submitWardriveDataWithSessionId(pings, sessionId);
+      if (result?['reason'] == 'upload_paused') return UploadResult.held;
 
       if (result == null) {
         debugError('[API] Offline upload batch failed: no response');

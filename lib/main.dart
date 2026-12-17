@@ -13,6 +13,8 @@ import 'debug/store_capture.dart';
 import 'models/noise_floor_session.dart';
 import 'providers/app_state_provider.dart';
 import 'screens/main_scaffold.dart';
+import 'screens/settings/account_settings_page.dart';
+import 'widgets/verification_dialog.dart';
 import 'services/bluetooth/bluetooth_service.dart';
 import 'services/bluetooth/mobile_bluetooth.dart';
 import 'services/bluetooth/web_bluetooth.dart';
@@ -343,6 +345,8 @@ class _ThemedApp extends StatefulWidget {
 }
 
 class _ThemedAppState extends State<_ThemedApp> {
+  final _navigator = GlobalKey<NavigatorState>();
+
   @override
   Widget build(BuildContext context) {
     return Consumer<AppStateProvider>(
@@ -355,7 +359,18 @@ class _ThemedAppState extends State<_ThemedApp> {
 
         final isDarkMode = effectiveThemeMode == 'dark';
 
+        appState.verificationPrompt = (failure, allowOffline, update) async {
+          final navigator = _navigator.currentState;
+          final overlay = navigator?.overlay;
+          if (navigator == null || overlay == null || !mounted) return null;
+          return showVerificationDialog(overlay.context, failure,
+              allowOffline: allowOffline, update: update,
+              account: () => navigator.push(MaterialPageRoute<void>(
+                  builder: (_) => const AccountSettingsPage())));
+        };
+
         return MaterialApp(
+          navigatorKey: _navigator,
           title: 'MeshMapper',
           builder: (context, child) {
             return MediaQuery(

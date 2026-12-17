@@ -4,7 +4,7 @@ import Foundation
 typealias InstallationFields = [String: Any]
 
 enum InstallationFailure: String, Error {
-  case unavailable, unsupported, denied, locked
+  case unavailable, unsupported, denied, locked, missing
 }
 
 func requireInstallation(_ condition: Bool) throws {
@@ -125,7 +125,7 @@ private let operationInputs: [String: (Set<String>, Set<String>)] = [
 extension InstallationSite {
   /// Validate both the stored and proposed v1 records before a compare-and-replace.
   func validateRecord(_ data: Data) throws -> InstallationFields? {
-    try requireInstallation(data.count <= 65536)
+    try requireInstallation(data.count <= 196608)
     let envelope = try object(data)
     try envelope.fields(["version", "environment", "audience", "installation"])
     try requireInstallation(try envelope.number("version") == 1 &&
@@ -135,7 +135,8 @@ extension InstallationSite {
     try state.fields(["request_key_alias", "provider", "generation"],
                      optional: ["install_id", "request_id", "approval_id", "apple_key_alias",
                                 "apple_key_id", "pending_operation", "proposed_request_key_alias",
-                                "recovery_operation"])
+                                "recovery_operation", "journal"])
+    if state["journal"] != nil { _ = try state.text("journal") }
     try requireInstallation(try kind(state.text("request_key_alias")) == "request" &&
       ["portal", "app_attest"].contains(state.text("provider")) &&
       (state.number("generation") > 0) == (state["install_id"] != nil))

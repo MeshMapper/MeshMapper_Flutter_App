@@ -30,6 +30,10 @@ import '../models/repeater.dart';
 import '../models/map_view_state.dart';
 import '../models/user_preferences.dart';
 import '../services/app_auth/auth_store.dart';
+import '../services/app_auth/enrollment_client.dart';
+import '../services/app_auth/grant_coordinator.dart';
+import '../services/app_auth/mapping_authorization.dart';
+import '../services/app_auth/models.dart';
 import '../services/airborne_release.dart';
 import '../services/api_queue_service.dart';
 import '../utils/coverage_refresh.dart';
@@ -1019,6 +1023,19 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   final ServerSettingsStore _serverSettingsStore = ServerSettingsStore();
   ServerSettings _serverSettings;
   AuthStore? _installationStore;
+  GrantCoordinator? _grants;
+  GrantCoordinator? get grants => _grants?.current == true ? _grants : null;
+  Future<StartChoice?> Function(GrantFailure, bool, StoreLink?)? verificationPrompt;
+  bool _verifying = false;
+  bool get verifying => _verifying;
+  bool _stoppingUploads = false;
+  AuthStatus? _lastUploadStatus;
+  bool get _hasUploadAccess => kIsWeb || grants != null &&
+      identical(grants, _authorizedBy) && grants!.authorityEpoch == _authorizedEpoch;
+  final SignedMappingPost? signedMappingPost;
+  int _verificationAttempt = 0;
+  int? _authorizedEpoch;
+  GrantCoordinator? _authorizedBy;
   int _installationLoadEpoch = 0;
 
   /// Installation state may be unavailable while public browsing and local
@@ -1521,6 +1538,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   AppStateProvider({
     required BluetoothService bluetoothService,
+    this.signedMappingPost,
     ServerSettings initialServerSettings = ServerSettings.live,
   }) : _serverSettings = initialServerSettings,
         _bluetoothService = bluetoothService {
@@ -4304,13 +4322,16 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _initialize() async {
     debugLog('[INIT] AppStateProvider initialization starting...');
-    unawaited(_reloadInstallationStore());
+    final installationReady = _reloadInstallationStore();
 
     // Generate or load device ID
     _deviceId = const Uuid().v4();
 
     // Initialize services
-    _apiService = ApiService();
+    _apiService = ApiService(
+      installation: kIsWeb ? null : MappingAuthorization(
+          () => grants, send: signedMappingPost),
+    );
     _apiQueueService = ApiQueueService(apiService: _apiService);
 
     // Initialize custom API forwarding service
@@ -4584,6 +4605,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // after this point (GPS restore, BLE listeners, auto-connect) matters more
     // than the portal lane.
     try {
+      await installationReady;
       await _portalAccountService.init();
     } catch (e) {
       debugWarn('[ACCOUNT] Init failed: ${e.runtimeType}');
@@ -5090,6 +5112,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     final serverRevision = ServerConfig.revision.value;
     final connection = _meshCoreConnection;
     bool superseded() => !_serverOperations.connectionCurrent(serverRevision) ||
+        !_hasUploadAccess ||
         authCallbackSuperseded(
           createdAtGeneration: generation,
           currentGeneration: _connectGeneration,
@@ -5539,18 +5562,27 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// Connect to a discovered device
   Future<void> connectToDevice(DiscoveredDevice device) async {
     final serverRevision = ServerConfig.revision.value;
+    final generation = _connectGeneration;
+    final attempt = _verificationAttempt;
     if (!_serverOperations.connectionCurrent(serverRevision)) return;
-    if (_isConnecting) {
+    if (_isConnecting || _verifying) {
       debugLog('[APP] Connection already in progress, ignoring duplicate tap');
       return;
     }
     if (_refuseConnectIfAirborne()) return;
     if (await _refuseConnectIfImprecise('BLE', serverRevision)) return;
-    if (_isDisposed || _isConnecting ||
+    if (_isDisposed || _isConnecting || generation != _connectGeneration ||
+        attempt != _verificationAttempt ||
         !_serverOperations.beginConnection(serverRevision)) {
       return;
     }
     try {
+      if (!await _authorizeConnection(serverRevision) ||
+          _isDisposed || _isConnecting || generation != _connectGeneration ||
+          !_serverOperations.connectionCurrent(serverRevision) ||
+          (!offlineMode && !_hasUploadAccess)) {
+        return;
+      }
       await _connectBle(device, serverRevision);
     } finally {
       _serverOperations.finishConnection();
@@ -5810,18 +5842,27 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// Connect to a MeshCore device via TCP.
   Future<void> connectViaTcp(String host, int port) async {
     final serverRevision = ServerConfig.revision.value;
+    final generation = _connectGeneration;
+    final attempt = _verificationAttempt;
     if (!_serverOperations.connectionCurrent(serverRevision)) return;
-    if (_isConnecting) {
+    if (_isConnecting || _verifying) {
       debugLog('[APP] Connection already in progress, ignoring duplicate tap');
       return;
     }
     if (_refuseConnectIfAirborne()) return;
     if (await _refuseConnectIfImprecise('TCP', serverRevision)) return;
-    if (_isDisposed || _isConnecting ||
+    if (_isDisposed || _isConnecting || generation != _connectGeneration ||
+        attempt != _verificationAttempt ||
         !_serverOperations.beginConnection(serverRevision)) {
       return;
     }
     try {
+      if (!await _authorizeConnection(serverRevision) ||
+          _isDisposed || _isConnecting || generation != _connectGeneration ||
+          !_serverOperations.connectionCurrent(serverRevision) ||
+          (!offlineMode && !_hasUploadAccess)) {
+        return;
+      }
       await _connectTcp(host, port);
     } finally {
       _serverOperations.finishConnection();
@@ -5990,18 +6031,27 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// Connect to a MeshCore device via Android USB Serial (OTG).
   Future<void> connectViaUsb(Map<String, dynamic> usbDevice) async {
     final serverRevision = ServerConfig.revision.value;
+    final generation = _connectGeneration;
+    final attempt = _verificationAttempt;
     if (!_serverOperations.connectionCurrent(serverRevision)) return;
-    if (_isConnecting) {
+    if (_isConnecting || _verifying) {
       debugLog('[APP] Connection already in progress, ignoring duplicate tap');
       return;
     }
     if (_refuseConnectIfAirborne()) return;
     if (await _refuseConnectIfImprecise('USB', serverRevision)) return;
-    if (_isDisposed || _isConnecting ||
+    if (_isDisposed || _isConnecting || generation != _connectGeneration ||
+        attempt != _verificationAttempt ||
         !_serverOperations.beginConnection(serverRevision)) {
       return;
     }
     try {
+      if (!await _authorizeConnection(serverRevision) ||
+          _isDisposed || _isConnecting || generation != _connectGeneration ||
+          !_serverOperations.connectionCurrent(serverRevision) ||
+          (!offlineMode && !_hasUploadAccess)) {
+        return;
+      }
       await _connectUsb(usbDevice);
     } finally {
       _serverOperations.finishConnection();
@@ -6150,19 +6200,33 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     String? serialPortPath,
   }) async {
     final serverRevision = ServerConfig.revision.value;
-    if (_isConnecting) {
+    final generation = _connectGeneration;
+    final attempt = _verificationAttempt;
+    if (_isConnecting || _verifying) {
+      transport.dispose();
       debugLog('[APP] Connection already in progress, ignoring duplicate tap');
       return;
     }
-    if (_refuseConnectIfAirborne()) return;
+    if (_refuseConnectIfAirborne()) {
+      transport.dispose();
+      return;
+    }
     if (!_serverOperations.connectionCurrent(serverRevision) ||
         await _refuseConnectIfImprecise('serial', serverRevision) ||
-        _isDisposed || _isConnecting ||
+        _isDisposed || _isConnecting || generation != _connectGeneration ||
+        attempt != _verificationAttempt ||
         !_serverOperations.beginConnection(serverRevision)) {
       transport.dispose();
       return;
     }
     try {
+      if (!await _authorizeConnection(serverRevision) ||
+          _isDisposed || _isConnecting || generation != _connectGeneration ||
+          !_serverOperations.connectionCurrent(serverRevision) ||
+          (!offlineMode && !_hasUploadAccess)) {
+        transport.dispose();
+        return;
+      }
       await _connectPreparedTransport(transport, deviceId: deviceId,
           deviceName: deviceName, serialPortPath: serialPortPath);
     } finally {
@@ -8443,6 +8507,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     bool flushQueue = false,
   }) async {
     _siriGpsStart.cancel();
+    if (_verifying) {
+      cancelVerification();
+    } else {
+      _verificationAttempt++;
+    }
     try {
       _finishLiveActivitySession();
       _invalidateLiveSessionRecovery();
@@ -10688,14 +10757,32 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         return (success: false, error: _modeSwitchError);
       }
 
+      final generation = _connectGeneration;
+      final revision = ServerConfig.revision.value;
+      bool current() => !_isDisposed && isConnected && offlineMode &&
+          generation == _connectGeneration &&
+          _serverOperations.connectionCurrent(revision);
       final zoneRefusal = await _goOnlineZonePreflight();
       if (zoneRefusal != null) {
         _modeSwitchError = zoneRefusal;
         return (success: false, error: _modeSwitchError);
       }
 
+      final access = await _verifyAccess(current: current, allowOffline: false);
+      if (!current() || access != StartChoice.online) {
+        _modeSwitchError = 'Still recording offline. Check upload access in Account settings.';
+        return (success: false, error: _modeSwitchError);
+      }
+
+      _authorizedBy = grants;
+      _authorizedEpoch = grants?.authorityEpoch;
+      bool stillAuthorized() => !_isDisposed && isConnected &&
+          generation == _connectGeneration && _hasUploadAccess &&
+          _serverOperations.connectionCurrent(revision);
+
       // 1. Gracefully stop auto-ping if running (waits for RX window to complete)
       await _stopAutoPingGracefully();
+      if (!stillAuthorized()) return (success: false, error: 'Upload access changed');
 
       // 2. Save accumulated offline pings as session file. The only save on
       //    this path: the stop above holds its own back so the file is written
@@ -10706,6 +10793,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
 
       // Clear offline mode before zone check so checkZoneStatus() doesn't skip the API call
+      if (!stillAuthorized()) return (success: false, error: 'Upload access changed');
       _preferences = _preferences.copyWith(offlineMode: false);
       _apiQueueService.offlineMode = false;
 
@@ -10737,6 +10825,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
       var result = await _apiService.requestAuth(
         reason: 'connect',
+        shouldStoreSession: stillAuthorized,
         publicKey: _devicePublicKey!,
         who: deviceName,
         appVersion: _appVersion,
@@ -10810,6 +10899,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
         final registerResult = await _apiService.requestAuth(
           reason: 'register',
+          shouldStoreSession: stillAuthorized,
           contactUri: contactUri,
           who: deviceName,
           appVersion: _appVersion,
@@ -10849,6 +10939,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
         result = registerResult;
       }
+
+      if (!stillAuthorized()) return (success: false, error: 'Upload access changed');
 
       // 5. Auth successful - update state
       switchSucceeded = true;
@@ -11202,9 +11294,13 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // Each network step and acknowledgement must still refer to the same
     // drive and server. Only our own persisted reordering changes the snapshot.
     var snapshot = session;
+    GrantCoordinator? owner;
+    int? epoch;
+    bool valid() => !_isDisposed && _serverOperations.uploadCurrent &&
+        identical(snapshot, _offlineSessionService.getSession(filename)) &&
+        (owner == null || identical(grants, owner) && epoch == owner.authorityEpoch);
     void checkUpload() {
-      if (!_serverOperations.uploadCurrent ||
-          !identical(snapshot, _offlineSessionService.getSession(filename))) {
+      if (!valid()) {
         throw const OfflineSessionChanged();
       }
     }
@@ -11219,6 +11315,12 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       debugLog('[OFFLINE] Session has no pings: $filename');
       return OfflineUploadResult.invalidSession;
     }
+
+    final access = await _verifyAccess(current: valid, allowOffline: false);
+    owner = grants;
+    epoch = owner?.authorityEpoch;
+    checkUpload();
+    if (access != StartChoice.online) return OfflineUploadResult.authFailed;
 
     // 2. Get device credentials from session, falling back to connected device
     var publicKey = session.devicePublicKey;
@@ -11280,6 +11382,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         accuracyMeters: _currentPosition?.accuracy,
         offlineMode: true,
         skipSessionStore: true,
+        shouldStoreSession: valid,
       );
       if (authResult != null) {
         break; // got a response (success OR a real rejection)
@@ -11335,6 +11438,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           accuracyMeters: _currentPosition?.accuracy,
           offlineMode: true,
           skipSessionStore: true,
+          shouldStoreSession: valid,
         );
 
         if (registerResult == null) {
@@ -11963,6 +12067,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     final from = ServerConfig.baseDomain;
 
     _installationLoadEpoch++;
+    _grants?.dispose();
+    _grants = null;
+    _authorizedBy = null;
     final previousStore = _installationStore;
     _installationStore = null;
     await previousStore?.close();
@@ -12025,6 +12132,92 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  void _onGrantChanged() {
+    if (_isDisposed) return;
+    final status = grants?.status;
+    final changed = status != _lastUploadStatus;
+    _lastUploadStatus = status;
+    if (changed && isConnected && !offlineMode && !_stoppingUploads &&
+        status != null && status != AuthStatus.verificationUnavailable &&
+        status != AuthStatus.rateLimited && status != AuthStatus.grantExpired) {
+      _stoppingUploads = true;
+      _apiService.disableHeartbeat();
+      unawaited(_stopAutoPingGracefully().catchError((Object _) {
+        debugWarn('[AUTH] Could not finish pausing the radio');
+      }).whenComplete(() => _stoppingUploads = false));
+      logError('Uploads paused. Check upload access in Account settings.',
+          severity: ErrorSeverity.warning, autoSwitch: false);
+    }
+    notifyListeners();
+  }
+
+  Future<StartChoice?> _verifyAccess({
+    required bool Function() current,
+    required bool allowOffline,
+    bool interactive = true,
+  }) async {
+    if (kIsWeb) return StartChoice.online;
+    Future<StartChoice?> prompt(GrantFailure failure) async {
+      if (!current() || !interactive) return null;
+      final update = failure.status == AuthStatus.updateRequired ||
+          failure.status == AuthStatus.buildBlocked
+          ? await _buildAppUpdateRequirement('Update required', null) : null;
+      if (!current()) return null;
+      return verificationPrompt?.call(failure, allowOffline, update?.link);
+    }
+    while (current()) {
+      if (grants == null) await _reloadInstallationStore();
+      if (!current()) return null;
+      final coordinator = grants;
+      if (coordinator != null) {
+        return coordinator.authorizeStart(prompt: prompt, current: current,
+            allowOffline: allowOffline);
+      }
+      final choice = await prompt(unavailable);
+      if (choice != StartChoice.retry) return choice;
+    }
+    return null;
+  }
+
+  void cancelVerification() {
+    _verificationAttempt++;
+    _verifying = false;
+    notifyListeners();
+  }
+
+  /// Acquire upload permission before touching a radio. A driver who
+  /// chose Offline Mode needs neither a credential nor a network request.
+  Future<bool> _authorizeConnection(int revision) async {
+    if (_verifying) return false;
+    if (kIsWeb || offlineMode) return true;
+    final attempt = ++_verificationAttempt;
+    final generation = _connectGeneration;
+    final reconnecting = _isAutoReconnecting;
+    bool current() => !_isDisposed && !_exitInProgress && !offlineMode &&
+        attempt == _verificationAttempt && generation == _connectGeneration &&
+        _isAutoReconnecting == reconnecting &&
+        _serverOperations.connectionCurrent(revision);
+    _verifying = true;
+    notifyListeners();
+    try {
+      final choice = await _verifyAccess(current: current,
+          allowOffline: !reconnecting, interactive: !reconnecting);
+      if (!current() || _refuseConnectIfAirborne()) return false;
+      if (choice == StartChoice.offline && !reconnecting) {
+        return _setOfflineModeSimple(true).success;
+      }
+      if (choice != StartChoice.online || grants == null) return false;
+      _authorizedBy = grants;
+      _authorizedEpoch = grants!.authorityEpoch;
+      return true;
+    } finally {
+      if (attempt == _verificationAttempt && !_isDisposed) {
+        _verifying = false;
+        notifyListeners();
+      }
+    }
+  }
+
   Future<void> _reloadInstallationStore() async {
     if (kIsWeb) return;
     final epoch = ++_installationLoadEpoch;
@@ -12032,13 +12225,33 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     final audience = ServerConfig.environment.audience;
     try {
       final store = await AuthStore.open(audience);
+      String build = _appVersion;
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        try {
+          final info = await PackageInfo.fromPlatform().timeout(const Duration(seconds: 2));
+          const stamp = String.fromEnvironment('APP_VERSION');
+          build = '${info.version}/${info.buildNumber}/$stamp/'
+              '${info.updateTime?.millisecondsSinceEpoch}';
+        } catch (_) {
+          // An unknown build must refresh Android evidence on the next launch.
+          build = const Uuid().v4();
+        }
+      }
       if (_isDisposed || epoch != _installationLoadEpoch ||
           revision != ServerConfig.revision.value) {
         await store.close();
         return;
       }
       final previous = _installationStore;
+      _grants?.dispose();
       _installationStore = store;
+      _grants = GrantCoordinator(
+        store: store,
+        platform: defaultTargetPlatform == TargetPlatform.iOS
+            ? AuthPlatform.ios : AuthPlatform.android,
+        portal: _portalAccountService,
+        build: build,
+      )..addListener(_onGrantChanged);
       await previous?.close();
     } on AuthStoreException catch (e) {
       debugWarn('[AUTH] Installation storage unavailable (${e.failure.name})');
@@ -16034,6 +16247,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _pingService?.dispose();
     _gpsService.dispose();
     _apiQueueService.dispose();
+    _grants?.dispose();
     unawaited(_installationStore?.close());
     _installationStore = null;
     _customApiService.dispose();
