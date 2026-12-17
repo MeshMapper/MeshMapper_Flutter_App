@@ -23,6 +23,8 @@ class InstallationState {
     this.appleKeyAlias,
     this.appleKeyId,
     this.pendingOperation,
+    this.proposedRequestKeyAlias,
+    this.recoveryOperation,
   });
 
   final String requestKeyAlias;
@@ -35,6 +37,11 @@ class InstallationState {
   final String? appleKeyId;
   final AuthOperation? pendingOperation;
 
+  /// Keep the current key and original operation until the grant commits.
+  /// A lost rotation reply is recovered with the proposed key.
+  final String? proposedRequestKeyAlias;
+  final AuthOperation? recoveryOperation;
+
   Map<String, Object> _toJson() => {
         'request_key_alias': requestKeyAlias,
         'provider': provider.wire,
@@ -46,6 +53,10 @@ class InstallationState {
         if (appleKeyId case final value?) 'apple_key_id': value,
         if (pendingOperation case final value?)
           'pending_operation': value.toJson(),
+        if (proposedRequestKeyAlias case final value?)
+          'proposed_request_key_alias': value,
+        if (recoveryOperation case final value?)
+          'recovery_operation': value.toJson(),
       };
 
   factory InstallationState._fromJson(Map<String, Object?> json) {
@@ -59,6 +70,8 @@ class InstallationState {
           'apple_key_alias',
           'apple_key_id',
           'pending_operation',
+          'proposed_request_key_alias',
+          'recovery_operation',
         }.contains(key))) {
       throw const FormatException('Unknown installation state');
     }
@@ -74,6 +87,11 @@ class InstallationState {
       approvalId: json['approval_id'] as String?,
       appleKeyAlias: json['apple_key_alias'] as String?,
       appleKeyId: json['apple_key_id'] as String?,
+      proposedRequestKeyAlias: json['proposed_request_key_alias'] as String?,
+      recoveryOperation: json['recovery_operation'] == null
+          ? null
+          : AuthOperation.fromJson(
+              (json['recovery_operation'] as Map).cast<String, Object?>()),
       pendingOperation: json['pending_operation'] == null
           ? null
           : AuthOperation.fromJson(
@@ -83,6 +101,30 @@ class InstallationState {
 
   void _check(ServerEnvironment server) {
     final request = NativeKeyAlias.parse(requestKeyAlias);
+    final original = pendingOperation;
+    if (proposedRequestKeyAlias case final value?) {
+      final proposed = NativeKeyAlias.parse(value);
+      if (proposed.server != server ||
+          proposed.kind != NativeKeyKind.request ||
+          value == requestKeyAlias ||
+          installId == null ||
+          original?.purpose != AuthPurpose.rotate) {
+        throw const FormatException('Invalid proposed request key');
+      }
+    }
+    if (recoveryOperation case final recovery?) {
+      if (original == null ||
+          original.purpose == AuthPurpose.recover ||
+          recovery.purpose != AuthPurpose.recover ||
+          recovery.environment != server.name ||
+          recovery.platform != original.platform ||
+          recovery.id == original.id ||
+          recovery.toJson()['original_op_id'] != original.id ||
+          original.purpose == AuthPurpose.rotate &&
+              proposedRequestKeyAlias == null) {
+        throw const FormatException('Invalid recovery checkpoint');
+      }
+    }
     final apple =
         appleKeyAlias == null ? null : NativeKeyAlias.parse(appleKeyAlias!);
     if (request.server != server ||

@@ -172,14 +172,17 @@ class NativeKeys {
     return signature;
   }
 
-  Future<Uint8List> appleEvidence(
-      String alias, Uint8List hash, bool initial) async {
+  Future<Uint8List> appleEvidence(String alias, Uint8List hash, bool initial,
+      {String? expectedKeyId}) async {
     final scoped = _parse(alias);
     if (scoped.kind != NativeKeyKind.apple || hash.length != 32) {
       throw const NativeKeyException(NativeKeyFailure.denied);
     }
-    final evidence = await _invoke<Uint8List>('appleEvidence', scoped,
-        {'hash': Uint8List.fromList(hash), 'initial': initial});
+    final evidence = await _invoke<Uint8List>('appleEvidence', scoped, {
+      'hash': Uint8List.fromList(hash),
+      'initial': initial,
+      if (expectedKeyId != null) 'apple_key_id': expectedKeyId,
+    });
     if (evidence.isEmpty) {
       throw const NativeKeyException(NativeKeyFailure.unavailable);
     }

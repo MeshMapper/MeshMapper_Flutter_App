@@ -82,12 +82,12 @@ class AppleProof {
     }
     if (initial) {
       checkContext();
-      proof['evidence'] =
-          authBase64Url(await _keys.appleEvidence(apple.alias, hash, true));
+      proof['evidence'] = authBase64Url(await _keys
+          .appleEvidence(apple.alias, hash, true, expectedKeyId: apple.keyId));
     }
     checkContext();
-    proof['assertion'] =
-        authBase64Url(await _keys.appleEvidence(apple.alias, hash, false));
+    proof['assertion'] = authBase64Url(await _keys
+        .appleEvidence(apple.alias, hash, false, expectedKeyId: apple.keyId));
     checkContext();
     return proof;
   }

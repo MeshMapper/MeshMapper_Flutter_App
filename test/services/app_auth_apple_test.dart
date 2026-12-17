@@ -41,6 +41,10 @@ void main() {
         stored = call.arguments['record'];
         return {'status': 'committed'};
       }
+      if (call.method == 'appleEvidence' &&
+          call.arguments['apple_key_id'] != apple.keyId) {
+        throw PlatformException(code: 'denied');
+      }
       return switch (call.method) {
         'readInstallationState' => stored == null
             ? {'status': 'absent'}
@@ -163,6 +167,26 @@ void main() {
     expect(received.map((call) => call.arguments['alias']),
         [key.alias, apple.alias, key.alias, apple.alias]);
     expect(received[1].arguments['hash'], isNot(received[3].arguments['hash']));
+  });
+
+  test('wrong well-formed Apple ID cannot produce an enrollment proof',
+      () async {
+    final fixture = fixtures['apple'];
+    await expectLater(
+        const AppleProof().prepare(
+          challenge: AuthChallenge.fromJson({
+            ...fixture['challenge'] as Map<String, dynamic>,
+            'audience': dev
+          }),
+          operation: AuthOperation.fromJson(fixture['operation']),
+          key: key,
+          apple: AppleKeyInfo(apple.alias, base64.encode(List.filled(32, 8))),
+          now: () => now,
+        ),
+        throwsA(isA<NativeKeyException>()
+            .having((e) => e.failure, 'failure', NativeKeyFailure.denied)));
+    expect(received.last.arguments['apple_key_id'],
+        base64.encode(List.filled(32, 8)));
   });
 
   test('before_first_unlock', () async {

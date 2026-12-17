@@ -134,7 +134,8 @@ extension InstallationSite {
     guard let state = envelope["installation"] as? InstallationFields else { throw InstallationFailure.denied }
     try state.fields(["request_key_alias", "provider", "generation"],
                      optional: ["install_id", "request_id", "approval_id", "apple_key_alias",
-                                "apple_key_id", "pending_operation"])
+                                "apple_key_id", "pending_operation", "proposed_request_key_alias",
+                                "recovery_operation"])
     try requireInstallation(try kind(state.text("request_key_alias")) == "request" &&
       ["portal", "app_attest"].contains(state.text("provider")) &&
       (state.number("generation") > 0) == (state["install_id"] != nil))
@@ -145,7 +146,8 @@ extension InstallationSite {
       try requireInstallation(try kind(state.text("apple_key_alias")) == "apple" &&
         validAppleID(state.text("apple_key_id")))
     }
-    if let pending = state["pending_operation"] {
+    for name in ["pending_operation", "recovery_operation"] {
+      guard let pending = state[name] else { continue }
       guard let op = pending as? InstallationFields, let action = op["action"] as? String,
             let (required, optional) = operationInputs[action],
             op["environment"] as? String == environment, op["platform"] as? String == "ios"
@@ -163,6 +165,19 @@ extension InstallationSite {
       if action == "rotate" {
         try requireInstallation(approval == (op["consent_id"] != nil) && (!approval || op["apple_attestation"] == nil))
       }
+    }
+    let op = state["pending_operation"] as? InstallationFields
+    if state["proposed_request_key_alias"] != nil {
+      let proposed = try state.text("proposed_request_key_alias")
+      try requireInstallation(try kind(proposed) == "request" && proposed != state.text("request_key_alias")
+        && state["install_id"] != nil && op?["action"] as? String == "rotate")
+    }
+    if let recovery = state["recovery_operation"] as? InstallationFields {
+      guard let op, op["action"] as? String != "recover", recovery["action"] as? String == "recover",
+            try recovery.text("original_op_id") == op.text("op_id"),
+            try recovery.text("op_id") != op.text("op_id"),
+            op["action"] as? String != "rotate" || state["proposed_request_key_alias"] != nil
+      else { throw InstallationFailure.denied }
     }
     return state
   }

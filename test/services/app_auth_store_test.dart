@@ -377,6 +377,48 @@ void main() {
             (error) => error.failure, 'failure', AuthStoreFailure.invalid)));
   });
 
+  test('rotation recovery preserves the original request and proposed key',
+      () async {
+    final storage = _Storage();
+    final store = await AuthStore.open(_dev, storage: storage);
+    final context = _json(_fixture['contexts']['apple_existing_a']);
+    final original = AuthOperation.fromJson(_json(context['operation']));
+    final prior = NativeKeyAlias.reserve(_dev, NativeKeyKind.request);
+    final proposed = NativeKeyAlias.reserve(_dev, NativeKeyKind.request);
+    final id = authBase64Url(List.filled(16, 8));
+    InstallationState rotation(String alias, String operationId) =>
+        InstallationState(
+            requestKeyAlias: prior,
+            provider: AuthProvider.apple,
+            installId: id,
+            generation: 1,
+            proposedRequestKeyAlias: alias,
+            pendingOperation: original,
+            recoveryOperation: AuthOperation.fromJson({
+              'action': 'recover',
+              'environment': 'dev',
+              'platform': 'ios',
+              'op_id': id,
+              'original_op_id': operationId,
+            }));
+    await expectLater(
+        store.replace(rotation(prior, original.id)), throwsFormatException);
+    await expectLater(
+        store.replace(rotation(proposed, id)), throwsFormatException);
+    await expectLater(
+        store.replace(rotation(
+            NativeKeyAlias.reserve(_live, NativeKeyKind.request), original.id)),
+        throwsFormatException);
+    await store.replace(rotation(proposed, original.id));
+    await store.close();
+    final reopened = await AuthStore.open(_dev, storage: storage);
+    expect(reopened.state?.requestKeyAlias, prior);
+    expect(reopened.state?.proposedRequestKeyAlias, proposed);
+    expect(reopened.state?.pendingOperation?.id, original.id);
+    expect(reopened.state?.recoveryOperation?.id, id);
+    await reopened.close();
+  });
+
   test('concurrent handles cannot replace a newer installation snapshot',
       () async {
     final storage = _Storage();

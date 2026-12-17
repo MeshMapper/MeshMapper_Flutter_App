@@ -14,8 +14,30 @@ private func installationStatus(_ status: OSStatus) -> InstallationFailure {
   }
 }
 
+/// Storage belongs to the running app, including personal builds. Only a
+/// simulator without an identifier prefix uses the platform default group.
+struct InstallationConfiguration {
+  let group: String?
+  let development: Bool
+  let official: Bool
+
+  init(bundle: String, group: String, mode: String?, simulator: Bool) throws {
+    guard bundle.range(of: #"^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+\z"#, options: .regularExpression) != nil
+    else { throw InstallationFailure.unavailable }
+    if simulator && group == bundle {
+      self.group = nil
+    } else {
+      guard group.range(of: #"^[A-Z0-9]{10}\."#, options: .regularExpression) != nil,
+            group.dropFirst(11) == bundle else { throw InstallationFailure.unavailable }
+      self.group = group
+    }
+    development = mode == "development"
+    official = !simulator && bundle == "net.meshmapper.app" && (development || mode == "production")
+  }
+}
+
 struct KeychainInstallationVault: InstallationVault {
-  let group: String
+  let group: String?
   let directory: URL
   var lookup = SecItemCopyMatching
   var remove = SecItemDelete
@@ -63,17 +85,29 @@ struct KeychainInstallationVault: InstallationVault {
   }
 
   private func query(_ service: String, _ account: String) -> [CFString: Any] {
-    [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: account,
-     kSecAttrAccessGroup: group, kSecAttrSynchronizable: false]
+    var item: [CFString: Any] = [
+      kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: account,
+      kSecAttrSynchronizable: false,
+    ]
+    item[kSecAttrAccessGroup] = group
+    return item
   }
 
   private var legacy: [CFString: Any] {
     query("flutter_secure_storage_service", "developer_server_api_key")
   }
 
-  func retired() throws -> Data? { try load(legacy) }
+  func retired() throws -> Data? {
+    if group != nil { return try load(legacy) }
+    // An unsigned simulator has no signed default group. The exact legacy
+    // account must be absent. Never fetch or delete an ambiguous match.
+    let status = lookup(legacy as CFDictionary, nil)
+    guard status == errSecItemNotFound else { throw installationStatus(status) }
+    return nil
+  }
 
   func deleteRetired() throws {
+    guard group != nil else { throw InstallationFailure.unavailable }
     let result = remove(legacy as CFDictionary)
     guard result == errSecSuccess || result == errSecItemNotFound else { throw installationStatus(result) }
   }
@@ -110,11 +144,12 @@ struct KeychainInstallationVault: InstallationVault {
   func key(_ tag: String, create: Bool) throws -> SecKey? {
     let label = Data(tag.utf8)
     if !create {
-      let query: [CFString: Any] = [
+      var query: [CFString: Any] = [
         kSecClass: kSecClassKey, kSecAttrKeyClass: kSecAttrKeyClassPrivate,
         kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrApplicationTag: label,
-        kSecAttrAccessGroup: group, kSecReturnRef: true, kSecMatchLimit: kSecMatchLimitOne,
+        kSecReturnRef: true, kSecMatchLimit: kSecMatchLimitOne,
       ]
+      query[kSecAttrAccessGroup] = group
       var result: CFTypeRef?
       let status = SecItemCopyMatching(query as CFDictionary, &result)
       if status == errSecItemNotFound { return nil }
@@ -127,10 +162,11 @@ struct KeychainInstallationVault: InstallationVault {
     guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
                                                        enclave ? .privateKeyUsage : [], &error)
     else { throw installationError(error?.takeRetainedValue()) }
-    let attributes: [CFString: Any] = [
-      kSecAttrIsPermanent: true, kSecAttrApplicationTag: label, kSecAttrAccessGroup: group,
+    var attributes: [CFString: Any] = [
+      kSecAttrIsPermanent: true, kSecAttrApplicationTag: label,
       kSecAttrAccessControl: access,
     ]
+    attributes[kSecAttrAccessGroup] = group
     var params: [CFString: Any] = [
       kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeySizeInBits: 256, kSecPrivateKeyAttrs: attributes,
     ]

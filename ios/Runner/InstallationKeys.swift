@@ -59,6 +59,10 @@ private struct SignedContext {
   let provider: String
   let expires: Int
   let appleAlias: String?
+  let requestAlias: String
+  let snapshot: Data
+  let revision: UInt64
+  let initial: Bool
   var previousSigned = false
 }
 
@@ -68,17 +72,20 @@ actor InstallationKeys {
   private let vault: InstallationVault
   private let attest: Attesting
   private let development: Bool
+  private let official: Bool
   private let now: () -> Int
+  private var revisions = [String: UInt64]()
   private var signing = [Data: SignedContext]()
   private var pendingApple = [String: AppleRecord]()
   private var occupied = false
   private var waiters = [CheckedContinuation<Void, Never>]()
 
-  init(vault: InstallationVault, attest: Attesting, development: Bool,
+  init(vault: InstallationVault, attest: Attesting, development: Bool, official: Bool,
        now: @escaping () -> Int = { Int(Date().timeIntervalSince1970) }) {
     self.vault = vault
     self.attest = attest
     self.development = development
+    self.official = official
     self.now = now
   }
 
@@ -124,10 +131,11 @@ actor InstallationKeys {
       let record = try await createAppleKey(alias: alias, site: site)
       return ["alias": alias, "apple_key_id": record.id]
     case "appleEvidence":
-      try args.fields(base.union(["hash","initial"]))
+      try args.fields(base.union(["hash","initial"]), optional: ["apple_key_id"])
       guard kind == "apple", let hash = args["hash"] as? Data, let flag = args["initial"] as? NSNumber,
             CFGetTypeID(flag) == CFBooleanGetTypeID() else { throw InstallationFailure.denied }
-      return try await appleEvidence(alias: alias, hash: hash, initial: flag.boolValue)
+      let expected = args["apple_key_id"] == nil ? nil : try args.text("apple_key_id")
+      return try await appleEvidence(alias: alias, hash: hash, initial: flag.boolValue, expected: expected)
     default: throw InstallationFailure.denied
     }
   }
@@ -154,6 +162,7 @@ actor InstallationKeys {
       try requireInstallation(try saved?.id == record.text("apple_key_id"))
     }
     try vault.save(name, data: replacement, replacing: existing != nil)
+    revisions[site.environment, default: 0] &+= 1
     return ["status": "committed"]
   }
 
@@ -221,7 +230,13 @@ actor InstallationKeys {
         if purpose == "recording_open" {
           try site.validateOpening(value, local: local, thumbprint: info.thumbprint)
           if let saved { try requireInstallation(saved == hash) }
-          else { try vault.save(name, data: hash, replacing: false) }
+          else {
+            if !local {
+              guard let state = try current(site), state["install_id"] != nil,
+                    state["request_key_alias"] as? String == alias else { throw InstallationFailure.denied }
+            }
+            try vault.save(name, data: hash, replacing: false)
+          }
         } else {
           try value.fields(["protocol","action","recording_id","opening_hash","chunks_hash","chunk_count"])
           try requireInstallation(try value.text("action") == "final" &&
@@ -245,16 +260,15 @@ actor InstallationKeys {
           guard !local, action == "rotate", thumbprint != info.thumbprint,
                 var pending = signing[hash], pending.installation == marker
           else { throw InstallationFailure.denied }
-          if let state = try current(site) {
-            try requireInstallation(try state.text("request_key_alias") == alias)
-          }
+          let state = try boundState(pending, site: site)
+          try requireInstallation(try state.text("request_key_alias") == alias && state["install_id"] != nil)
           pending.previousSigned = true
           context = pending
         } else {
           try requireInstallation(!local && action != "first_binding" && thumbprint == info.thumbprint)
-          context = try SignedContext(installation: marker, site: site.audience, purpose: action,
-                                      provider: value.text("provider"), expires: value.number("expires_at"),
-                                      appleAlias: current(site)?["apple_key_alias"] as? String)
+          if value["provider"] as? String == "app_attest" || action == "rotate" {
+            context = try exchange(site, marker: marker, alias: alias, value: value)
+          }
         }
       default: throw InstallationFailure.denied
       }
@@ -271,6 +285,77 @@ actor InstallationKeys {
       signing[hash] = context
     }
     return raw
+  }
+
+  // Pin the complete checkpoint, including both key roles, before the first
+  // Apple call. A rotate recovery uses the proposed key but keeps the old
+  // key current until the server confirms the new generation.
+  private func exchange(_ site: InstallationSite, marker: String, alias: String,
+                        value: InstallationFields) throws -> SignedContext {
+    let purpose = try value.text("purpose")
+    let provider = try value.text("provider")
+    guard let bytes = try vault.read(account(site)), let state = try site.validateRecord(bytes),
+          let original = state["pending_operation"] as? InstallationFields,
+          (state["install_id"] as? String ?? "") == value["install_id_or_empty"] as? String
+    else { throw InstallationFailure.denied }
+    let recovering = purpose == "recover"
+    let operation: InstallationFields
+    if recovering {
+      guard let recovery = state["recovery_operation"] as? InstallationFields,
+            recovery["prior_approval_id"] == nil else { throw InstallationFailure.denied }
+      operation = recovery
+    } else {
+      operation = original
+    }
+    let canonical = try JSONSerialization.data(withJSONObject: operation, options: [.sortedKeys, .withoutEscapingSlashes])
+    try requireInstallation(try value.text("operation_hash") == canonical.installationHash.installationB64)
+    let role = try original.text("action")
+    let generation = try state.number("generation")
+    let challenged = try value.number("generation")
+    let currentAlias = try state.text("request_key_alias")
+    var initial = false
+    switch role {
+    case "create":
+      try requireInstallation(try (purpose == "enroll" || recovering) && generation == 0 &&
+        alias == currentAlias && provider == state.text("provider"))
+      initial = !recovering
+    case "refresh":
+      // A server-side revoke and restore advances generation without rotating K.
+      try requireInstallation(try (purpose == "renew" || recovering) && generation > 0 &&
+        challenged >= generation && alias == currentAlias && provider == state.text("provider") &&
+        original["approval_id"] == nil)
+    case "rotate":
+      try requireInstallation(try (purpose == "rotate" || recovering) && generation > 0 &&
+        (challenged == generation || (recovering && challenged == generation + 1)) &&
+        state.text("proposed_request_key_alias") == alias &&
+        key(currentAlias).info.thumbprint == original.text("old_key_thumbprint"))
+      if provider == "app_attest" {
+        try requireInstallation(original["approval_id"] == nil)
+        initial = !recovering && original["apple_attestation"] != nil
+      } else {
+        try requireInstallation(try state.text("provider") == "portal" &&
+          state.text("approval_id") == original.text("approval_id"))
+      }
+    default: throw InstallationFailure.denied
+    }
+    let apple = state["apple_key_alias"] as? String
+    if provider == "app_attest" {
+      guard let apple else { throw InstallationFailure.denied }
+      try requireInstallation(try appleSite(site, alias: apple) == marker)
+    }
+    return try SignedContext(installation: marker, site: site.audience, purpose: purpose,
+      provider: provider, expires: value.number("expires_at"), appleAlias: apple, requestAlias: alias,
+      snapshot: bytes.installationHash, revision: revisions[site.environment, default: 0], initial: initial)
+  }
+
+  private func boundState(_ signed: SignedContext, site: InstallationSite) throws -> InstallationFields {
+    guard signed.revision == revisions[site.environment, default: 0],
+          try vault.installation() == signed.installation,
+          let bytes = try vault.read(account(site)), bytes.installationHash == signed.snapshot,
+          let state = try site.validateRecord(bytes),
+          (state["proposed_request_key_alias"] ?? state["request_key_alias"]) as? String == signed.requestAlias
+    else { throw InstallationFailure.denied }
+    return state
   }
 
   private func acquire() async {
@@ -311,6 +396,7 @@ actor InstallationKeys {
   }
 
   private func appleSite(_ site: InstallationSite, alias: String) throws -> String {
+    guard official else { throw InstallationFailure.unsupported }
     try requireInstallation(!development || site.environment == "dev")
     let marker = try vault.installation()
     guard attest.isSupported else { throw InstallationFailure.unsupported }
@@ -338,7 +424,7 @@ actor InstallationKeys {
     return record
   }
 
-  func appleEvidence(alias: String, hash: Data, initial: Bool) async throws -> Data {
+  func appleEvidence(alias: String, hash: Data, initial: Bool, expected: String? = nil) async throws -> Data {
     await acquire()
     defer { release() }
     guard hash.count == 32, let signed = signing[hash], signed.provider == "app_attest",
@@ -346,14 +432,14 @@ actor InstallationKeys {
     else { throw InstallationFailure.denied }
     let site = try InstallationSite(signed.site)
     try requireInstallation(try site.kind(alias) == "apple" && signed.installation == appleSite(site, alias: alias))
-    guard signed.appleAlias == alias, let state = try current(site),
-          state["apple_key_alias"] as? String == alias,
+    let state = try boundState(signed, site: site)
+    guard signed.appleAlias == alias, state["apple_key_alias"] as? String == alias,
           var record = try appleRecord(alias, installation: signed.installation),
-          state["apple_key_id"] as? String == record.id
+          state["apple_key_id"] as? String == record.id, expected == nil || expected == record.id
     else { throw InstallationFailure.denied }
     let data: Data
     if initial {
-      try requireInstallation(signed.purpose == "enroll" || signed.purpose == "rotate")
+      try requireInstallation(signed.initial)
       if let cached = record.attestation {
         try requireInstallation(record.hash == hash)
         return cached
@@ -364,12 +450,13 @@ actor InstallationKeys {
       record.attestation = data
       try saveApple(record, alias: alias, replacing: true)
     } else {
-      guard record.hash != nil, signed.purpose != "enroll" || record.hash == hash
+      guard record.hash != nil, !signed.initial || record.hash == hash
       else { throw InstallationFailure.denied }
       data = try await attest.generateAssertion(record.id, clientDataHash: hash)
     }
-    try requireInstallation(try signed.expires > now() && signed.installation == appleSite(site, alias: alias)
-      && current(site)?["apple_key_id"] as? String == record.id)
+    _ = try boundState(signed, site: site)
+    try requireInstallation(try signed.expires > now() &&
+      appleRecord(alias, installation: signed.installation)?.id == record.id)
     guard !data.isEmpty else { throw InstallationFailure.unavailable }
     return data
   }
@@ -379,15 +466,20 @@ actor InstallationKeys {
 extension InstallationKeys {
   private static let shared: InstallationKeys? = {
     let bundle = Bundle.main
-    guard bundle.bundleIdentifier == "net.meshmapper.app",
+    #if targetEnvironment(simulator)
+    let simulator = true
+    #else
+    let simulator = false
+    #endif
+    guard let identifier = bundle.bundleIdentifier,
           let group = bundle.object(forInfoDictionaryKey: "InstallationAccessGroup") as? String,
-          group.range(of: #"^[A-Z0-9]{10}\.net\.meshmapper\.app\z"#, options: .regularExpression) != nil,
-          let mode = bundle.object(forInfoDictionaryKey: "AppAttestEnvironment") as? String,
-          mode == "production" || mode == "development",
+          let config = try? InstallationConfiguration(bundle: identifier, group: group,
+            mode: bundle.object(forInfoDictionaryKey: "AppAttestEnvironment") as? String, simulator: simulator),
           let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
     else { return nil }
-    return InstallationKeys(vault: KeychainInstallationVault(group: group, directory: directory),
-                            attest: DCAppAttestService.shared, development: mode == "development")
+    return InstallationKeys(vault: KeychainInstallationVault(group: config.group, directory: directory),
+                            attest: DCAppAttestService.shared, development: config.development,
+                            official: config.official)
   }()
 
   private func requireExistingMarker() throws {

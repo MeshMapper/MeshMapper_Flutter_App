@@ -56,6 +56,8 @@ private final class MockAttest: Attesting {
   var attested = 0
   var counter = 0
   var failOnce = false
+  var onAttest: (() async throws -> Void)?
+  var onAssertion: (() async throws -> Void)?
   var busy = false
   var expectedHash = Data()
   var id: String { Data(repeating: UInt8(generated), count: 32).base64EncodedString() }
@@ -69,6 +71,7 @@ private final class MockAttest: Attesting {
   func attestKey(_ keyId: String, clientDataHash hash: Data) async throws -> Data {
     XCTAssertEqual(keyId, id)
     XCTAssertEqual(hash, expectedHash)
+    try await onAttest?()
     attested += 1
     if failOnce {
       failOnce = false
@@ -84,6 +87,7 @@ private final class MockAttest: Attesting {
     busy = true
     try await Task.sleep(nanoseconds: 2_000_000)
     busy = false
+    try await onAssertion?()
     counter += 1
     return Data([UInt8(counter)])
   }
@@ -116,7 +120,7 @@ final class InstallationKeysTests: XCTestCase {
   private lazy var bridge = makeBridge()
 
   private func makeBridge(development: Bool = false) -> InstallationKeys {
-    InstallationKeys(vault: vault, attest: service, development: development, now: { [unowned self] in self.now })
+    InstallationKeys(vault: vault, attest: service, development: development, official: true, now: { [unowned self] in self.now })
   }
 
   private func invoke(_ method: String, _ values: Fields = [:], on peer: InstallationKeys? = nil)
@@ -217,11 +221,14 @@ final class InstallationKeysTests: XCTestCase {
     return try XCTUnwrap(reply as? Data)
   }
 
-  private func context(_ jwk: Fields, _ purpose: String = "enroll") throws -> Data {
-    try json(["audience": origin, "purpose": purpose, "generation": purpose == "enroll" ? 0 : 1,
-              "install_id_or_empty": purpose == "enroll" ? "" : id, "requested_scope": "mapping",
-              "protocol": "mm-app-v1", "provider": "app_attest", "challenge_id": id,
-              "nonce": nonce, "expires_at": 150, "operation_hash": nonce,
+  private let createOp: Fields = ["action": "create", "environment": "dev", "platform": "ios", "op_id": id]
+
+  private func context(_ jwk: Fields, _ purpose: String = "enroll", operation: Fields? = nil,
+                       generation: Int? = nil, provider: String = "app_attest") throws -> Data {
+    try json(["audience": origin, "purpose": purpose, "generation": generation ?? (purpose == "enroll" ? 0 : 1),
+              "install_id_or_empty": purpose == "enroll" || generation == 0 ? "" : id, "requested_scope": "mapping",
+              "protocol": "mm-app-v1", "provider": provider, "challenge_id": id,
+              "nonce": nonce, "expires_at": 150, "operation_hash": digest(try json(operation ?? createOp)),
               "request_key_thumbprint": digest(try json(jwk))])
   }
 
@@ -234,19 +241,24 @@ final class InstallationKeysTests: XCTestCase {
     let reopened = try await create(request)
     XCTAssertEqual(try json(jwk), try json(reopened))
     let message = try context(jwk)
+    await failure { try await self.sign(message) }
+    let other = try await create(next)
+    let rotated = try context(other, "rotate")
+    await failure { try await self.sign(rotated, "enrollment", next) }
+    await failure { try await self.sign(rotated, "rotation_previous") }
+    _ = try await invoke("createAppleKey", ["alias": apple])
+    try await saveAppleState()
     let raw = try await sign(message)
     XCTAssertEqual(raw.count, 64)
     let der = try P256.Signing.ECDSASignature(rawRepresentation: raw).derRepresentation
-    let pub = try XCTUnwrap(SecKeyCopyPublicKey(XCTUnwrap(vault.keys.values.first)))
+    let pub = try XCTUnwrap(SecKeyCopyPublicKey(XCTUnwrap(vault.keys["first." + request])))
     XCTAssertTrue(SecKeyVerifySignature(pub, .ecdsaSignatureMessageX962SHA256, message as CFData,
                                        der as CFData, nil))
-    let other = try await create(next)
     await failure { try await self.sign(self.context(other)) }
+    await failure { try await self.sign(self.context(other), "enrollment", next) }
     await failure { try await self.sign(message, "rotation_previous") }
-    let rotated = try context(other, "rotate")
-    _ = try await sign(rotated, "enrollment", next)
-    _ = try await sign(rotated, "rotation_previous")
-    await failure { try await self.sign(rotated, "rotation_previous", next) }
+    await failure { try await self.sign(self.context(jwk, operation: ["action": "create"])) }
+    await failure { try await self.sign(self.context(jwk, "renew")) }
     await failure { try await self.sign(Data([239,187,191]) + message) }
     await failure { try await self.sign(message + Data([32])) }
     vault.keys.removeAll()
@@ -295,18 +307,31 @@ final class InstallationKeysTests: XCTestCase {
     opening["kind"] = "registered"
     opening["thumbprint"] = digest(try json(jwk))
     let registered = try json(opening)
-    _ = try await sign(registered, "recording_open")
-    final["opening_hash"] = digest(registered)
-    final["chunk_count"] = 1
-    _ = try await sign(json(final), "recording_final")
+    await failure { try await self.sign(registered, "recording_open") }
     let binding = try context(jwk, "first_binding")
     await failure { try await self.sign(binding, "first_binding", recording) }
     let install = try state(["request_key_alias": request, "provider": "app_attest",
                              "generation": 1, "install_id": id])
     _ = try await invoke("replaceInstallationState", ["expected_record": NSNull(), "record": install])
+    _ = try await sign(registered, "recording_open")
+    let other = try await create(next)
+    opening["thumbprint"] = digest(try json(other))
+    let notCurrent = try json(opening)
+    await failure { try await self.sign(notCurrent, "recording_open", next) }
     _ = try await sign(binding, "first_binding", recording)
     await failure { try await self.sign(binding, "first_binding", request) }
     await failure { try await self.sign(self.context(local, "first_binding"), "first_binding", recording) }
+
+    let updated = try state(["request_key_alias": next, "provider": "app_attest", "generation": 2, "install_id": id])
+    _ = try await invoke("replaceInstallationState", ["expected_record": install, "record": updated])
+    bridge = makeBridge()
+    opening["recording_id"] = "_7DBsfVuAYvKCrhMYCQ2Mg"
+    opening["thumbprint"] = digest(try json(jwk))
+    await failure { try await self.sign(json(opening), "recording_open") }
+    _ = try await sign(registered, "recording_open")
+    final["opening_hash"] = digest(registered)
+    final["chunk_count"] = 1
+    _ = try await sign(json(final), "recording_final")
   }
 
   func testPostAllowlistAndStrictJSON() async throws {
@@ -355,7 +380,7 @@ final class InstallationKeysTests: XCTestCase {
     try await saveAppleState()
     let hash = Data(SHA256.hash(data: bytes))
     service.expectedHash = hash
-    let initial: Fields = ["alias": apple, "hash": hash, "initial": true]
+    let initial: Fields = ["alias": apple, "hash": hash, "initial": true, "apple_key_id": service.id]
     await failure { try await self.invoke("appleEvidence", initial) }
     _ = try await sign(bytes)
     service.failOnce = true
@@ -366,7 +391,32 @@ final class InstallationKeysTests: XCTestCase {
     _ = try await invoke("appleEvidence", initial)
     XCTAssertEqual(service.attested, 2)
     _ = try await invoke("appleEvidence", ["alias": apple, "hash": hash, "initial": false])
-    let rotated = try await context(create(next), "rotate")
+    let old = try await create(request)
+    let lostCreate: Fields = ["action": "recover", "environment": "dev", "platform": "ios",
+                              "op_id": "_7DBsfVuAYvKCrhMYCQ2Mg", "original_op_id": id]
+    try await saveAppleState(["recovery_operation": lostCreate])
+    bridge = makeBridge()
+    let recovered = try context(old, "recover", operation: lostCreate, generation: 0)
+    _ = try await sign(recovered)
+    service.expectedHash = Data(SHA256.hash(data: recovered))
+    _ = try await invoke("appleEvidence", ["alias": apple, "hash": service.expectedHash, "initial": false])
+    var renewal = createOp
+    renewal["action"] = "refresh"
+    try await saveAppleState(["install_id": id, "generation": 1, "pending_operation": renewal])
+    let renew = try context(old, "renew", operation: renewal)
+    _ = try await sign(renew)
+    service.expectedHash = Data(SHA256.hash(data: renew))
+    let renewed: Fields = ["alias": apple, "hash": service.expectedHash, "initial": false, "apple_key_id": service.id]
+    _ = try await invoke("appleEvidence", renewed)
+    let proposed = try await create(next)
+    var rotate = createOp
+    rotate["action"] = "rotate"
+    rotate["old_key_thumbprint"] = digest(try json(old))
+    var active: Fields = ["install_id": id, "generation": 1, "pending_operation": rotate,
+                          "proposed_request_key_alias": next]
+    try await saveAppleState(active)
+    let rotated = try context(proposed, "rotate", operation: rotate)
+    await failure { try await self.sign(self.context(old, "rotate", operation: rotate)) }
     _ = try await sign(rotated, "enrollment", next)
     _ = try await sign(rotated, "rotation_previous")
     service.expectedHash = Data(SHA256.hash(data: rotated))
@@ -375,11 +425,25 @@ final class InstallationKeysTests: XCTestCase {
     async let one = invoke("appleEvidence", args, on: oldPeer)
     async let two = invoke("appleEvidence", args, on: oldPeer)
     _ = try await [one, two]
-    XCTAssertEqual(service.counter, 3)
+    XCTAssertEqual(service.counter, 5)
     XCTAssertEqual(service.generated, 1)
+    let recovery: Fields = ["action": "recover", "environment": "dev", "platform": "ios",
+                            "op_id": "_7DBsfVuAYvKCrhMYCQ2Mg", "original_op_id": id]
+    active["recovery_operation"] = recovery
+    try await saveAppleState(active)
+    bridge = makeBridge()
+    let recover = try context(proposed, "recover", operation: recovery, generation: 2)
+    await failure { try await self.sign(self.context(old, "recover", operation: recovery, generation: 2)) }
+    _ = try await sign(recover, "enrollment", next)
+    service.expectedHash = Data(SHA256.hash(data: recover))
+    let resume: Fields = ["alias": apple, "hash": service.expectedHash, "initial": false]
+    _ = try await invoke("appleEvidence", resume)
+    XCTAssertEqual(service.counter, 6)
     now = 150
-    await failure { try await self.invoke("appleEvidence", args) }
+    await failure { try await self.invoke("appleEvidence", resume) }
     now = 100
+    service.onAssertion = { [unowned self] in try await self.saveAppleState(["request_key_alias": next]) }
+    await failure { try await self.invoke("appleEvidence", resume) }
     vault.marker = "second"
     await failure { try await self.invoke("appleEvidence", initial) }
     await failure { try await self.invoke("createAppleKey", ["alias": apple]) }
@@ -409,10 +473,97 @@ final class InstallationKeysTests: XCTestCase {
     XCTAssertEqual(service.generated, 2)
   }
 
-  private func saveAppleState() async throws {
-    let record = try state(["request_key_alias": request, "provider": "app_attest",
-                            "generation": 0, "apple_key_alias": apple, "apple_key_id": service.id])
-    _ = try await invoke("replaceInstallationState", ["record": record, "expected_record": NSNull()])
+  private func saveAppleState(_ extra: Fields = [:]) async throws {
+    let defaults: Fields = ["request_key_alias": request, "provider": "app_attest", "pending_operation": createOp,
+                            "generation": 0, "apple_key_alias": apple, "apple_key_id": service.id]
+    let record = try state(defaults.merging(extra) { _, b in b })
+    let previous = try await result("readInstallationState")
+    let response = try await result("replaceInstallationState",
+                                    ["record": record, "expected_record": previous["record"] ?? NSNull()])
+    XCTAssertEqual(response["status"] as? String, "committed")
+  }
+
+  func testIdentityChangeDuringAttestation() async throws {
+    let bytes = try await context(create(request))
+    _ = try await create(next)
+    _ = try await invoke("createAppleKey", ["alias": apple])
+    try await saveAppleState()
+    _ = try await sign(bytes)
+    service.expectedHash = Data(SHA256.hash(data: bytes))
+    let initial: Fields = ["alias": apple, "hash": service.expectedHash, "initial": true]
+    let wrong = Data(repeating: 9, count: 32).base64EncodedString()
+    await failure { try await self.invoke("appleEvidence", initial.merging(["apple_key_id": wrong]) { _, b in b }) }
+    XCTAssertEqual(service.attested, 0)
+    service.onAttest = { [unowned self] in try await self.saveAppleState(["request_key_alias": next]) }
+    await failure { try await self.invoke("appleEvidence", initial) }
+    XCTAssertEqual(service.attested, 1)
+  }
+
+  func testStorageEligibilityIsIndependentOfOfficialBuild() async throws {
+    for (bundle, group, simulator) in [("net.meshmapper.app", "net.meshmapper.app", true),
+                                      ("org.example.personal", "SYNTHETIC0.org.example.personal", false)] {
+      let config = try InstallationConfiguration(bundle: bundle, group: group, mode: "production", simulator: simulator)
+      XCTAssertEqual(config.group, simulator ? nil : group)
+      let peer = InstallationKeys(vault: vault, attest: service, development: false, official: config.official)
+      let deletion = try await result("deleteRetiredDevKey", on: peer)
+      XCTAssertEqual(deletion["status"] as? String, "committed")
+      let fresh = try await result("readInstallationState", on: peer)
+      XCTAssertEqual(fresh["status"] as? String, "absent")
+      _ = try await result("createRecordingKey", ["alias": recording], on: peer)
+      await failure(.unsupported) { try await self.invoke("createAppleKey", ["alias": apple], on: peer) }
+      let debug = InstallationKeys(vault: vault, attest: service, development: true, official: config.official)
+      let liveAlias = apple.replacingOccurrences(of: ".dev.", with: ".live.")
+      await failure(.unsupported) {
+        try await self.invoke("createAppleKey", ["alias": liveAlias, "environment": "live", "audience": live], on: debug)
+      }
+    }
+    XCTAssertEqual(service.generated, 0)
+    XCTAssertTrue(try InstallationConfiguration(bundle: "net.meshmapper.app",
+      group: "SYNTHETIC0.net.meshmapper.app", mode: "production", simulator: false).official)
+    XCTAssertThrowsError(try InstallationConfiguration(bundle: "org.example.personal",
+      group: "SYNTHETIC0.net.meshmapper.app", mode: "production", simulator: false))
+    XCTAssertThrowsError(try InstallationConfiguration(bundle: "net.meshmapper.app",
+      group: "net.meshmapper.app", mode: "production", simulator: false))
+  }
+
+  func testUnsignedSimulatorDoesNotMigrateAnAmbiguousGroup() throws {
+    var api = KeychainInstallationVault(group: nil, directory: FileManager.default.temporaryDirectory)
+    api.lookup = { item, _ in
+      XCTAssertNil((item as NSDictionary)[kSecAttrAccessGroup])
+      return errSecItemNotFound
+    }
+    XCTAssertNil(try api.retired())
+    api.lookup = { _, result in
+      result?.pointee = [kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+                         kSecValueData: Data([65])] as CFDictionary
+      return errSecSuccess
+    }
+    api.remove = { _ in
+      XCTFail("Refuse an unscoped migration delete")
+      return errSecSuccess
+    }
+    XCTAssertThrowsError(try api.retired())
+    XCTAssertThrowsError(try api.deleteRetired())
+  }
+
+  func testPersonalRotationAndApprovalProofDoNotUseApple() async throws {
+    bridge = InstallationKeys(vault: vault, attest: service, development: false, official: false, now: { 100 })
+    let old = try await create(request)
+    let proposed = try await create(next)
+    var change = createOp
+    change["action"] = "rotate"
+    change["old_key_thumbprint"] = digest(try json(old))
+    change["approval_id"] = id
+    change["consent_id"] = "_7DBsfVuAYvKCrhMYCQ2Mg"
+    let active = try state(["install_id": id, "generation": 1, "provider": "portal",
+      "request_key_alias": request, "approval_id": id, "pending_operation": change,
+      "proposed_request_key_alias": next])
+    _ = try await invoke("replaceInstallationState", ["record": active, "expected_record": NSNull()])
+    let bytes = try context(proposed, "rotate", operation: change, provider: "portal")
+    _ = try await sign(bytes, "enrollment", next)
+    _ = try await sign(bytes, "rotation_previous")
+    await failure { try await self.sign(bytes, "rotation_previous", next) }
+    XCTAssertEqual(service.generated, 0)
   }
 
   func testAuthoritativeKeychainOutcomes() throws {

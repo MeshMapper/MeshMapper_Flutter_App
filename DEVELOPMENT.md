@@ -1285,10 +1285,15 @@ Unreadable or corrupt markers stop credential access. Request and recording
 keys are device-only P-256 keys, generated in Secure Enclave where available.
 A stored fingerprint prevents regeneration under an existing alias. The
 opening digest is saved against the signing alias and recording ID so the
-final signature remains bound to that recording across restarts.
+final signature remains bound to that recording across restarts. A new
+registered opening needs the current enrolled request key. After rotation
+the old key can resume its exact saved opening and finish that recording.
+Use the separate local recording key before enrollment.
 
 Create the request key first. Keep the separate App Attest alias and key ID
-in the selected installation record before calling `AppleProof.prepare`.
+and the original `pending_operation` in the selected installation record
+before calling `AppleProof.prepare`. Each evidence call includes the expected
+Apple key ID. Native code checks it against the alias and stored record.
 The request key signs the canonical enrollment context first. Rotation also
 requires the previous key over those same bytes. Only then can App Attest
 use the SHA-256 digest of that context. Initial issue needs attestation and
@@ -1297,12 +1302,24 @@ Renewal and lost-result recovery use fresh assertions from the same Apple
 key. The server owns its counter across request key rotations. Keep pending
 work queued on lock or outage and recheck the challenge before retrying.
 
+Two optional fields in the v1 installation record preserve a pending exchange.
+For rotation, keep `request_key_alias` current and save the new request alias
+as `proposed_request_key_alias`. For recovery, retain the original operation
+and add `recovery_operation` with its own ID and the matching `original_op_id`.
+Use the proposed key to recover a lost rotation and the current key for a lost
+initial enrollment or renewal. Clear both fields when committing the result.
+Rewriting this record while a proof is in progress invalidates the native
+signing context, including during an asynchronous Apple call.
+
 The Runner entitlement and app metadata share `APP_ATTEST_ENVIRONMENT`.
 Debug uses development evidence on Dev only. Profile and Release use
 production App Attest, including TestFlight. The selected server remains
-independent of the distribution channel. Signed builds require the App
+independent of the distribution channel. Verified builds require the App
 Attest capability, a matching profile and the original app identifier prefix.
-The server verifies the app identity and attestation environment.
+The server verifies the app identity and attestation environment. Storage
+eligibility is independent of App Attest. Personally signed apps use their
+own matching default Keychain group. An unsigned simulator can use its
+implicit group, but an ambiguous retired credential blocks migration.
 
 ### Update Required Panel
 
