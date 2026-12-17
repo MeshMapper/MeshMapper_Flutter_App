@@ -20,6 +20,52 @@ String? _reason({
     );
 
 void main() {
+  group('offline upload and server change', () {
+    setUp(ServerConfig.resetForTest);
+    tearDown(ServerConfig.resetForTest);
+
+    for (final dev in [false, true]) {
+      test('either operation excludes the other, starting dev=$dev', () {
+        if (dev) ServerConfig.useDev(key: 'synthetic');
+        final guard = ServerOperationGuard();
+        expect(guard.beginSwitch(), isTrue);
+        expect(guard.beginUpload(), isFalse);
+        expect(guard.beginSwitch(), isFalse);
+        guard.finishSwitch();
+
+        expect(guard.beginUpload(), isTrue);
+        expect(guard.beginSwitch(), isFalse);
+        expect(guard.beginUpload(), isFalse);
+        expect(guard.uploadCurrent, isTrue);
+        guard.finishUpload();
+        expect(guard.beginSwitch(), isTrue);
+        guard.finishSwitch();
+      });
+
+      test('changing away and back invalidates the whole upload, dev=$dev', () {
+        if (dev) ServerConfig.useDev(key: 'synthetic');
+        final guard = ServerOperationGuard();
+        expect(guard.beginUpload(), isTrue);
+        void switchHost() {
+          if (ServerConfig.isDev) {
+            ServerConfig.useLive();
+          } else {
+            ServerConfig.useDev(key: 'synthetic');
+          }
+        }
+
+        switchHost();
+        expect(guard.uploadCurrent, isFalse);
+        switchHost();
+        expect(guard.uploadCurrent, isFalse);
+        guard.finishUpload();
+        expect(guard.beginUpload(), isTrue);
+        expect(guard.uploadCurrent, isTrue);
+        guard.finishUpload();
+      });
+    }
+  });
+
   test('allowed when nothing of the current server is in flight', () {
     expect(_reason(), isNull);
   });

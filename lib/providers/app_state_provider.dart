@@ -175,6 +175,11 @@ enum OfflineUploadResult {
   /// Local changes could not be persisted.
   storageError,
 
+  /// A switch owns the connection, or the saved drive is still changing.
+  serverChanging,
+  recording,
+  sessionChanged,
+
   /// Session file not found
   notFound,
 
@@ -1011,7 +1016,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   final ServerSettingsStore _serverSettingsStore = ServerSettingsStore();
   ServerSettings _serverSettings = ServerSettings.live;
-  bool _serverSwitchInProgress = false;
+  final _serverOperations = ServerOperationGuard();
 
   static String get _portalAccountKey =>
       ServerConfig.scoped('portal_account_info');
@@ -2751,8 +2756,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  bool _isUploadingOfflineSession = false;
-  bool get isUploadingOfflineSession => _isUploadingOfflineSession;
+  bool get isUploadingOfflineSession => _serverOperations.uploading;
+  bool get isSwitchingServer => _serverOperations.switching;
+  bool isRecordingSession(String filename) =>
+      _offlineSessionService.isRecording(filename);
 
   // Developer mode
   bool get developerModeEnabled => _preferences.developerModeEnabled;
@@ -11017,33 +11024,32 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Upload a stored offline session
   Future<bool> uploadOfflineSession(String filename) async {
-    final sessionData = _offlineSessionService.getSessionData(filename);
-    if (sessionData == null) {
-      debugLog('[APP] Session not found: $filename');
-      return false;
+    final session = _offlineSessionService.sessionForUpload(filename);
+    if (session == null) return false;
+    final rows = session.data['pings'];
+    if (rows is! List || rows.any((row) => row is! Map)) return false;
+    // Advert sessions need isolated auth and prefix-safe partial cleanup.
+    if (rows.any((row) => row['type'] == 'ADVERT')) {
+      return await uploadOfflineSessionWithAuth(filename) ==
+          OfflineUploadResult.success;
     }
-
+    if (!_serverOperations.beginUpload()) return false;
+    notifyListeners();
     try {
       final pings = withoutUnlabelledAltitude(
-          (sessionData['pings'] as List<dynamic>)
-              .map((p) => Map<String, dynamic>.from(p as Map))
-              .toList());
+          rows.map((p) => Map<String, dynamic>.from(p as Map)).toList());
 
       if (pings.isEmpty) {
         debugLog('[APP] Session has no pings: $filename');
         return false;
       }
 
-      // Advert sessions need isolated auth and prefix-safe partial cleanup.
-      if (pings.any((row) => row['type'] == 'ADVERT')) {
-        return await uploadOfflineSessionWithAuth(filename) ==
-            OfflineUploadResult.success;
-      }
       final result = await _apiService.uploadBatch(pings);
+      if (!_serverOperations.uploadCurrent) return false;
       final success = result == UploadResult.success;
       if (success) {
         // Delete the session file on successful upload
-        await _offlineSessionService.deleteSession(filename);
+        await _offlineSessionService.deleteSession(filename, expected: session);
         debugLog(
             '[API] Uploaded and deleted offline session: $filename (${pings.length} pings)');
       } else {
@@ -11054,6 +11060,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     } catch (e) {
       debugError('[API] Error uploading offline session $filename: $e');
       return false;
+    } finally {
+      _serverOperations.finishUpload();
+      notifyListeners();
     }
   }
 
@@ -11069,25 +11078,24 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     void Function(String status)? onProgress,
     ValueChanged<AppUpdateRequirement>? onUpdateRequired,
   }) async {
-    // Concurrency guard — only one offline upload at a time
-    if (_isUploadingOfflineSession) {
-      debugWarn(
-          '[OFFLINE] Upload already in progress, rejecting concurrent request');
-      return OfflineUploadResult.uploadInProgress;
+    if (hasUnsavedSessions) return OfflineUploadResult.storageError;
+    if (isRecordingSession(filename)) return OfflineUploadResult.recording;
+    if (!_serverOperations.beginUpload()) {
+      return isSwitchingServer
+          ? OfflineUploadResult.serverChanging
+          : OfflineUploadResult.uploadInProgress;
     }
-
-    _isUploadingOfflineSession = true;
     notifyListeners();
-
     try {
-      if (hasUnsavedSessions) return OfflineUploadResult.storageError;
       return await _uploadOfflineSessionIsolated(filename,
           onProgress: onProgress, onUpdateRequired: onUpdateRequired);
+    } on OfflineSessionChanged {
+      return OfflineUploadResult.sessionChanged;
     } on OfflineSaveException {
       if (hasUnsavedSessions) logError(_saveWarning);
       return OfflineUploadResult.storageError;
     } finally {
-      _isUploadingOfflineSession = false;
+      _serverOperations.finishUpload();
       notifyListeners();
     }
   }
@@ -11099,10 +11107,20 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     ValueChanged<AppUpdateRequirement>? onUpdateRequired,
   }) async {
     // 1. Get session with stored device credentials
-    final session = _offlineSessionService.getSession(filename);
+    final session = _offlineSessionService.sessionForUpload(filename);
     if (session == null) {
       debugLog('[OFFLINE] Session not found: $filename');
       return OfflineUploadResult.notFound;
+    }
+
+    // Each network step and acknowledgement must still refer to the same
+    // drive and server. Only our own persisted reordering changes the snapshot.
+    var snapshot = session;
+    void checkUpload() {
+      if (!_serverOperations.uploadCurrent ||
+          !identical(snapshot, _offlineSessionService.getSession(filename))) {
+        throw const OfflineSessionChanged();
+      }
     }
 
     // Check if session has pings
@@ -11161,6 +11179,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     const authRetryBackoff = [2, 4]; // seconds, after the initial attempt
     Map<String, dynamic>? authResult;
     for (var attempt = 0;; attempt++) {
+      checkUpload();
       authResult = await _apiService.requestAuth(
         reason: 'connect',
         publicKey: publicKey,
@@ -11215,6 +11234,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       if (reason == 'unknown_device' && session.contactUri != null) {
         debugLog(
             '[OFFLINE] Stage 2: Attempting registration via stored contact URI...');
+        checkUpload();
         final registerResult = await _apiService.requestAuth(
           reason: 'register',
           contactUri: session.contactUri,
@@ -11311,22 +11331,35 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       //    by uploaded count, so that prefix only lines up with what was
       //    actually sent when the file already holds the same order that was
       //    chunked.
+      checkUpload();
       final allowAdverts = effectiveAuth['advert_collection'] == true;
       final chunkedResult = await runOfflineChunkedUpload(
         pings,
         scopeDiscoveryOffered: effectiveAuth.containsKey('scope_discovery'),
         advertCollectionOffered: allowAdverts,
         batchSize: 50,
-        persistRows: (orderedRows) =>
-            _offlineSessionService.replacePings(filename, orderedRows),
+        persistRows: (orderedRows) async {
+          checkUpload();
+          final updated = await _offlineSessionService.replacePings(
+              filename, orderedRows, expected: snapshot);
+          if (updated == null) throw const OfflineSessionChanged();
+          snapshot = updated;
+        },
         uploadChunk: (chunk, chunkNumber, totalChunks) async {
           onProgress?.call('Batch $chunkNumber/$totalChunks');
 
           final backoff =
               chunkNumber == 1 ? firstBatchBackoff : laterBatchBackoff;
-          var result = await _apiService.uploadBatchWithSessionId(
-              chunk, offlineSessionId,
-              onResponse: accumulatePlacement);
+          Future<UploadResult> send() async {
+            checkUpload();
+            final response = await _apiService.uploadBatchWithSessionId(
+                chunk, offlineSessionId,
+                onResponse: accumulatePlacement);
+            checkUpload();
+            return response;
+          }
+
+          var result = await send();
 
           // Retry only session-propagation / transient errors. nonRetryable
           // (data/zone/key) errors are NOT retried: we stop and preserve instead.
@@ -11343,9 +11376,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
             onProgress
                 ?.call('Batch $chunkNumber/$totalChunks (retry ${retry + 1})');
             await Future.delayed(Duration(seconds: delay));
-            result = await _apiService.uploadBatchWithSessionId(
-                chunk, offlineSessionId,
-                onResponse: accumulatePlacement);
+            result = await send();
           }
 
           if (result == UploadResult.success) {
@@ -11385,6 +11416,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       await Future.delayed(const Duration(seconds: 1));
 
       onProgress?.call('Finalizing...');
+      checkUpload();
 
       // Remove only acknowledged rows. Keep everything else for a later retry.
       final remainingPings = orderedPings.length - uploadedCount;
@@ -11392,6 +11424,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       if (remainingPings <= 0) {
         await _offlineSessionService.markAsUploaded(
           filename,
+          expected: snapshot,
           placementCounts: placementTotals.isNotEmpty ? placementTotals : null,
           tooFarRegion: tooFarTotal,
         );
@@ -11404,6 +11437,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           await _offlineSessionService.removeProcessedPings(
             filename,
             uploadedCount,
+            expected: snapshot,
             placementCounts: placementTotals,
             tooFarRegion: tooFarTotal,
           );
@@ -11420,16 +11454,17 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         return OfflineUploadResult.partialFailure;
       }
     } finally {
-      // This session never owns the live connection. Always release it,
-      // even when reordering or checkpointing the saved rows failed.
-      try {
-        await _apiService.requestAuth(
-          reason: 'disconnect',
-          publicKey: publicKey,
-          sessionId: offlineSessionId,
-        );
-      } catch (e) {
-        debugWarn('[OFFLINE] Could not release upload session: ${e.runtimeType}');
+      // Never send an old session ID to a different server, even on cleanup.
+      if (_serverOperations.uploadCurrent) {
+        try {
+          await _apiService.requestAuth(
+            reason: 'disconnect',
+            publicKey: publicKey,
+            sessionId: offlineSessionId,
+          );
+        } catch (e) {
+          debugWarn('[OFFLINE] Could not release upload session: ${e.runtimeType}');
+        }
       }
     }
   }
@@ -11464,12 +11499,24 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Delete an offline session without uploading
   Future<void> deleteOfflineSession(String filename) async {
+    if (isUploadingOfflineSession ||
+        isRecordingSession(filename) ||
+        hasUnsavedSessions ||
+        isSwitchingServer) {
+      return;
+    }
     await _offlineSessionService.deleteSession(filename);
     notifyListeners();
   }
 
   /// Clear all offline sessions
   Future<void> clearOfflineSessions() async {
+    if (isUploadingOfflineSession ||
+        hasUnsavedSessions ||
+        isSwitchingServer ||
+        offlineSessions.any((s) => isRecordingSession(s.filename))) {
+      return;
+    }
     await _offlineSessionService.clearAll();
     notifyListeners();
   }
@@ -11672,21 +11719,18 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// developer mode. That is a change of server, refused under the same
   /// rule as any other (see [serverChangeBlockedReason]).
   Future<String?> setDeveloperMode(bool enabled) async {
-    if (!enabled && ServerConfig.isDev) {
-      final blocked = serverChangeBlockedReason;
-      if (blocked != null) return blocked;
+    if (isSwitchingServer) return 'The server is being changed.';
+    if (!enabled) {
+      return _saveServerChoice(
+        ServerSettings(dev: false, key: _serverSettings.key),
+        disableDeveloperMode: true,
+      );
     }
-    _preferences = _preferences.copyWith(developerModeEnabled: enabled);
-    debugLog('[APP] Developer mode ${enabled ? 'enabled' : 'disabled'}');
+    _preferences = _preferences.copyWith(developerModeEnabled: true);
     notifyListeners();
     await _savePreferences();
-    if (enabled) {
-      await _loadServerSettings();
-      if (!_isDisposed) notifyListeners();
-    }
-    if (!enabled && _serverSettings.dev) {
-      return setServer(ServerSettings(dev: false, key: _serverSettings.key));
-    }
+    await _loadServerSettings();
+    if (!_isDisposed) notifyListeners();
     return null;
   }
 
@@ -11708,7 +11752,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Why the server cannot be changed right now, or null when it can.
   String? get serverChangeBlockedReason {
-    if (_serverSwitchInProgress) return 'The server is being changed.';
+    if (isSwitchingServer) return 'The server is being changed.';
+    return _serverChangeBlock;
+  }
+
+  String? get _serverChangeBlock {
     if (hasUnsavedSessions) return _saveWarning;
     return serverSwitchBlockReason(
       radioConnected: isConnected,
@@ -11717,7 +11765,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       sessionActive:
           _apiService.hasSession || _autoPingEnabled || _autoPingStarting,
       queuedUploads: _apiQueueService.queueSize,
-      uploading: _apiQueueService.isUploading || _isUploadingOfflineSession,
+      uploading: _apiQueueService.isUploading || isUploadingOfflineSession,
       unsavedOfflinePings: _apiQueueService.offlinePingCount,
     );
   }
@@ -11728,30 +11776,49 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   ///
   /// The dev server is only active with developer mode on and its key
   /// entered; the switch with no key is stored and the app stays on Live.
-  Future<String?> setServer(ServerSettings wanted) async {
-    if (_serverSwitchInProgress) return 'The server is being changed.';
-    final next = ServerSettings(dev: wanted.dev, key: wanted.key.trim());
+  Future<String?> setServer(ServerSettings wanted) => _saveServerChoice(
+      ServerSettings(dev: wanted.dev, key: wanted.key.trim()));
 
+  Future<String?> _saveServerChoice(ServerSettings next,
+      {bool disableDeveloperMode = false}) async {
+    if (isSwitchingServer) return 'The server is being changed.';
     final dev = _preferences.developerModeEnabled && next.devActive;
     final changesServer = dev != ServerConfig.isDev ||
         (dev && next.key != ServerConfig.apiKey);
     if (changesServer) {
-      final blocked = serverChangeBlockedReason;
+      final blocked = _serverChangeBlock;
       if (blocked != null) return blocked;
     }
-
-    _serverSwitchInProgress = true;
+    if (!_serverOperations.beginSwitch()) {
+      return 'Wait for the upload to finish before changing the server.';
+    }
+    notifyListeners();
     try {
       final box = await _openBoxSafely(_preferencesBoxName);
       if (box == null) return 'The setting could not be saved.';
-      await _serverSettingsStore.save(box, next);
+      if (changesServer) {
+        final blocked = _serverChangeBlock;
+        if (blocked != null) return blocked;
+      }
+      if (disableDeveloperMode) {
+        await _serverSettingsStore.disableDeveloperMode(
+            box, _preferences.toJson());
+      } else {
+        await _serverSettingsStore.save(box, next, canCommit: () {
+          // A connection can start while waiting for the keystore.
+          return !changesServer || _serverChangeBlock == null;
+        });
+      }
       _serverSettings = next;
       if (changesServer) await _switchServer(next);
+      if (disableDeveloperMode) {
+        _preferences = _preferences.copyWith(developerModeEnabled: false);
+      }
     } catch (e) {
       debugError('[SERVER] Server change failed: ${e.runtimeType}');
       return 'The setting could not be saved.';
     } finally {
-      _serverSwitchInProgress = false;
+      _serverOperations.finishSwitch();
       if (!_isDisposed) notifyListeners();
     }
     return null;

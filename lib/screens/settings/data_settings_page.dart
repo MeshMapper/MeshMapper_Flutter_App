@@ -100,7 +100,9 @@ class DataSettingsPage extends StatelessWidget {
             if (appState.offlineSessions.isNotEmpty)
               ...appState.offlineSessions.map((session) => _OfflineSessionTile(
                     session: session,
-                    uploadEnabled: !appState.isUploadingOfflineSession &&
+                    recording: appState.isRecordingSession(session.filename),
+                    enabled: !appState.isUploadingOfflineSession &&
+                        !appState.isSwitchingServer &&
                         !appState.hasUnsavedSessions,
                     onUpload: () => _uploadOfflineSession(
                         context, appState, session.filename),
@@ -258,6 +260,18 @@ class DataSettingsPage extends StatelessWidget {
         case OfflineUploadResult.success:
           message = 'Upload Success';
           backgroundColor = Colors.green;
+          break;
+        case OfflineUploadResult.recording:
+          message = 'Finish recording before uploading this drive.';
+          backgroundColor = Colors.orange;
+          break;
+        case OfflineUploadResult.serverChanging:
+          message = 'Wait for the server change to finish.';
+          backgroundColor = Colors.orange;
+          break;
+        case OfflineUploadResult.sessionChanged:
+          message = 'The drive or server changed. Check the session before retrying.';
+          backgroundColor = Colors.orange;
           break;
         case OfflineUploadResult.storageError:
           message = appState.hasUnsavedSessions
@@ -456,7 +470,8 @@ class DataSettingsPage extends StatelessWidget {
 /// Widget for displaying an offline session in the list
 class _OfflineSessionTile extends StatelessWidget {
   final OfflineSession session;
-  final bool uploadEnabled;
+  final bool enabled;
+  final bool recording;
   final VoidCallback onUpload;
   final VoidCallback onDelete;
 
@@ -465,7 +480,8 @@ class _OfflineSessionTile extends StatelessWidget {
 
   const _OfflineSessionTile({
     required this.session,
-    this.uploadEnabled = true,
+    required this.enabled,
+    required this.recording,
     required this.onUpload,
     required this.onDelete,
     required this.onDownload,
@@ -543,6 +559,7 @@ class _OfflineSessionTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isUploaded = session.uploaded;
+    final uploadEnabled = enabled && !recording;
 
     return ListTile(
       onTap: (isUploaded && _hasSummary)
@@ -557,6 +574,9 @@ class _OfflineSessionTile extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('${session.recordSummary} • ${session.displayDate}'),
+          if (recording)
+            const Text('Finish recording before uploading',
+                style: TextStyle(fontSize: 12)),
           if (isUploaded)
             Text(
               _hasSummary ? 'Uploaded · ${_placementSummary()}' : 'Uploaded',
@@ -572,7 +592,7 @@ class _OfflineSessionTile extends StatelessWidget {
             ),
         ],
       ),
-      isThreeLine: session.deviceName != null || isUploaded,
+      isThreeLine: session.deviceName != null || isUploaded || recording,
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [

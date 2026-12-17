@@ -1,5 +1,32 @@
 import 'server_config.dart';
 
+/// One owner from before the first await through the last request. Checking
+/// the host inside a single HTTP retry cannot protect a multi-batch upload.
+class ServerOperationGuard {
+  int? _uploadRevision;
+  bool _switching = false;
+
+  bool get switching => _switching;
+  bool get uploading => _uploadRevision != null;
+  bool get uploadCurrent => _uploadRevision == ServerConfig.revision.value;
+
+  bool beginUpload() {
+    if (switching || uploading) return false;
+    _uploadRevision = ServerConfig.revision.value;
+    return true;
+  }
+
+  void finishUpload() => _uploadRevision = null;
+
+  bool beginSwitch() {
+    if (switching || uploading) return false;
+    _switching = true;
+    return true;
+  }
+
+  void finishSwitch() => _switching = false;
+}
+
 /// Why the server cannot be changed right now, or null when it can.
 ///
 /// A change of server is refused while anything of the current server is

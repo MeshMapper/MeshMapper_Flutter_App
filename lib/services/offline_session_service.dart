@@ -153,6 +153,11 @@ class OfflineSession {
   }
 }
 
+/// The drive was replaced or removed after the upload read it.
+class OfflineSessionChanged implements Exception {
+  const OfflineSessionChanged();
+}
+
 class OfflineSaveException implements Exception {
   const OfflineSaveException();
 }
@@ -389,14 +394,25 @@ class OfflineSessionService {
     }
   }
 
+  bool isRecording(String filename) => _currentSessionFilename == filename;
+
+  /// A periodic snapshot remains owned by the recorder through its final
+  /// write. A failed handoff is eligible only after Retry save succeeds.
+  OfflineSession? sessionForUpload(String filename) {
+    if (hasPendingSave || isRecording(filename)) return null;
+    final session = getSession(filename);
+    return session == null || session.uploaded ? null : session;
+  }
+
   /// Commit the placement totals and acknowledgement together. If storage
   /// fails, retry the acknowledgement before allowing another network upload.
   Future<void> markAsUploaded(
     String filename, {
+    OfflineSession? expected,
     Map<String, int>? placementCounts,
     int? tooFarRegion,
   }) => _edit<void>((next) {
-    final index = _indexOfOwned(next, filename);
+    final index = _indexOfOwned(next, filename, expected: expected);
     if (index == -1) return;
     next[index] = next[index].copyWith(
       uploaded: true,
@@ -408,10 +424,11 @@ class OfflineSessionService {
   Future<int?> removeProcessedPings(
     String filename,
     int processedCount, {
+    OfflineSession? expected,
     Map<String, int>? placementCounts,
     int? tooFarRegion,
   }) => _edit<int?>((next) {
-    final index = _indexOfOwned(next, filename);
+    final index = _indexOfOwned(next, filename, expected: expected);
     if (index == -1) return null;
     final session = next[index];
     final pings = session.data['pings'] as List? ?? const [];
@@ -441,28 +458,45 @@ class OfflineSessionService {
   }, retainOnFailure: true);
 
   /// Persist the actual upload order before acknowledging any prefix.
-  Future<void> replacePings(
-      String filename, List<Map<String, dynamic>> pings) => _edit<void>((next) {
-    final index = _indexOfOwned(next, filename);
-    if (index == -1) return;
+  Future<OfflineSession?> replacePings(
+    String filename,
+    List<Map<String, dynamic>> pings, {
+    OfflineSession? expected,
+  }) => _edit<OfflineSession?>((next) {
+    final index = _indexOfOwned(next, filename, expected: expected);
+    if (index == -1) return null;
     final session = next[index];
     next[index] = session.copyWith(
       data: {...session.data, 'pings': pings, 'ping_count': pings.length},
       pingCount: pings.length,
     );
+    return next[index];
   });
 
-  int _indexOfOwned(List<OfflineSession> sessions, String filename) => sessions
-      .indexWhere((s) => s.filename == filename && belongsToActiveServer(s));
+  int _indexOfOwned(List<OfflineSession> sessions, String filename,
+      {OfflineSession? expected}) {
+    final index = sessions.indexWhere(
+        (s) => s.filename == filename && belongsToActiveServer(s));
+    // Each edit publishes a new immutable session object. Check inside the
+    // serialized edit so a queued write cannot reuse a stale filename.
+    if (expected != null &&
+        (index < 0 || isRecording(filename) ||
+            !identical(sessions[index], expected))) {
+      throw const OfflineSessionChanged();
+    }
+    return index;
+  }
 
   OfflineSession? getSession(String filename) {
     final index = _indexOfOwned(_sessions, filename);
     return index == -1 ? null : _sessions[index];
   }
 
-  Future<void> deleteSession(String filename) => _edit<void>((next) {
-    next.removeWhere((s) => s.filename == filename && belongsToActiveServer(s));
-  });
+  Future<void> deleteSession(String filename, {OfflineSession? expected}) =>
+      _edit<void>((next) {
+        final index = _indexOfOwned(next, filename, expected: expected);
+        if (index >= 0) next.removeAt(index);
+      });
 
   /// Get session data for upload
   Map<String, dynamic>? getSessionData(String filename) {

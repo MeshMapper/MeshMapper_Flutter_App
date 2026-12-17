@@ -19,6 +19,7 @@ const _devKey = 'dev-key-for-tests';
 /// The keystore as a plain map, so the names written can be inspected.
 class _MapSecureStorage extends FlutterSecureStorage {
   final Map<String, String> values = {};
+  bool failRead = false;
   bool failWrite = false;
   bool ignoreWrite = false;
 
@@ -31,8 +32,10 @@ class _MapSecureStorage extends FlutterSecureStorage {
     WebOptions? webOptions,
     MacOsOptions? mOptions,
     WindowsOptions? wOptions,
-  }) async =>
-      values[key];
+  }) async {
+    if (failRead) throw StateError('Keystore unavailable');
+    return values[key];
+  }
 
   @override
   Future<void> write({
@@ -385,6 +388,38 @@ void main() {
         });
       }
     }
+
+    test('a late connection prevents committing a server change', () async {
+      await store.save(box, const ServerSettings(key: 'previous'));
+      await expectLater(
+          store.save(box, const ServerSettings(dev: true, key: _devKey),
+              canCommit: () => false),
+          throwsStateError);
+      expect(keys.serverKey, 'previous');
+      expect(box.get('developer_server'), {'dev': false});
+    });
+
+    test('disabling Developer Mode returns to Live with the keystore offline',
+        () async {
+      final storage = _MapSecureStorage();
+      final secure = SecureTokenStore(storage: storage);
+      final settings = ServerSettingsStore(keys: secure);
+      await settings.save(box, const ServerSettings(dev: true, key: _devKey));
+      await box.put('preferences', {'developerModeEnabled': true, 'other': 42});
+      _useDev();
+      storage.failRead = true;
+      storage.failWrite = true;
+      await settings.disableDeveloperMode(box,
+          Map<String, dynamic>.from(box.get('preferences') as Map));
+      await box.close();
+      await settings.applyAtStartup();
+      box = Hive.box('user_preferences');
+      expect(ServerConfig.isDev, isFalse);
+      expect(box.get('preferences'), {'developerModeEnabled': false, 'other': 42});
+      expect(box.get('developer_server'), {'dev': false});
+      storage.failRead = false;
+      expect(await secure.readServerKey(), _devKey);
+    });
 
     test('nothing stored reads as Live', () async {
       final settings = await store.load(box);

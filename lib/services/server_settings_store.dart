@@ -69,7 +69,8 @@ class ServerSettingsStore {
     }
   }
 
-  Future<void> save(Box<dynamic> box, ServerSettings settings) async {
+  Future<void> save(Box<dynamic> box, ServerSettings settings,
+      {bool Function()? canCommit}) async {
     final previous = await _keys.readServerKey();
     final wanted = settings.key.isEmpty ? null : settings.key;
     Future<void> store(String? key) =>
@@ -79,6 +80,9 @@ class ServerSettingsStore {
       if (previous != wanted) await store(wanted);
       if (await _keys.readServerKey() != wanted) {
         throw StateError('Could not verify server key');
+      }
+      if (canCommit != null && !canCommit()) {
+        throw StateError('The server is now in use');
       }
       await box.put(settingsKey, {'dev': settings.dev});
     } catch (_) {
@@ -91,6 +95,16 @@ class ServerSettingsStore {
       }
       rethrow;
     }
+  }
+
+  /// Leaving developer mode changes both flags together. Keep the stored
+  /// key untouched, even if the device's keystore is temporarily unavailable.
+  Future<void> disableDeveloperMode(
+      Box<dynamic> box, Map<String, dynamic> preferences) {
+    return box.putAll({
+      'preferences': {...preferences, 'developerModeEnabled': false},
+      settingsKey: {'dev': false},
+    });
   }
 
   /// Points [ServerConfig] at what [settings] describe. The dev server is

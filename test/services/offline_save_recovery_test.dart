@@ -78,6 +78,7 @@ void main() {
             throwsA(isA<OfflineSaveException>()));
         service.finalizeCurrentSession();
         expect(service.hasPendingSave, isTrue);
+        expect(service.sessionForUpload(filename), isNull);
         expect(service.getSession(filename)!.pingCount, 1);
         await expectLater(
             service.retryPendingSave(), throwsA(isA<OfflineSaveException>()));
@@ -164,6 +165,68 @@ void main() {
     await Future.wait([pause, stop]);
     await restart();
     expect(service.sessions.single.pingCount, 2);
+  });
+
+  for (final withAdvert in [false, true]) {
+    test('hold uploads until the final snapshot commits, advert=$withAdvert',
+        () async {
+      await service.saveSession([rx]);
+      final older = service.sessions.single.filename;
+      final first = [rx, if (withAdvert) advert];
+      final last = <String, dynamic>{'type': 'RX', 'lat': 46};
+      await service.updateCurrentSession(first);
+      final name = service.sessions.first.filename;
+      final stale = service.sessions.first;
+      expect(service.sessionForUpload(name), isNull);
+      expect(service.sessionForUpload(older), isNotNull);
+
+      disk.hold = Completer<void>();
+      final save = service.updateCurrentSession([...first, last]);
+      await Future<void>.delayed(Duration.zero);
+      expect(service.sessionForUpload(name), isNull);
+      expect(service.isRecording(name), isTrue);
+      disk.hold!.complete();
+      await save;
+      expect(service.sessionForUpload(name), isNull);
+      service.finalizeCurrentSession();
+
+      final complete = service.sessionForUpload(name)!;
+      expect(complete.data['pings'], [...first, last]);
+      final changed = throwsA(isA<OfflineSessionChanged>());
+      await expectLater(
+          service.replacePings(name, first, expected: stale), changed);
+      await expectLater(
+          service.removeProcessedPings(name, 1, expected: stale), changed);
+      await expectLater(service.markAsUploaded(name, expected: stale), changed);
+      await expectLater(service.deleteSession(name, expected: stale), changed);
+      expect(service.sessionForUpload(name), same(complete));
+
+      final ordered = [rx, last, if (withAdvert) advert];
+      final ready = await service.replacePings(name, ordered, expected: complete);
+      expect(ready, isNotNull);
+      await service.markAsUploaded(name, expected: ready);
+      await restart();
+      expect(service.getSession(name)!.data['pings'], ordered);
+      expect(service.sessionForUpload(name), isNull);
+      expect(service.getSession(name)!.recordSummary,
+          withAdvert ? '2 pings • 1 advert' : '2 pings');
+    });
+  }
+
+  test('a reused filename cannot receive the old upload acknowledgement',
+      () async {
+    await service.saveSession([rx]);
+    final original = service.sessions.single;
+    await service.deleteSession(original.filename);
+    await service.saveSession([advert]);
+    expect(service.sessions.single.filename, original.filename);
+    await expectLater(
+      service.markAsUploaded(original.filename, expected: original),
+      throwsA(isA<OfflineSessionChanged>()),
+    );
+    await restart();
+    expect(service.sessions.single.uploaded, isFalse);
+    expect(service.sessions.single.data['pings'], [advert]);
   });
 
   test('only acknowledge the saved prefix, never a later drive', () async {
