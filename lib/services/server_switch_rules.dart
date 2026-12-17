@@ -5,6 +5,7 @@ import 'server_config.dart';
 class ServerOperationGuard {
   int? _uploadRevision;
   bool _switching = false;
+  int _connecting = 0;
 
   bool get switching => _switching;
   bool get uploading => _uploadRevision != null;
@@ -18,8 +19,21 @@ class ServerOperationGuard {
 
   void finishUpload() => _uploadRevision = null;
 
+  bool connectionCurrent(int revision) =>
+      !switching && revision == ServerConfig.revision.value;
+
+  bool beginConnection(int revision) {
+    if (!connectionCurrent(revision)) return false;
+    _connecting++;
+    return true;
+  }
+
+  void finishConnection() => _connecting--;
+
   bool beginSwitch({String? blockedReason}) {
-    if (blockedReason != null || switching || uploading) return false;
+    if (blockedReason != null || switching || uploading || _connecting > 0) {
+      return false;
+    }
     _switching = true;
     return true;
   }

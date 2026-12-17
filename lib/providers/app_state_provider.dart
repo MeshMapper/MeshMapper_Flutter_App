@@ -93,6 +93,7 @@ import '../services/live_activity/live_activity_service.dart';
 import '../services/watch/watch_bridge_service.dart';
 import '../services/watch/watch_models.dart';
 import '../services/custom_api_service.dart';
+import '../services/portal_account_cache_writer.dart';
 import '../services/portal_account_service.dart';
 import '../services/portal_token_store.dart';
 import '../services/reconnect_flap_guard.dart';
@@ -1031,16 +1032,14 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   final _serverOperations = ServerOperationGuard();
   Completer<void>? _developerModeWrite;
 
-  static String get _portalAccountKey =>
-      ServerConfig.scoped('portal_account_info');
-  static String get _portalLinkedPubkeysKey =>
-      ServerConfig.scoped('portal_linked_pubkeys');
-  static String get _portalCompanionsKey =>
-      ServerConfig.scoped('portal_companions');
-  static String get _portalOverviewKey =>
-      ServerConfig.scoped('portal_overview');
-  static String get _portalDeclinedKey =>
-      ServerConfig.scoped('portal_link_declined_devices');
+  static const _portalAccountField = 'portal_account_info';
+  static const _portalLinkedPubkeysField = 'portal_linked_pubkeys';
+  static const _portalCompanionsField = 'portal_companions';
+  static const _portalOverviewField = 'portal_overview';
+  static const _portalDeclinedField = 'portal_link_declined_devices';
+
+  final _portalCacheWriter = PortalAccountCacheWriter();
+
   static const String _portalSignUnsupportedKey =
       'portal_sign_unsupported_devices';
 
@@ -1512,6 +1511,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   // Flag to track if preferences have been loaded from storage
   bool _preferencesLoaded = false;
+  bool _preferencesWritable = false;
 
   OnboardingGuideProgress _onboardingGuideProgress =
       const OnboardingGuideProgress();
@@ -5087,8 +5087,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // Made right after the attempt installs its connection, so these name
     // the attempt this callback serves.
     final generation = _connectGeneration;
+    final serverRevision = ServerConfig.revision.value;
     final connection = _meshCoreConnection;
-    bool superseded() => authCallbackSuperseded(
+    bool superseded() => !_serverOperations.connectionCurrent(serverRevision) ||
+        authCallbackSuperseded(
           createdAtGeneration: generation,
           currentGeneration: _connectGeneration,
           sameConnection: identical(_meshCoreConnection, connection),
@@ -5536,13 +5538,26 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Connect to a discovered device
   Future<void> connectToDevice(DiscoveredDevice device) async {
+    final serverRevision = ServerConfig.revision.value;
+    if (!_serverOperations.connectionCurrent(serverRevision)) return;
     if (_isConnecting) {
       debugLog('[APP] Connection already in progress, ignoring duplicate tap');
       return;
     }
     if (_refuseConnectIfAirborne()) return;
-    if (await _refuseConnectIfImprecise('BLE')) return;
-    if (isSwitchingServer || _isConnecting) return;
+    if (await _refuseConnectIfImprecise('BLE', serverRevision)) return;
+    if (_isDisposed || _isConnecting ||
+        !_serverOperations.beginConnection(serverRevision)) {
+      return;
+    }
+    try {
+      await _connectBle(device, serverRevision);
+    } finally {
+      _serverOperations.finishConnection();
+    }
+  }
+
+  Future<void> _connectBle(DiscoveredDevice device, int serverRevision) async {
     _isConnecting = true;
     final myGeneration = ++_connectGeneration;
     // Read now, so the notify below can start the session service with no
@@ -5745,14 +5760,15 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
               'workflow re-run: $cleanupError');
           // A newer attempt owns the shared state; the check below hands
           // over to it without touching that state.
-          if (myGeneration == _connectGeneration) {
+          if (myGeneration == _connectGeneration &&
+              _serverOperations.connectionCurrent(serverRevision)) {
             await _handleConnectionError(e);
             return;
           }
         }
-        if (myGeneration != _connectGeneration) {
-          debugLog(
-              '[CONN] Skipping workflow re-run: a newer connection attempt owns the transport');
+        if (myGeneration != _connectGeneration ||
+            !_serverOperations.connectionCurrent(serverRevision)) {
+          debugLog('[CONN] Skipping superseded workflow re-run');
           _connectRerunPending = false;
           // The newer attempt may already have failed, and its stop was held
           // back while this re-run was pending. One still connecting owns
@@ -5793,13 +5809,26 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Connect to a MeshCore device via TCP.
   Future<void> connectViaTcp(String host, int port) async {
+    final serverRevision = ServerConfig.revision.value;
+    if (!_serverOperations.connectionCurrent(serverRevision)) return;
     if (_isConnecting) {
       debugLog('[APP] Connection already in progress, ignoring duplicate tap');
       return;
     }
     if (_refuseConnectIfAirborne()) return;
-    if (await _refuseConnectIfImprecise('TCP')) return;
-    if (isSwitchingServer || _isConnecting) return;
+    if (await _refuseConnectIfImprecise('TCP', serverRevision)) return;
+    if (_isDisposed || _isConnecting ||
+        !_serverOperations.beginConnection(serverRevision)) {
+      return;
+    }
+    try {
+      await _connectTcp(host, port);
+    } finally {
+      _serverOperations.finishConnection();
+    }
+  }
+
+  Future<void> _connectTcp(String host, int port) async {
     _isConnecting = true;
     // Also invalidates any pending BLE workflow re-run. An abandoned TCP
     // reconnect bumps it again, and this attempt then stands down as the BLE
@@ -5960,13 +5989,26 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Connect to a MeshCore device via Android USB Serial (OTG).
   Future<void> connectViaUsb(Map<String, dynamic> usbDevice) async {
+    final serverRevision = ServerConfig.revision.value;
+    if (!_serverOperations.connectionCurrent(serverRevision)) return;
     if (_isConnecting) {
       debugLog('[APP] Connection already in progress, ignoring duplicate tap');
       return;
     }
     if (_refuseConnectIfAirborne()) return;
-    if (await _refuseConnectIfImprecise('USB')) return;
-    if (isSwitchingServer || _isConnecting) return;
+    if (await _refuseConnectIfImprecise('USB', serverRevision)) return;
+    if (_isDisposed || _isConnecting ||
+        !_serverOperations.beginConnection(serverRevision)) {
+      return;
+    }
+    try {
+      await _connectUsb(usbDevice);
+    } finally {
+      _serverOperations.finishConnection();
+    }
+  }
+
+  Future<void> _connectUsb(Map<String, dynamic> usbDevice) async {
     _isConnecting = true;
     _connectGeneration++; // invalidate any pending BLE workflow re-run
     // Read now, so the notify below can start the session service with no
@@ -6107,16 +6149,33 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     required String deviceName,
     String? serialPortPath,
   }) async {
+    final serverRevision = ServerConfig.revision.value;
     if (_isConnecting) {
       debugLog('[APP] Connection already in progress, ignoring duplicate tap');
       return;
     }
     if (_refuseConnectIfAirborne()) return;
-    if (await _refuseConnectIfImprecise('serial')) return;
-    if (isSwitchingServer || _isConnecting) {
+    if (!_serverOperations.connectionCurrent(serverRevision) ||
+        await _refuseConnectIfImprecise('serial', serverRevision) ||
+        _isDisposed || _isConnecting ||
+        !_serverOperations.beginConnection(serverRevision)) {
       transport.dispose();
       return;
     }
+    try {
+      await _connectPreparedTransport(transport, deviceId: deviceId,
+          deviceName: deviceName, serialPortPath: serialPortPath);
+    } finally {
+      _serverOperations.finishConnection();
+    }
+  }
+
+  Future<void> _connectPreparedTransport(
+    CompanionTransport transport, {
+    required String deviceId,
+    required String deviceName,
+    String? serialPortPath,
+  }) async {
     _isConnecting = true;
     _connectGeneration++; // invalidate any pending BLE workflow re-run
     // Read now, so the notify below can start the session service with no
@@ -9864,7 +9923,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// skips this: [_attemptReconnect] re-reads the accuracy itself, without a
   /// prompt. Starts no GPS; an Android upgrade only restarts a stream that is
   /// already running, so its fixes come in precise.
-  Future<bool> _refuseConnectIfImprecise(String entry) async {
+  Future<bool> _refuseConnectIfImprecise(String entry, int serverRevision) async {
     if (_isAutoReconnecting) return false;
     if (_preciseLocationCheckInFlight) {
       debugLog('[CONN] Precise location check already in progress, '
@@ -9889,7 +9948,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
               },
         entry: entry,
       );
-      if (_isDisposed) return true;
+      if (_isDisposed || !_serverOperations.connectionCurrent(serverRevision)) return true;
       if (!allowed) {
         _connectRefusedForPreciseLocation = true;
         _preciseLocationPromptDue = true;
@@ -11746,6 +11805,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// developer mode. That is a change of server, refused under the same
   /// rule as any other (see [serverChangeBlockedReason]).
   Future<String?> setDeveloperMode(bool enabled) async {
+    if (!_preferencesWritable) return 'Preferences are unavailable.';
     if (isSwitchingServer || _developerModeWrite != null) {
       return 'The server setting is being changed.';
     }
@@ -11803,7 +11863,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     return serverSwitchBlockReason(
       radioConnected: isConnected,
       connecting: _isConnecting || _connectionStep != ConnectionStep.disconnected ||
-          _isAutoReconnecting,
+          _isAutoReconnecting || _connectRerunPending,
       sessionActive:
           _apiService.hasSession || _autoPingEnabled || _autoPingStarting,
       queuedUploads: _apiQueueService.pendingLiveRecordCount,
@@ -11821,6 +11881,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<String?> _saveServerChoice(ServerSettings next,
       {bool disableDeveloperMode = false}) async {
+    if (!_preferencesWritable) return 'Preferences are unavailable.';
     if (isSwitchingServer || _developerModeWrite != null) {
       return 'The server setting is being changed.';
     }
@@ -14418,17 +14479,27 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// Open Hive box with timeout and automatic recovery from corruption
   Future<Box<dynamic>?> _openBoxSafely(String boxName) async {
     const timeout = Duration(seconds: 5);
+    final preservePreferences = boxName == _preferencesBoxName;
 
     debugLog('[HIVE] Opening box "$boxName"...');
 
     try {
-      final box = await Hive.openBox(boxName).timeout(timeout);
+      final box = await Hive.openBox(boxName, crashRecovery: !preservePreferences)
+          .timeout(timeout);
       debugLog('[HIVE] Box "$boxName" opened successfully');
       return box;
     } on TimeoutException {
+      if (preservePreferences) {
+        debugWarn('[HIVE] Preferences storage timed out');
+        return null;
+      }
       debugError('[HIVE] Box "$boxName" timed out - attempting recovery');
       return _attemptHiveRecovery(boxName, timeout);
     } catch (e) {
+      if (preservePreferences) {
+        debugWarn('[HIVE] Preferences storage unavailable (${e.runtimeType})');
+        return null;
+      }
       debugError('[HIVE] Box "$boxName" failed: $e - attempting recovery');
       return _attemptHiveRecovery(boxName, timeout);
     }
@@ -14571,6 +14642,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Load user preferences from Hive storage
   Future<void> _loadPreferences() async {
+    _preferencesWritable = false;
     final box = await _openBoxSafely(_preferencesBoxName);
     if (box == null) {
       _onboardingGuideProgress = OnboardingGuideProgress.fromStored(null);
@@ -14581,17 +14653,24 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     try {
       final json = box.get('preferences');
+      if (json != null && json is! Map) {
+        throw const FormatException('Invalid saved preferences');
+      }
       _onboardingGuideProgress =
           OnboardingGuideProgress.fromStored(box.get(_onboardingGuideVersionKey));
       _mapViewState = MapViewState.fromStored(box.get(_mapViewStateKey));
       debugLog('[MAP] Loaded map view: $_mapViewState');
-      if (json != null) {
+      if (json is Map) {
         // The pre-share 6-hex prefix is wiped, not migrated: the filter needs
         // the full key now, and the user is asked for it after the next
         // connect (MainScaffold shows the prompt).
         final stripped = UserPreferences.stripLegacyCarpeater(
-            Map<String, dynamic>.from(json));
+            {
+              for (final entry in json.entries)
+                if (entry.key is String) entry.key as String: entry.value,
+            });
         _preferences = UserPreferences.fromJson(stripped.json);
+        _preferencesWritable = true;
         if (stripped.wiped) {
           debugLog(
               '[APP] Legacy CARpeater prefix wiped; the filter needs the full key now');
@@ -14618,12 +14697,14 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
             orElse: () => ColorVisionType.none,
           ),
         );
+      } else {
+        _preferencesWritable = true;
       }
     } catch (e) {
       if (!_onboardingGuideProgress.isLoaded) {
         _onboardingGuideProgress = OnboardingGuideProgress.fromStored(null);
       }
-      debugLog('[APP] Failed to load preferences: $e');
+      debugWarn('[APP] Failed to load preferences (${e.runtimeType})');
     }
     _preferencesLoaded = true;
     // A map revision bump, not a plain notify: the map sits behind the
@@ -14847,6 +14928,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Save user preferences to Hive storage
   Future<void> _savePreferences() async {
+    if (!_preferencesWritable) return;
     final box = await _openBoxSafely(_preferencesBoxName);
     if (box == null) return;
 
@@ -14944,7 +15026,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (box == null) return;
 
     try {
-      final rawAccount = box.get(_portalAccountKey);
+      final rawAccount = box.get(ServerConfig.scoped(_portalAccountField));
       if (rawAccount is Map) {
         final cached = PortalAccount.fromCache(rawAccount);
         if (cached != null) {
@@ -14953,8 +15035,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         }
       }
 
-      final rawCompanions = box.get(_portalCompanionsKey);
-      final rawLinked = box.get(_portalLinkedPubkeysKey);
+      final rawCompanions = box.get(ServerConfig.scoped(_portalCompanionsField));
+      final rawLinked = box.get(ServerConfig.scoped(_portalLinkedPubkeysField));
       if (rawCompanions is List) {
         _portalCompanions = rawCompanions
             .whereType<Map>()
@@ -14980,10 +15062,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         _portalCompanions = _portalAccountService.linkedPubkeys.toList();
       }
 
-      _portalOverview = PortalOverview.fromCache(box.get(_portalOverviewKey));
+      _portalOverview = PortalOverview.fromCache(box.get(ServerConfig.scoped(_portalOverviewField)));
       _portalAccountService.hydrateOverview(_portalOverview);
 
-      final rawDeclined = box.get(_portalDeclinedKey);
+      final rawDeclined = box.get(ServerConfig.scoped(_portalDeclinedField));
       if (rawDeclined is Map) {
         _portalLinkDeclinedDevices = rawDeclined.map(
           (key, value) => MapEntry(key.toString().toUpperCase(), value == true),
@@ -15010,30 +15092,21 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _savePortalAccountState() async {
-    final box = await _openBoxSafely(_preferencesBoxName);
-    if (box == null) return;
-
+    final write = _portalCacheWriter.save(
+      () => _openBoxSafely(_preferencesBoxName),
+      accountFields: {
+        _portalAccountField: _portalAccount?.toCache(),
+        _portalLinkedPubkeysField: _portalLinkedPubkeys,
+        _portalCompanionsField: _portalCompanions.map((entry) => entry.toCache()).toList(),
+        _portalOverviewField: _portalOverview?.toCache(),
+        _portalDeclinedField: _portalLinkDeclinedDevices,
+      },
+      deviceFields: {_portalSignUnsupportedKey: _portalSignUnsupportedDevices},
+    );
     try {
-      final account = _portalAccount;
-      if (account == null) {
-        await box.delete(_portalAccountKey);
-      } else {
-        await box.put(_portalAccountKey, account.toCache());
-      }
-      await box.put(_portalLinkedPubkeysKey, _portalLinkedPubkeys);
-      await box.put(_portalCompanionsKey,
-          _portalCompanions.map((entry) => entry.toCache()).toList());
-      final overview = _portalOverview;
-      if (overview == null) {
-        await box.delete(_portalOverviewKey);
-      } else {
-        await box.put(_portalOverviewKey, overview.toCache());
-      }
-      await box.put(_portalDeclinedKey, _portalLinkDeclinedDevices);
-      await box.put(_portalSignUnsupportedKey, _portalSignUnsupportedDevices);
-      await box.flush();
+      await write;
     } catch (e) {
-      debugWarn('[ACCOUNT] Failed to save portal account state: $e');
+      debugWarn('[ACCOUNT] Failed to save portal account state (${e.runtimeType})');
     }
   }
 

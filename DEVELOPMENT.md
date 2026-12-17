@@ -1235,7 +1235,8 @@ Live is the default. Developer Mode allows selecting the fixed Dev server
 without entering a key. Startup first resolves the previous effective selection
 from the existing flags and old Dev key, then durably writes a versioned
 environment before deleting that key. The selection survives an interruption
-after deletion. An unresolved startup shows Retry before creating services that
+after deletion. The native storage channel confirms whether the retired key
+exists and acknowledges deletion after durable commit. An unresolved startup shows Retry before creating services that
 make requests. Portal accounts, repeater passwords and custom forwarding
 settings use their existing storage. Forwarding is suspended on Dev.
 
@@ -1244,7 +1245,9 @@ started it. A change cancels a pending socket replay and prevents stale
 responses, catalog pointers and report acknowledgements from updating the new
 server. The provider reserves the change before awaiting storage, and blocks
 it while connecting, driving, uploading, holding pending observations or
-saving a drive. Saved drive uploads retain their original server revision
+saving a drive. Connection attempts keep their original server revision across
+location preflight and a BLE workflow retry. Portal cache writes take a copy
+of the initiating server's data before waiting for storage. Saved drive uploads retain their original server revision
 through registration, retries, batches and release. A missing or null legacy
 destination means Live. Only the exact stored Dev destination selects Dev.
 Unrecognized destinations stay local. Disabling Developer Mode stores both
@@ -1253,8 +1256,9 @@ flags in one Hive write.
 ### Installation credentials
 
 `AuthStore` reads one versioned secure record per fixed audience. Opening a
-store never generates credentials. A locked, unreadable or invalid record
-raises an error, and a failed write invalidates its handle. On a server change
+store never generates credentials. The native storage channel explicitly reports
+absence and makes atomic, durable replacements. A locked, unreadable or invalid
+record raises an error, and a failed write invalidates its handle. On a server change
 the provider invalidates the previous handle and opens the selected record.
 Short-lived grants are held separately in memory. The portal token keeps its
 existing account and companion-linking scope.

@@ -5,7 +5,6 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../utils/debug_logger_io.dart';
 import '../utils/public_key.dart';
 import 'server_config.dart';
-import 'server_settings_store.dart';
 
 /// The half-finished PKCE handshake for one sign-in attempt.
 ///
@@ -72,7 +71,7 @@ abstract class RepeaterPasswordStore {
 
 /// Keychain (iOS) / Keystore-backed EncryptedSharedPreferences (Android).
 class SecureTokenStore
-    implements PortalTokenStore, RepeaterPasswordStore, ServerKeyStore {
+    implements PortalTokenStore, RepeaterPasswordStore {
   // Kept per server (see [ServerConfig.scoped]): a sign-in on one server is
   // never read, sent or cleared while another is active.
   static String get tokenKey => ServerConfig.scoped('portal_app_token');
@@ -186,16 +185,6 @@ class SecureTokenStore
   /// The retired Dev app key, accessed only during the server migration.
   static const String serverKeyKey = 'developer_server_api_key';
 
-  // Settings must distinguish an absent key from an unavailable keystore.
-  // Let the settings transaction handle failures before changing servers.
-  @override
-  Future<String?> readServerKey() => _storage.read(
-      key: serverKeyKey, iOptions: _iosOptions, aOptions: _androidOptions);
-
-  @override
-  Future<void> deleteServerKey() => _storage.delete(
-      key: serverKeyKey, iOptions: _iosOptions, aOptions: _androidOptions);
-
   static const String repeaterPasswordPrefix = 'repeater_admin_pw_';
 
   static String repeaterPasswordKey(String repeaterHex) =>
@@ -228,7 +217,7 @@ class SecureTokenStore
 
 /// Test double. Also useful as a null-object on platforms with no keystore.
 class InMemoryTokenStore
-    implements PortalTokenStore, RepeaterPasswordStore, ServerKeyStore {
+    implements PortalTokenStore, RepeaterPasswordStore {
   // Kept per server, like the real store: what one server's sign-in wrote
   // is not there while another server is active.
   final Map<String, String> _tokens = {};
@@ -244,14 +233,6 @@ class InMemoryTokenStore
       ? _pendings.remove(ServerConfig.storageSuffix)
       : _pendings[ServerConfig.storageSuffix] = value;
   final Map<String, String> repeaterPasswords = {};
-  String? serverKey;
-
-  @override
-  Future<String?> readServerKey() async => serverKey;
-
-  @override
-  Future<void> deleteServerKey() async => serverKey = null;
-
   @override
   Future<String?> readToken() async => token;
 

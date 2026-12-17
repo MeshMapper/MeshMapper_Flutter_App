@@ -255,87 +255,94 @@ class UserPreferences {
     this.customApiIncludeContact = true,
   });
 
-  /// Create from JSON (for persistence)
+  /// Restore individual preferences. A malformed value uses that field's
+  /// default so unrelated saved settings remain available.
   factory UserPreferences.fromJson(Map<String, dynamic> json) {
+    T? read<T>(String key) {
+      final value = json[key];
+      if (value is! T || (value is num && !value.isFinite)) return null;
+      return value;
+    }
+
     return UserPreferences(
       powerLevel: readOutput(
-          json['power_dbm'], json['powerLevel'] as num? ?? lowReportingWatts),
-      txPower: (json['txPower'] as int?) ?? 22,
-      externalAntenna: (json['externalAntenna'] as bool?) ?? false,
-      externalAntennaSet: (json['externalAntennaSet'] as bool?) ?? false,
-      autoPingInterval: (json['autoPingInterval'] as int?) ?? 30,
-      ignoreCarpeater: (json['ignoreCarpeater'] as bool?) ?? false,
+          json['power_dbm'], read<num>('powerLevel') ?? lowReportingWatts),
+      txPower: read<int>('txPower') ?? 22,
+      externalAntenna: read<bool>('externalAntenna') ?? false,
+      externalAntennaSet: read<bool>('externalAntennaSet') ?? false,
+      autoPingInterval: read<int>('autoPingInterval') ?? 30,
+      ignoreCarpeater: read<bool>('ignoreCarpeater') ?? false,
       carpeaterPublicKey:
-          normalizePublicKey(json['carpeaterPublicKey'] as String?),
-      autoPowerSet: (json['autoPowerSet'] as bool?) ?? false,
-      powerLevelSet: (json['powerLevelSet'] as bool?) ?? false,
+          normalizePublicKey(read<String>('carpeaterPublicKey')),
+      autoPowerSet: read<bool>('autoPowerSet') ?? false,
+      powerLevelSet: read<bool>('powerLevelSet') ?? false,
       offlineMode: false, // Never persist - always off by default
-      iataCode: json['iataCode'] as String?,
-      backgroundModeEnabled: (json['backgroundModeEnabled'] as bool?) ?? false,
-      developerModeEnabled: (json['developerModeEnabled'] as bool?) ?? false,
-      mapStyle: (json['mapStyle'] as String?) ?? 'liberty',
+      iataCode: read<String>('iataCode'),
+      backgroundModeEnabled: read<bool>('backgroundModeEnabled') ?? false,
+      developerModeEnabled: read<bool>('developerModeEnabled') ?? false,
+      mapStyle: read<String>('mapStyle') ?? 'liberty',
       closeAppAfterDisconnect:
-          (json['closeAppAfterDisconnect'] as bool?) ?? false,
-      themeMode: (json['themeMode'] as String?) ?? 'dark',
-      unitSystem: (json['unitSystem'] as String?) ?? 'metric',
-      hybridModeEnabled: (json['hybridModeEnabled'] as bool?) ?? true,
-      smartPingEnabled: (json['smartPingEnabled'] as bool?) ?? true,
-      smartPingFloodOnly: (json['smartPingFloodOnly'] as bool?) ?? true,
+          read<bool>('closeAppAfterDisconnect') ?? false,
+      themeMode: read<String>('themeMode') ?? 'dark',
+      unitSystem: read<String>('unitSystem') ?? 'metric',
+      hybridModeEnabled: read<bool>('hybridModeEnabled') ?? true,
+      smartPingEnabled: read<bool>('smartPingEnabled') ?? true,
+      smartPingFloodOnly: read<bool>('smartPingFloodOnly') ?? true,
       smartPingRecentCoverageOnly:
-          (json['smartPingRecentCoverageOnly'] as bool?) ?? false,
-      showDeferredMarkers: (json['showDeferredMarkers'] as bool?) ?? true,
-      smartPingDays: switch ((json['smartPingDays'] as num?)?.toInt()) {
+          read<bool>('smartPingRecentCoverageOnly') ?? false,
+      showDeferredMarkers: read<bool>('showDeferredMarkers') ?? true,
+      smartPingDays: switch (read<num>('smartPingDays')?.toInt()) {
         final int d when d >= SmartPingDays.min && d <= SmartPingDays.max => d,
         _ => SmartPingDays.defaultDays,
       },
-      scopeDiscoveryEnabled: (json['scopeDiscoveryEnabled'] as bool?) ?? false,
+      scopeDiscoveryEnabled: read<bool>('scopeDiscoveryEnabled') ?? false,
       scopeDiscoveryDays: switch (
-          (json['scopeDiscoveryDays'] as num?)?.toInt()) {
+          read<num>('scopeDiscoveryDays')?.toInt()) {
         null => ScopeDiscoveryDays.defaultDays,
         final int d when d < ScopeDiscoveryDays.min => ScopeDiscoveryDays.min,
         final int d when d > ScopeDiscoveryDays.max => ScopeDiscoveryDays.max,
         final int d => d,
       },
-      mapAutoFollow: (json['mapAutoFollow'] as bool?) ?? false,
-      mapAlwaysNorth: (json['mapAlwaysNorth'] as bool?) ?? true,
-      mapRotationLocked: (json['mapRotationLocked'] as bool?) ?? false,
-      disableRssiFilter: (json['disableRssiFilter'] as bool?) ?? false,
-      anonymousMode: (json['anonymousMode'] as bool?) ?? false,
-      broadcastCoords: (json['broadcastCoords'] as bool?) ?? false,
-      discDropEnabled: (json['discDropEnabled'] as bool?) ?? false,
-      floodTrafficEnabled: (json['floodTrafficEnabled'] as bool?) ?? false,
+      mapAutoFollow: read<bool>('mapAutoFollow') ?? false,
+      mapAlwaysNorth: read<bool>('mapAlwaysNorth') ?? true,
+      mapRotationLocked: read<bool>('mapRotationLocked') ?? false,
+      disableRssiFilter: read<bool>('disableRssiFilter') ?? false,
+      anonymousMode: read<bool>('anonymousMode') ?? false,
+      broadcastCoords: read<bool>('broadcastCoords') ?? false,
+      discDropEnabled: read<bool>('discDropEnabled') ?? false,
+      floodTrafficEnabled: read<bool>('floodTrafficEnabled') ?? false,
       deleteChannelOnDisconnect:
-          (json['deleteChannelOnDisconnect'] as bool?) ?? true,
-      minPingDistanceMeters: (json['minPingDistanceMeters'] as int?) ?? 25,
-      autoStopAfterIdle: (json['autoStopAfterIdle'] as bool?) ?? true,
-      showTopRepeaters: (json['showTopRepeaters'] as bool?) ?? false,
-      largerTopRepeaters: (json['largerTopRepeaters'] as bool?) ?? false,
+          read<bool>('deleteChannelOnDisconnect') ?? true,
+      minPingDistanceMeters: read<int>('minPingDistanceMeters') ?? 25,
+      autoStopAfterIdle: read<bool>('autoStopAfterIdle') ?? true,
+      showTopRepeaters: read<bool>('showTopRepeaters') ?? false,
+      largerTopRepeaters: read<bool>('largerTopRepeaters') ?? false,
       topHeardRows: _topHeardRowsFromJson(json['topHeardRows']),
-      topHeardShowNames: (json['topHeardShowNames'] as bool?) ?? false,
-      liveActivityShowNames: (json['liveActivityShowNames'] as bool?) ?? true,
-      markerStyle: (json['markerStyle'] as String?) ?? 'dot',
-      gpsMarkerStyle: _migrateGpsMarkerStyle(json['gpsMarkerStyle'] as String?),
+      topHeardShowNames: read<bool>('topHeardShowNames') ?? false,
+      liveActivityShowNames: read<bool>('liveActivityShowNames') ?? true,
+      markerStyle: read<String>('markerStyle') ?? 'dot',
+      gpsMarkerStyle: _migrateGpsMarkerStyle(read<String>('gpsMarkerStyle')),
       gpsMarkerColor: GpsMarkerColors.normalize(
           json['gpsMarkerColor'] is String ? json['gpsMarkerColor'] : null),
-      colorVisionType: (json['colorVisionType'] as String?) ?? 'none',
-      mapTilesEnabled: (json['mapTilesEnabled'] as bool?) ?? true,
+      colorVisionType: read<String>('colorVisionType') ?? 'none',
+      mapTilesEnabled: read<bool>('mapTilesEnabled') ?? true,
       coverageOverlayOpacity:
-          (json['coverageOverlayOpacity'] as num?)?.toDouble() ?? 0.7,
-      coverageGridSize: switch ((json['coverageGridSize'] as num?)?.toInt()) {
+          read<num>('coverageOverlayOpacity')?.toDouble() ?? 0.7,
+      coverageGridSize: switch (read<num>('coverageGridSize')?.toInt()) {
         100 => 100,
         _ => 300,
       },
       showRepeaterCoverageLines:
-          (json['showRepeaterCoverageLines'] as bool?) ?? false,
+          read<bool>('showRepeaterCoverageLines') ?? false,
       disconnectAlertEnabled:
-          (json['disconnectAlertEnabled'] as bool?) ?? false,
-      customApiEnabled: (json['customApiEnabled'] as bool?) ?? false,
-      customApiUrl: json['customApiUrl'] as String?,
-      customApiKey: json['customApiKey'] as String?,
+          read<bool>('disconnectAlertEnabled') ?? false,
+      customApiEnabled: read<bool>('customApiEnabled') ?? false,
+      customApiUrl: read<String>('customApiUrl'),
+      customApiKey: read<String>('customApiKey'),
       customApiDisclaimerAccepted:
-          (json['customApiDisclaimerAccepted'] as bool?) ?? false,
+          read<bool>('customApiDisclaimerAccepted') ?? false,
       customApiIncludeContact:
-          (json['customApiIncludeContact'] as bool?) ?? true,
+          read<bool>('customApiIncludeContact') ?? true,
     );
   }
 

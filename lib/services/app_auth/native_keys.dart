@@ -238,40 +238,9 @@ class NativeKeys {
         alias.kind == NativeKeyKind.apple) {
       throw const FormatException('Invalid signature input');
     }
-    final text = utf8.decode(bytes);
+    final text = _inputText(bytes);
     if (purpose == SignaturePurpose.requestProof) {
-      if (alias.kind != NativeKeyKind.request) {
-        throw const FormatException('Invalid proof key');
-      }
-      final parts = text.split('.');
-      if (parts.length != 2) throw const FormatException('Invalid proof input');
-      final header = _jsonObject(utf8.decode(authDecodeBase64Url(parts[0])));
-      final claims = _jsonObject(utf8.decode(authDecodeBase64Url(parts[1])));
-      final target = claims['htu'];
-      if (header.length != 3 ||
-          header['typ'] != 'dpop+jwt' ||
-          header['alg'] != 'ES256' ||
-          target is! String ||
-          !target.startsWith('${alias.server.audience}/') ||
-          claims.length != 8 ||
-          (claims['htm'] != 'GET' && claims['htm'] != 'POST') ||
-          claims['iat'] is! int) {
-        throw const FormatException('Invalid proof input');
-      }
-      final uri = Uri.parse(target);
-      if (uri.hasQuery ||
-          uri.hasFragment ||
-          uri.hasPort ||
-          uri.host != alias.server.domain) {
-        throw const FormatException('Invalid proof target');
-      }
-      for (final field in ['ath', 'body_hash', 'query_hash']) {
-        authDecodeBase64Url(claims[field] as String, length: 32);
-      }
-      for (final field in ['jti', 'op_id']) {
-        authDecodeBase64Url(claims[field] as String, length: 16);
-      }
-      PublicJwk.fromJson((header['jwk'] as Map).cast<String, Object?>());
+      _validateRequestProof(alias, text);
       return;
     }
 
@@ -288,36 +257,26 @@ class NativeKeys {
           length: 32);
       authDecodeBase64Url(challenge.remove('request_key_thumbprint') as String,
           length: 32);
-      AuthChallenge.fromJson(challenge);
+      final parsed = AuthChallenge.fromJson(challenge);
+      if ((parsed.purpose == AuthPurpose.enroll &&
+              parsed.installIdOrEmpty.isNotEmpty) ||
+          ({AuthPurpose.renew, AuthPurpose.rotate, AuthPurpose.firstBinding}
+                  .contains(parsed.purpose) &&
+              parsed.installIdOrEmpty.isEmpty)) {
+        throw const FormatException('Invalid challenge identity');
+      }
     }
-    final action = control['action'];
-    final audience = control['audience'];
-    final correctAudience = audience == alias.server.audience;
+    final correctAudience = control['audience'] == alias.server.audience;
     final valid = switch (purpose) {
       SignaturePurpose.enrollment => alias.kind == NativeKeyKind.request &&
           correctAudience &&
-          control['request_key_thumbprint'] is String &&
-          AuthPurpose.values.any((p) =>
-              p != AuthPurpose.firstBinding && p.wire == control['purpose']),
+          control['purpose'] != AuthPurpose.firstBinding.wire,
       SignaturePurpose.rotationPrevious =>
         alias.kind == NativeKeyKind.request &&
             correctAudience &&
-            control['request_key_thumbprint'] is String &&
-            control['purpose'] == 'rotate',
-      SignaturePurpose.recordingOpen => correctAudience &&
-          control['environment'] == alias.server.name &&
-          action == 'open' &&
-          control['kind'] ==
-              (alias.kind == NativeKeyKind.request ? 'registered' : 'local'),
-      SignaturePurpose.recordingFinal => action == 'final' &&
-          control.length == 6 &&
-          control['chunk_count'] is int &&
-          authDecodeBase64Url(control['recording_id'] as String, length: 16)
-              .isNotEmpty &&
-          authDecodeBase64Url(control['opening_hash'] as String, length: 32)
-              .isNotEmpty &&
-          authDecodeBase64Url(control['chunks_hash'] as String, length: 32)
-              .isNotEmpty,
+            control['purpose'] == AuthPurpose.rotate.wire,
+      SignaturePurpose.recordingOpen => _validRecordingOpen(alias, control),
+      SignaturePurpose.recordingFinal => _validRecordingFinal(control),
       SignaturePurpose.firstBinding => alias.kind == NativeKeyKind.recording &&
           correctAudience &&
           control['purpose'] == 'first_binding' &&
@@ -327,6 +286,166 @@ class NativeKeys {
     if (!valid) throw const FormatException('Invalid signed control');
   }
 
-  Map<String, Object?> _jsonObject(String text) =>
-      (jsonDecode(text) as Map).cast<String, Object?>();
+  static const _installationPostPaths = {
+    '/wardrive-api.php/devices',
+    '/wardrive-api.php/auth',
+    '/wardrive-api.php/wardrive',
+    '/wardrive-api.php/repeater',
+    '/debug/submitdebug.php/create-ticket',
+    '/debug/submitdebug.php/request-upload',
+    '/debug/submitdebug.php/upload/',
+    '/debug/submitdebug.php/upload-complete',
+  };
+
+  void _validateRequestProof(NativeKeyAlias alias, String text) {
+    final parts = text.split('.');
+    if (alias.kind != NativeKeyKind.request || parts.length != 2) {
+      throw const FormatException('Invalid proof input');
+    }
+    final header = _jsonObject(_inputText(authDecodeBase64Url(parts[0])));
+    final claims = _jsonObject(_inputText(authDecodeBase64Url(parts[1])));
+    final target = claims['htu'];
+    final origin = alias.server.audience;
+    final time = claims['iat'];
+    if (header.length != 3 ||
+        header['typ'] != 'dpop+jwt' ||
+        header['alg'] != 'ES256' ||
+        claims.length != 8 ||
+        claims['htm'] != 'POST' ||
+        target is! String ||
+        !target.startsWith(origin) ||
+        !_installationPostPaths.contains(target.substring(origin.length)) ||
+        time is! int ||
+        time < 1 ||
+        time > 9007199254740991) {
+      throw const FormatException('Invalid proof input');
+    }
+    final emptyHash = authDigest(const []);
+    final hasUploadQuery = target.endsWith('/debug/submitdebug.php/upload/');
+    if ((claims['query_hash'] != emptyHash) != hasUploadQuery) {
+      throw const FormatException('Invalid proof query');
+    }
+    for (final field in ['ath', 'body_hash', 'query_hash']) {
+      authDecodeBase64Url(claims[field] as String, length: 32);
+    }
+    for (final field in ['jti', 'op_id']) {
+      authDecodeBase64Url(claims[field] as String, length: 16);
+    }
+    PublicJwk.fromJson((header['jwk'] as Map).cast<String, Object?>());
+  }
+
+  bool _validRecordingOpen(NativeKeyAlias alias, Map<String, Object?> control) {
+    const required = {
+      'protocol',
+      'action',
+      'kind',
+      'audience',
+      'environment',
+      'recording_id',
+      'started_at',
+      'public_key',
+      'ver',
+      'thumbprint',
+    };
+    const stringLimits = {
+      'who': 80,
+      'model': 100,
+      'power': 32,
+      'radio_freq': 40
+    };
+    final expectedKind =
+        alias.kind == NativeKeyKind.request ? 'registered' : 'local';
+    final startedAt = control['started_at'];
+    final version = control['ver'];
+    final radio = control['public_key'];
+    if (!required.every(control.containsKey) ||
+        control.keys.any((key) =>
+            !required.contains(key) &&
+            !stringLimits.containsKey(key) &&
+            key != 'power_dbm') ||
+        control['action'] != 'open' ||
+        control['kind'] != expectedKind ||
+        control['audience'] != alias.server.audience ||
+        control['environment'] != alias.server.name ||
+        startedAt is! int ||
+        startedAt < 1 ||
+        version is! String ||
+        version.trim().isEmpty ||
+        utf8.encode(version).length > 40 ||
+        radio is! String ||
+        !RegExp(r'^[A-F0-9]{64}$').hasMatch(radio)) {
+      return false;
+    }
+    authDecodeBase64Url(control['recording_id'] as String, length: 16);
+    authDecodeBase64Url(control['thumbprint'] as String, length: 32);
+    for (final entry in stringLimits.entries) {
+      if (!control.containsKey(entry.key)) continue;
+      final value = control[entry.key];
+      if (value is! String || utf8.encode(value).length > entry.value) {
+        return false;
+      }
+    }
+    final frequency = control['radio_freq'];
+    if (frequency is String && !RegExp(r'^[0-9][0-9.,]{0,39}$').hasMatch(frequency)) {
+      return false;
+    }
+    if (control.containsKey('power_dbm')) {
+      final dbm = control['power_dbm'];
+      if (!(dbm is int && dbm >= 0 && dbm <= 50 ||
+          dbm is String &&
+              RegExp(r'^-(?:[1-9]|[12][0-9]|30)$').hasMatch(dbm))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool _validRecordingFinal(Map<String, Object?> control) {
+    final count = control['chunk_count'];
+    if (control['action'] != 'final' ||
+        control.length != 6 ||
+        count is! int ||
+        count < 1 ||
+        count > 8192) {
+      return false;
+    }
+    authDecodeBase64Url(control['recording_id'] as String, length: 16);
+    authDecodeBase64Url(control['opening_hash'] as String, length: 32);
+    authDecodeBase64Url(control['chunks_hash'] as String, length: 32);
+    return true;
+  }
+
+  String _inputText(Uint8List bytes) {
+    if (bytes.length >= 3 &&
+        bytes[0] == 0xef &&
+        bytes[1] == 0xbb &&
+        bytes[2] == 0xbf) {
+      throw const FormatException('Unexpected UTF-8 BOM');
+    }
+    return utf8.decode(bytes);
+  }
+
+  static final _jsonTokens = RegExp(r'"(?:[^"\\]|\\.)*"|[{}:]', dotAll: true);
+  static final _memberColon = RegExp(r'\s*:');
+
+  Map<String, Object?> _jsonObject(String text) {
+    final decoded = (jsonDecode(text) as Map).cast<String, Object?>();
+    // Dart's JSON decoder collapses duplicate names. Scan the already-validated
+    // source and compare the decoded names within each object before signing.
+    final objectNames = <Set<String>>[];
+    for (final token in _jsonTokens.allMatches(text)) {
+      final value = token[0]!;
+      if (value == '{') {
+        objectNames.add({});
+      } else if (value == '}') {
+        objectNames.removeLast();
+      } else if (value.startsWith('"') &&
+          _memberColon.matchAsPrefix(text, token.end) != null) {
+        if (!objectNames.last.add(jsonDecode(value) as String)) {
+          throw const FormatException('Duplicate signed JSON member');
+        }
+      }
+    }
+    return decoded;
+  }
 }

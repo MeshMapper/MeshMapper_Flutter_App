@@ -1,52 +1,13 @@
 import 'dart:convert';
 
-import 'package:flutter/services.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-
-import '../portal_token_store.dart';
 import '../server_config.dart';
 import 'models.dart';
 import 'native_keys.dart';
 
-enum AuthStoreFailure { unavailable, locked, invalid, closed }
+import 'native_storage.dart';
 
-class AuthStoreException implements Exception {
-  const AuthStoreException(this.failure);
-
-  final AuthStoreFailure failure;
-
-  @override
-  String toString() => 'AuthStoreException(${failure.name})';
-}
-
-abstract interface class AuthStorage {
-  Future<String?> read(String key);
-  Future<void> write(String key, String value);
-}
-
-class _DeviceAuthStorage implements AuthStorage {
-  const _DeviceAuthStorage();
-
-  // This Android file already has an exact backup exclusion. The different
-  // entry names keep installation state separate from portal credentials.
-  static const _storage = FlutterSecureStorage(
-    iOptions: IOSOptions(
-      accessibility: KeychainAccessibility.first_unlock_this_device,
-    ),
-    aOptions: AndroidOptions(
-      encryptedSharedPreferences: true,
-      sharedPreferencesName: SecureTokenStore.androidPreferencesName,
-      resetOnError: false,
-    ),
-  );
-
-  @override
-  Future<String?> read(String key) => _storage.read(key: key);
-
-  @override
-  Future<void> write(String key, String value) =>
-      _storage.write(key: key, value: value);
-}
+export 'native_storage.dart'
+    show AuthStorage, AuthStoreException, AuthStoreFailure;
 
 /// Durable state for a selected installation. Before enrollment the request
 /// alias can be reserved with no installation ID and generation zero. Access
@@ -165,14 +126,11 @@ class AuthStore {
     return _state;
   }
 
-  static String _key(ServerEnvironment server) =>
-      'app_installation_v1_${server.name}';
-
   static Future<AuthStore> open(String audience, {AuthStorage? storage}) async {
     final server = ServerEnvironment.fromAudience(audience);
-    final backend = storage ?? const _DeviceAuthStorage();
+    final backend = storage ?? const NativeAuthStorage();
     final raw = await _access(
-        () => backend.read(_key(server)).timeout(const Duration(seconds: 5)));
+        () => backend.read(server).timeout(const Duration(seconds: 5)));
     try {
       InstallationState? state;
       if (raw != null) {
@@ -213,14 +171,8 @@ class AuthStore {
         'installation': next?._toJson(),
       });
       try {
-        if (await _access(() => _storage.read(_key(server))) != _storedValue) {
-          throw const AuthStoreException(AuthStoreFailure.invalid);
-        }
-        _checkOpen();
-        await _access(() => _storage.write(_key(server), value));
-        if (await _access(() => _storage.read(_key(server))) != value) {
-          throw const AuthStoreException(AuthStoreFailure.unavailable);
-        }
+        await _access(() =>
+            _storage.replace(server, expected: _storedValue, record: value));
         _checkOpen();
         _state = next;
         _storedValue = value;
@@ -259,13 +211,8 @@ class AuthStore {
   static Future<T> _access<T>(Future<T> Function() action) async {
     try {
       return await action();
-    } on PlatformException catch (error) {
-      // errSecInteractionNotAllowed is returned as an iOS keychain status.
-      final locked = error.code == 'locked' ||
-          error.code == '-25308' ||
-          error.details == -25308;
-      throw AuthStoreException(
-          locked ? AuthStoreFailure.locked : AuthStoreFailure.unavailable);
+    } on AuthStoreException {
+      rethrow;
     } catch (_) {
       throw const AuthStoreException(AuthStoreFailure.unavailable);
     }

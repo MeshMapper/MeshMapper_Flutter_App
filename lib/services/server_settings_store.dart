@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:hive_flutter/hive_flutter.dart';
 
-import 'portal_token_store.dart';
+import 'app_auth/native_storage.dart';
 import 'server_config.dart';
 
 class ServerSettings {
@@ -15,11 +15,15 @@ class ServerSettings {
       dev ? ServerEnvironment.dev : ServerEnvironment.live;
 }
 
-/// Access to the retired Dev app key for migration. Portal and forwarding
-/// credentials are independent.
-abstract class ServerKeyStore {
-  Future<String?> readServerKey();
-  Future<void> deleteServerKey();
+class _BrowserRetiredKeyStore implements ServerKeyStore {
+  const _BrowserRetiredKeyStore();
+
+  @override
+  Future<RetiredKeyPresence> readRetiredDevKey() async =>
+      RetiredKeyPresence.absent;
+
+  @override
+  Future<void> deleteRetiredDevKey() async {}
 }
 
 class ServerSettingsStore {
@@ -34,8 +38,8 @@ class ServerSettingsStore {
   ServerSettingsStore({ServerKeyStore? keys}) : _keys = keys ?? _defaultKeys();
 
   static ServerKeyStore _defaultKeys() {
-    if (kIsWeb) return InMemoryTokenStore();
-    return SecureTokenStore();
+    if (kIsWeb) return const _BrowserRetiredKeyStore();
+    return const NativeAuthStorage();
   }
 
   static Map<String, Object> _record(ServerSettings settings,
@@ -87,19 +91,17 @@ class ServerSettingsStore {
         throw const FormatException('Unknown legacy server preference');
       }
       final wasDev = developerMode && raw is Map && raw['dev'] == true;
-      final key = wasDev ? await _keys.readServerKey().timeout(_timeout) : null;
-      selected = ServerSettings(dev: key != null && key.trim().isNotEmpty);
+      final presence = wasDev
+          ? await _keys.readRetiredDevKey().timeout(_timeout)
+          : RetiredKeyPresence.absent;
+      selected = ServerSettings(dev: presence == RetiredKeyPresence.nonblank);
       await box.put(settingsKey, _record(selected, cleaned: false));
       await box.flush();
     }
 
-    // A successful read after deletion distinguishes absence from a locked
-    // keystore or a delete that silently failed.
+    // Only the native peer can confirm that deletion survived a restart.
     // Retrying a timed-out delete only touches the same retired key.
-    await _keys.deleteServerKey().timeout(_timeout);
-    if (await _keys.readServerKey().timeout(_timeout) != null) {
-      throw StateError('Could not retire the old server key');
-    }
+    await _keys.deleteRetiredDevKey().timeout(_timeout);
     await box.put(settingsKey, _record(selected, cleaned: true));
     await box.flush();
     return selected;

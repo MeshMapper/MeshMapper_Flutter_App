@@ -13,6 +13,7 @@ import 'package:mesh_mapper/models/user_preferences.dart';
 import 'package:mesh_mapper/services/app_auth/auth_store.dart';
 import 'package:mesh_mapper/services/app_auth/models.dart';
 import 'package:mesh_mapper/services/app_auth/native_keys.dart';
+import 'package:mesh_mapper/services/app_auth/native_storage.dart';
 import 'package:mesh_mapper/services/custom_api_service.dart';
 import 'package:mesh_mapper/services/portal_token_store.dart';
 import 'package:mesh_mapper/services/server_config.dart';
@@ -29,7 +30,8 @@ final _jwk = PublicJwk.fromJson(_android['jwk'] as Map<String, dynamic>);
 final _dev = ServerEnvironment.dev.audience;
 final _live = ServerEnvironment.live.audience;
 
-class _LegacyKeys extends InMemoryTokenStore {
+class _LegacyKeys extends InMemoryTokenStore implements ServerKeyStore {
+  String? serverKey;
   bool locked = false;
   bool failAfterDelete = false;
   int reads = 0;
@@ -37,18 +39,22 @@ class _LegacyKeys extends InMemoryTokenStore {
   void Function()? onDelete;
 
   @override
-  Future<String?> readServerKey() async {
+  Future<RetiredKeyPresence> readRetiredDevKey() async {
     reads++;
     if (locked) throw PlatformException(code: 'locked');
     await allowRead?.future;
-    return super.readServerKey();
+    final key = serverKey;
+    if (key == null) return RetiredKeyPresence.absent;
+    return key.trim().isEmpty
+        ? RetiredKeyPresence.blank
+        : RetiredKeyPresence.nonblank;
   }
 
   @override
-  Future<void> deleteServerKey() async {
+  Future<void> deleteRetiredDevKey() async {
     onDelete?.call();
     if (locked) throw PlatformException(code: 'locked');
-    await super.deleteServerKey();
+    serverKey = null;
     if (failAfterDelete) throw StateError('Interrupted after deletion');
   }
 }
@@ -59,14 +65,19 @@ class _Storage implements AuthStorage {
   bool loseWrite = false;
 
   @override
-  Future<String?> read(String key) async {
-    if (locked) throw PlatformException(code: 'locked');
-    return values[key];
+  Future<String?> read(ServerEnvironment server) async {
+    if (locked) throw const AuthStoreException(AuthStoreFailure.locked);
+    return values[server.name];
   }
 
   @override
-  Future<void> write(String key, String value) async {
-    if (!loseWrite) values[key] = value;
+  Future<void> replace(ServerEnvironment server,
+      {required String? expected, required String record}) async {
+    if (values[server.name] != expected) {
+      throw const AuthStoreException(AuthStoreFailure.invalid);
+    }
+    if (loseWrite) throw const AuthStoreException(AuthStoreFailure.unavailable);
+    values[server.name] = record;
   }
 }
 
@@ -124,7 +135,7 @@ void main() {
       expect((await settings.applyAtStartup()).dev, isTrue);
       expect(ServerConfig.isDev, isTrue);
       expect(ServerConfig.apiKey, isEmpty);
-      expect(await keys.readServerKey(), isNull);
+      expect(keys.serverKey, isNull);
 
       final savedPrefs = UserPreferences.fromJson(
           Map<String, dynamic>.from(preferences.get('preferences') as Map));
@@ -157,26 +168,26 @@ void main() {
         () async {
       expect((await settings.applyAtStartup()).dev, isFalse);
       expect(ServerConfig.isDev, isFalse);
-      expect(keys.reads, 1, reason: 'only the legacy key deletion check');
+      expect(keys.reads, 0, reason: 'durable deletion needs no readback');
     });
 
     test('a fresh preference box still retires a surviving legacy key',
         () async {
       keys.serverKey = 'synthetic-keychain-only-key';
       expect((await settings.applyAtStartup()).dev, isFalse);
-      expect(await keys.readServerKey(), isNull);
+      expect(keys.serverKey, isNull);
     });
 
     test('upgrade retains the previous effective Live selection', () async {
       await _legacyDev(preferences, keys);
       await preferences.put('preferences', {'developerModeEnabled': false});
       expect((await settings.applyAtStartup()).dev, isFalse);
-      expect(await keys.readServerKey(), isNull);
+      expect(keys.serverKey, isNull);
     });
 
     test('a stored legacy Dev flag with no key was effectively Live', () async {
       await _legacyDev(preferences, keys);
-      await keys.deleteServerKey();
+      await keys.deleteRetiredDevKey();
       expect((await settings.applyAtStartup()).dev, isFalse);
     });
 
@@ -198,7 +209,7 @@ void main() {
       await _legacyDev(preferences, keys);
       keys.failAfterDelete = true;
       await expectLater(settings.applyAtStartup(), throwsStateError);
-      expect(await keys.readServerKey(), isNull);
+      expect(keys.serverKey, isNull);
       await preferences.close();
       keys.failAfterDelete = false;
 
@@ -216,8 +227,7 @@ void main() {
       keys.allowRead!.complete();
       expect((await first).dev, isTrue);
       expect((await second).dev, isTrue);
-      expect(keys.reads, 2,
-          reason: 'read before migration and one deletion check');
+      expect(keys.reads, 1, reason: 'only the legacy selection read');
     });
 
     for (final malformed in [
@@ -235,6 +245,32 @@ void main() {
         expect(preferences.get(ServerSettingsStore.settingsKey), malformed);
       });
     }
+
+    test('recovering a malformed preference keeps Dev on restart', () async {
+      await _legacyDev(preferences, keys);
+      final raw = {
+        'developerModeEnabled': true,
+        'customApiEnabled': true,
+        'customApiKey': 'synthetic-forwarding-key',
+        'customApiUrl': 'https://forward.example.invalid',
+        'autoPingInterval': 'malformed',
+      };
+      await preferences.put('preferences', raw);
+      expect((await settings.applyAtStartup()).dev, isTrue);
+
+      final hydrated = UserPreferences.fromJson(
+          Map<String, dynamic>.from(preferences.get('preferences') as Map));
+      await preferences.put(
+          'preferences', hydrated.copyWith(autoPingInterval: 45).toJson());
+      await preferences.close();
+      expect((await settings.applyAtStartup()).dev, isTrue);
+      preferences = Hive.box(ServerSettingsStore.preferencesBoxName);
+      final saved = preferences.get('preferences') as Map;
+      expect(saved['autoPingInterval'], 45);
+      expect(saved['customApiEnabled'], isTrue);
+      expect(saved['customApiKey'], raw['customApiKey']);
+      expect(saved['customApiUrl'], raw['customApiUrl']);
+    });
 
     test('versioned switch is keyless and checks for pending work before save',
         () async {
@@ -332,8 +368,7 @@ void main() {
     expect(dev.state?.requestKeyAlias, devState.requestKeyAlias);
     expect(liveAgain.state?.installId, isNot(dev.state?.installId));
 
-    final devEntry =
-        storage.values.keys.singleWhere((key) => key.endsWith('_dev'));
+    final devEntry = storage.values.keys.singleWhere((key) => key == 'dev');
     storage.values[devEntry] = storage.values.values
         .singleWhere((value) => value.contains(liveState.installId!));
     await expectLater(
@@ -528,7 +563,113 @@ void main() {
           hasLength(64));
       expect(calls.last.arguments['bytes'], evidence);
       expect(calls.last.arguments['purpose'], 'enrollment');
+      Uint8List control(String source, {bool pinAudience = true}) {
+        final fields = _json(jsonDecode(source));
+        return authControlBytes({
+          ...fields,
+          if (pinAudience) 'audience': _dev,
+        });
+      }
+
+      Uint8List requestInput(String name) {
+        final vector = _json(_fixture['requests'][name]);
+        final header = (vector['signing_input'] as String).split('.').first;
+        final claims = _json(vector['claims']);
+        final original = Uri.parse(claims['htu'] as String);
+        return Uint8List.fromList(
+            utf8.encode('$header.${authBase64Url(utf8.encode(
+          jsonEncode({...claims, 'htu': '$_dev${original.path}'}),
+        ))}'));
+      }
+
+      final recordings = _json(_fixture['recordings']);
+      final local = _json(recordings['local']);
+      final registered = _json(recordings['registered']);
+      final rotation = _json(_fixture['contexts']['rotation']);
+      final previousProof = control(rotation['E'] as String);
+      final binding = control(local['statement'] as String);
+      final opening = control(local['opening_json'] as String);
+      final finalControl =
+          control(local['final_json'] as String, pinAudience: false);
+      for (final (alias, purpose, bytes) in [
+        (key.alias, SignaturePurpose.rotationPrevious, previousProof),
+        (key.alias, SignaturePurpose.requestProof, requestInput('batch')),
+        (key.alias, SignaturePurpose.requestProof, requestInput('upload')),
+        (
+          key.alias,
+          SignaturePurpose.recordingOpen,
+          control(registered['opening_json'] as String)
+        ),
+        (recording.alias, SignaturePurpose.recordingOpen, opening),
+        (recording.alias, SignaturePurpose.recordingFinal, finalControl),
+        (recording.alias, SignaturePurpose.firstBinding, binding),
+      ]) {
+        expect(
+            await bridge.sign(alias, bytes, purpose: purpose), hasLength(64));
+        expect(calls.last.arguments['bytes'], bytes);
+        expect(calls.last.arguments['purpose'], purpose.wire);
+      }
+
       final sent = calls.length;
+      final proofParts = utf8.decode(requestInput('batch')).split('.');
+      final proofHeader = utf8.decode(authDecodeBase64Url(proofParts.first));
+      final duplicateHeader =
+          '{"\\u0074yp":"dpop+jwt",${proofHeader.substring(1)}';
+      final proofClaims = utf8.decode(authDecodeBase64Url(proofParts.last));
+      final duplicateClaims = '{"jti":null,${proofClaims.substring(1)}';
+      final withDuplicateHeader =
+          '${authBase64Url(utf8.encode(duplicateHeader))}.${proofParts.last}';
+      final withDuplicateClaim =
+          '${proofParts.first}.${authBase64Url(utf8.encode(duplicateClaims))}';
+      final withBom = '${proofParts.first}.${authBase64Url([
+            0xef,
+            0xbb,
+            0xbf,
+            ...utf8.encode(proofClaims)
+          ])}';
+      final finalFields = _json(jsonDecode(utf8.decode(finalControl)));
+      final openingFields = _json(jsonDecode(utf8.decode(opening)));
+      for (final (alias, purpose, bytes) in [
+        (key.alias, SignaturePurpose.rotationPrevious, evidence),
+        (key.alias, SignaturePurpose.firstBinding, binding),
+        (recording.alias, SignaturePurpose.requestProof, requestInput('batch')),
+        (
+          recording.alias,
+          SignaturePurpose.recordingOpen,
+          authControlBytes({...openingFields, 'extra': 'unknown'})
+        ),
+        (
+          recording.alias,
+          SignaturePurpose.recordingOpen,
+          authControlBytes({...openingFields, 'public_key': 'invalid'})
+        ),
+        (
+          recording.alias,
+          SignaturePurpose.recordingOpen,
+          authControlBytes({...openingFields, 'radio_freq': '.'})
+        ),
+        (
+          recording.alias,
+          SignaturePurpose.recordingOpen,
+          Uint8List.fromList([0xef, 0xbb, 0xbf, ...opening])
+        ),
+        (
+          recording.alias,
+          SignaturePurpose.recordingFinal,
+          authControlBytes({...finalFields, 'chunk_count': 0})
+        ),
+        for (final proof in [withDuplicateHeader, withDuplicateClaim, withBom])
+          (
+            key.alias,
+            SignaturePurpose.requestProof,
+            Uint8List.fromList(utf8.encode(proof))
+          ),
+      ]) {
+        await expectLater(
+            bridge.sign(alias, bytes, purpose: purpose),
+            throwsA(isA<NativeKeyException>().having(
+                (error) => error.failure, 'failure', NativeKeyFailure.denied)));
+      }
       await expectLater(
           bridge.sign(live.alias, evidence,
               purpose: SignaturePurpose.enrollment),
@@ -546,6 +687,305 @@ void main() {
       expect(calls, hasLength(sent));
     });
   }
+
+  for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
+    test('$platform installation storage needs an explicit native absence',
+        () async {
+      debugDefaultTargetPlatformOverride = platform;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      const channel = MethodChannel(NativeKeys.channelName);
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return {'status': 'absent'};
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final store = await AuthStore.open(_dev);
+      expect(store.state, isNull);
+      expect(calls.single.method, 'readInstallationState');
+      expect(calls.single.arguments['environment'], 'dev');
+    });
+
+    test('$platform startup requires a durable native deletion acknowledgement',
+        () async {
+      debugDefaultTargetPlatformOverride = platform;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final dir = await Directory.systemTemp.createTemp('native_auth_red');
+      Hive.init(dir.path);
+      addTearDown(() async {
+        await Hive.close();
+        await dir.delete(recursive: true);
+      });
+      final box = await Hive.openBox(ServerSettingsStore.preferencesBoxName);
+      await box.put('preferences', {'developerModeEnabled': true});
+      await box.put(ServerSettingsStore.settingsKey, {'dev': true});
+      const channel = MethodChannel(NativeKeys.channelName);
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        return switch (call.method) {
+          'readRetiredDevKey' => {'status': 'present', 'nonblank': true},
+          'deleteRetiredDevKey' => {'status': 'unavailable'},
+          _ => null,
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await expectLater(
+          ServerSettingsStore().applyAtStartup(), throwsException);
+      expect(calls, ['readRetiredDevKey', 'deleteRetiredDevKey']);
+      expect(box.get(ServerSettingsStore.settingsKey)['environment'], 'dev');
+      expect(box.get(ServerSettingsStore.settingsKey)['legacy_key_removed'],
+          isFalse);
+    });
+  }
+
+  for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
+    test('$platform typed reads and atomic replacement survive restart',
+        () async {
+      debugDefaultTargetPlatformOverride = platform;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      const channel = MethodChannel(NativeKeys.channelName);
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final durable = <String, String>{};
+      var nextWrite = 'committed';
+      var intentionalReadFault = false;
+      Object? faultyRead;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        final args = call.arguments as Map;
+        final server = args['environment'] as String;
+        expect(
+            args['audience'], ServerEnvironment.values.byName(server).audience);
+        if (call.method == 'readInstallationState') {
+          if (intentionalReadFault) return faultyRead;
+          final record = durable[server];
+          return record == null
+              ? {'status': 'absent'}
+              : {'status': 'present', 'record': record};
+        }
+        expect(call.method, 'replaceInstallationState');
+        expect(args['expected_record'], durable[server]);
+        if (nextWrite != 'unavailable') {
+          durable[server] = args['record'] as String;
+        }
+        return nextWrite == 'lost' ? null : {'status': nextWrite};
+      });
+
+      for (final malformed in [
+        null,
+        'absent',
+        {'status': 'present'},
+        {'status': 'absent', 'record': null},
+        {'status': 'locked'},
+        {'status': 'unavailable'},
+        {'status': 'made-up'},
+      ]) {
+        intentionalReadFault = true;
+        faultyRead = malformed;
+        await expectLater(
+            AuthStore.open(_live),
+            throwsA(isA<AuthStoreException>().having(
+                (error) => error.failure,
+                'failure',
+                malformed is Map && malformed['status'] == 'locked'
+                    ? AuthStoreFailure.locked
+                    : AuthStoreFailure.unavailable)));
+      }
+      intentionalReadFault = false;
+
+      final first = await AuthStore.open(_live);
+      final original = InstallationState(
+        requestKeyAlias: NativeKeyAlias.reserve(_live, NativeKeyKind.request),
+        provider: AuthProvider.android,
+      );
+      await first.replace(original);
+      nextWrite = 'unavailable';
+      await expectLater(
+          first.replace(null), throwsA(isA<AuthStoreException>()));
+      final restarted = await AuthStore.open(_live);
+      expect(restarted.state?.requestKeyAlias, original.requestKeyAlias);
+      expect((await AuthStore.open(_dev)).state, isNull);
+
+      nextWrite = 'lost';
+      await expectLater(
+          restarted.replace(null), throwsA(isA<AuthStoreException>()));
+      expect(restarted.isOpen, isFalse);
+      expect((await AuthStore.open(_live)).state, isNull,
+          reason:
+              'only a fresh native read can reconcile a lost acknowledgement');
+    });
+
+    test(
+        '$platform retiring the old key reconciles locked, blank and lost replies',
+        () async {
+      debugDefaultTargetPlatformOverride = platform;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final dir =
+          await Directory.systemTemp.createTemp('native_legacy_upgrade');
+      Hive.init(dir.path);
+      addTearDown(() async {
+        await Hive.close();
+        await dir.delete(recursive: true);
+      });
+      var box = await Hive.openBox(ServerSettingsStore.preferencesBoxName);
+      await box.put('preferences', {'developerModeEnabled': true});
+      await box.put(ServerSettingsStore.settingsKey, {'dev': true});
+      const channel = MethodChannel(NativeKeys.channelName);
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      Object? read = {'status': 'locked'};
+      var loseDeletionReply = false;
+      var failBeforeMarker = false;
+      var reads = 0;
+      var deletes = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.arguments, isNull);
+        if (call.method == 'readRetiredDevKey') {
+          reads++;
+          if (failBeforeMarker) await box.close();
+          return read;
+        }
+        expect(call.method, 'deleteRetiredDevKey');
+        deletes++;
+        if (loseDeletionReply) {
+          read = {'status': 'absent'};
+          return null;
+        }
+        return {'status': 'committed'};
+      });
+
+      for (final outcome in [
+        null,
+        {'status': 'locked'},
+        {'status': 'unavailable'},
+        {'status': 'present', 'nonblank': 'yes'},
+        {'status': 'unexpected'}
+      ]) {
+        read = outcome;
+        await expectLater(ServerSettingsStore().applyAtStartup(),
+            throwsA(isA<AuthStoreException>()));
+        expect(box.get(ServerSettingsStore.settingsKey), {'dev': true});
+        expect(deletes, 0);
+      }
+      read = {'status': 'present', 'nonblank': true};
+      failBeforeMarker = true;
+      await expectLater(
+          ServerSettingsStore().applyAtStartup(), throwsA(isA<HiveError>()));
+      expect(deletes, 0);
+      box = await Hive.openBox(ServerSettingsStore.preferencesBoxName);
+      expect(box.get(ServerSettingsStore.settingsKey), {'dev': true});
+
+      failBeforeMarker = false;
+      loseDeletionReply = true;
+      await expectLater(ServerSettingsStore().applyAtStartup(),
+          throwsA(isA<AuthStoreException>()));
+      expect(box.get(ServerSettingsStore.settingsKey)['environment'], 'dev');
+      expect(box.get(ServerSettingsStore.settingsKey)['legacy_key_removed'],
+          isFalse);
+      expect(deletes, 1);
+      await box.close();
+      loseDeletionReply = false;
+      final readsBeforeRetry = reads;
+      expect((await ServerSettingsStore().applyAtStartup()).dev, isTrue);
+      expect(reads, readsBeforeRetry,
+          reason: 'retry uses the committed choice');
+      box = Hive.box(ServerSettingsStore.preferencesBoxName);
+      expect(box.get(ServerSettingsStore.settingsKey)['legacy_key_removed'],
+          isTrue);
+
+      for (final legacy in [
+        {'status': 'absent'},
+        {'status': 'present', 'nonblank': false},
+      ]) {
+        await box.put(ServerSettingsStore.settingsKey, {'dev': true});
+        read = legacy;
+        expect((await ServerSettingsStore().applyAtStartup()).dev, isFalse);
+      }
+    });
+  }
+
+  test('malformed unrelated preferences preserve Dev and forwarding', () {
+    final preferences = UserPreferences.fromJson({
+      'developerModeEnabled': true,
+      'autoPingInterval': 'malformed',
+      'customApiEnabled': true,
+      'customApiKey': 'synthetic-forwarding-key',
+      'customApiUrl': 'https://forward.example.invalid',
+    });
+    expect(preferences.autoPingInterval, 30);
+    expect(preferences.developerModeEnabled, isTrue);
+    expect(preferences.customApiEnabled, isTrue);
+    expect(preferences.customApiKey, 'synthetic-forwarding-key');
+    expect(preferences.customApiUrl, 'https://forward.example.invalid');
+  });
+
+  test('signature purposes reject malformed controls and other main paths',
+      () async {
+    const channel = MethodChannel(NativeKeys.channelName);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return Uint8List(64);
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    const bridge = NativeKeys(channel: channel);
+    final request = NativeKeyAlias.reserve(_dev, NativeKeyKind.request);
+    final recording = NativeKeyAlias.reserve(_dev, NativeKeyKind.recording);
+    final batch = _json(_fixture['requests']['batch']);
+    final header = (batch['signing_input'] as String).split('.').first;
+    final claims = _json(batch['claims']);
+    final forbidden = '$header.${authBase64Url(utf8.encode(jsonEncode({
+          ...claims,
+          'htu': '$_dev/private',
+        })))}';
+    final outcomes = await Future.wait([
+      for (final (alias, purpose, bytes) in [
+        (
+          request,
+          SignaturePurpose.requestProof,
+          Uint8List.fromList(utf8.encode(forbidden))
+        ),
+        (
+          recording,
+          SignaturePurpose.recordingOpen,
+          authControlBytes({
+            'protocol': appAuthProtocol,
+            'action': 'open',
+            'kind': 'local',
+            'audience': _dev,
+            'environment': 'dev',
+          })
+        ),
+        (
+          recording,
+          SignaturePurpose.recordingFinal,
+          authControlBytes({
+            'protocol': appAuthProtocol,
+            'action': 'final',
+            'recording_id': authBase64Url(List.filled(16, 2)),
+            'chunk_count': 8193,
+            'opening_hash': authDigest([1]),
+            'chunks_hash': authDigest([2]),
+          })
+        ),
+      ])
+        bridge.sign(alias, bytes, purpose: purpose).then(
+              (_) => false,
+              onError: (Object error) => error is NativeKeyException,
+            ),
+    ]);
+    expect(outcomes, [true, true, true]);
+    expect(calls, isEmpty);
+  });
 
   test('all bridge failure categories are typed and credentials stay redacted',
       () async {
