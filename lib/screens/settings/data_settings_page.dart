@@ -67,7 +67,25 @@ class DataSettingsPage extends StatelessWidget {
 
           // Offline Sessions
           SettingsSectionCard(title: 'Offline Sessions', children: [
-            if (appState.offlineSessions.isEmpty)
+            if (appState.hasUnsavedSessions)
+              ListTile(
+                leading: const Icon(Icons.warning_amber, color: Colors.orange),
+                title: const Text('Session changes are only in memory'),
+                subtitle: const Text('Keep MeshMapper open until saving succeeds.'),
+                trailing: TextButton(
+                  onPressed: () async {
+                    final saved = await appState.retrySessionSave();
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                      content: Text(saved
+                          ? 'Session changes saved'
+                          : 'Still unable to save. Check available storage.'),
+                    ));
+                  },
+                  child: const Text('Retry save'),
+                ),
+              )
+            else if (appState.offlineSessions.isEmpty)
               ListTile(
                 leading: Icon(Icons.cloud_off, color: Colors.grey.shade400),
                 title: Text(
@@ -78,11 +96,12 @@ class DataSettingsPage extends StatelessWidget {
                   'Sessions recorded in offline mode will appear here',
                   style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
                 ),
-              )
-            else
+              ),
+            if (appState.offlineSessions.isNotEmpty)
               ...appState.offlineSessions.map((session) => _OfflineSessionTile(
                     session: session,
-                    uploadEnabled: !appState.isUploadingOfflineSession,
+                    uploadEnabled: !appState.isUploadingOfflineSession &&
+                        !appState.hasUnsavedSessions,
                     onUpload: () => _uploadOfflineSession(
                         context, appState, session.filename),
                     onDelete: () => _confirmDeleteOfflineSession(
@@ -177,8 +196,9 @@ class DataSettingsPage extends StatelessWidget {
     // Progress text notifier for updating dialog without rebuilding screen
     final progressNotifier = ValueNotifier<String>('Authenticating...');
 
-    // Show non-dismissible progress dialog
-    showDialog(
+    // Remove only our own dialog, even if another route opens meanwhile.
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final dialog = DialogRoute<void>(
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) => PopScope(
@@ -215,19 +235,19 @@ class DataSettingsPage extends StatelessWidget {
       ),
     );
 
+    navigator.push(dialog);
     AppUpdateRequirement? update;
-    final result = await appState.uploadOfflineSessionWithAuth(
-      filename,
-      onUpdateRequired: (value) => update = value,
-      onProgress: (status) => progressNotifier.value = status,
-    );
-
-    // Close progress dialog
-    if (context.mounted) {
-      Navigator.of(context).pop();
+    final OfflineUploadResult result;
+    try {
+      result = await appState.uploadOfflineSessionWithAuth(
+        filename,
+        onUpdateRequired: (value) => update = value,
+        onProgress: (status) => progressNotifier.value = status,
+      );
+    } finally {
+      if (navigator.mounted && dialog.isActive) navigator.removeRoute(dialog);
+      progressNotifier.dispose();
     }
-
-    progressNotifier.dispose();
 
     if (context.mounted) {
       // Show result via SnackBar
@@ -238,6 +258,12 @@ class DataSettingsPage extends StatelessWidget {
         case OfflineUploadResult.success:
           message = 'Upload Success';
           backgroundColor = Colors.green;
+          break;
+        case OfflineUploadResult.storageError:
+          message = appState.hasUnsavedSessions
+              ? 'Keep MeshMapper open and tap Retry save.'
+              : 'Could not save changes. Check available storage and retry.';
+          backgroundColor = Colors.red;
           break;
         case OfflineUploadResult.notFound:
           message = 'Session not found: $filename';
@@ -530,7 +556,7 @@ class _OfflineSessionTile extends StatelessWidget {
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('${session.pingCount} pings • ${session.displayDate}'),
+          Text('${session.recordSummary} • ${session.displayDate}'),
           if (isUploaded)
             Text(
               _hasSummary ? 'Uploaded · ${_placementSummary()}' : 'Uploaded',
@@ -570,7 +596,7 @@ class _OfflineSessionTile extends StatelessWidget {
           // Delete button - always available
           IconButton(
             icon: const Icon(Icons.delete_outline),
-            onPressed: onDelete,
+            onPressed: uploadEnabled ? onDelete : null,
             tooltip: 'Delete session',
             color: Colors.red,
           ),

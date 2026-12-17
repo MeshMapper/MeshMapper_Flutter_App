@@ -125,11 +125,36 @@ class OfflineSession {
     );
   }
 
+  /// pingCount is the stored row count for compatibility. Show the remaining
+  /// work during a retry and the entire drive once the last batch succeeds.
+  late final String recordSummary = _recordSummary();
+
+  String _recordSummary() {
+    final rows = (data['pings'] as List? ?? const []).whereType<Map>();
+    var adverts = rows.where((row) => row['type'] == 'ADVERT').length;
+    var coverage = rows.where(_isCoverage).length;
+    if (uploaded) {
+      coverage += (data['processed_coverage'] as int?) ?? 0;
+      adverts += (data['processed_adverts'] as int?) ?? 0;
+    }
+    return [
+      if (coverage > 0 || adverts == 0) '$coverage ping${coverage == 1 ? '' : 's'}',
+      if (adverts > 0) '$adverts advert${adverts == 1 ? '' : 's'}',
+    ].join(' • ');
+  }
+
+  static bool _isCoverage(Map row) =>
+      !const {'SCOPES', 'ADVERT', 'DEFER'}.contains(row['type']);
+
   /// Display-friendly date
   String get displayDate {
     return '${createdAt.year}-${createdAt.month.toString().padLeft(2, '0')}-${createdAt.day.toString().padLeft(2, '0')} '
         '${createdAt.hour.toString().padLeft(2, '0')}:${createdAt.minute.toString().padLeft(2, '0')}';
   }
+}
+
+class OfflineSaveException implements Exception {
+  const OfflineSaveException();
 }
 
 /// Service for managing offline wardriving sessions
@@ -138,7 +163,13 @@ class OfflineSessionService {
   static const String _sessionsKey = 'offline_sessions';
 
   SharedPreferences? _prefs;
+  // Only committed sessions are visible to callers. A failed final handoff
+  // or upload acknowledgement has no other owner and stays here for retry.
   List<OfflineSession> _sessions = [];
+  List<OfflineSession>? _pending;
+  Future<void> _writes = Future.value();
+
+  bool get hasPendingSave => _pending != null;
 
   /// Tracks the filename of the session currently being accumulated via periodic auto-save.
   /// When set, `updateCurrentSession()` updates this session in-place instead of creating a new one.
@@ -194,23 +225,58 @@ class OfflineSessionService {
     _sessions.sort((a, b) => b.createdAt.compareTo(a.createdAt));
   }
 
-  /// Save sessions to storage
-  Future<void> _saveSessions() async {
-    final sessionsJson = _sessions.map((s) => jsonEncode(s.toJson())).toList();
-    if (await _prefs?.setStringList(_sessionsKey, sessionsJson) == false) {
-      throw StateError('Failed to store offline sessions');
-    }
-    onSessionsUpdated?.call(sessions);
+  // Serialize read-modify-write operations across timer, pause, disconnect
+  // and upload. A later write must include any uncommitted final snapshot.
+  Future<T> _edit<T>(
+    T Function(List<OfflineSession>) change, {
+    bool retainOnFailure = false,
+    bool retryOnly = false,
+    void Function(T result)? onCommit,
+  }) {
+    final revision = ServerConfig.revision.value;
+    final write = _writes.then((_) async {
+      if (revision != ServerConfig.revision.value) {
+        throw const OfflineSaveException();
+      }
+      final next = List.of(_pending ?? _sessions);
+      final result = change(next);
+      if (retryOnly && _pending == null) return result;
+      try {
+        final rows = next.map((s) => jsonEncode(s.toJson())).toList();
+        if (await _prefs?.setStringList(_sessionsKey, rows) != true) {
+          throw const OfflineSaveException();
+        }
+      } catch (e) {
+        // SharedPreferences updates its cache before the platform answers.
+        if (retainOnFailure) _pending = next;
+        debugError('[OFFLINE] Failed to store sessions: ${e.runtimeType}');
+        try {
+          await _prefs?.reload();
+        } catch (_) {
+          // Keep serving our last committed snapshot until storage recovers.
+        }
+        throw const OfflineSaveException();
+      }
+      _pending = null;
+      _sessions = next;
+      onCommit?.call(result);
+      onSessionsUpdated?.call(sessions);
+      return result;
+    });
+    _writes = write.then<void>((_) {}, onError: (Object _) {});
+    return write;
   }
 
+  Future<void> retryPendingSave() => _edit<void>((_) {}, retryOnly: true);
+
   /// Generate filename for new session
-  String _generateFilename() {
+  String _generateFilename(List<OfflineSession> sessions) {
     final now = DateTime.now();
     final dateStr =
         '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
 
     // Check if we already have sessions for today
-    final names = _sessions.map((session) => session.filename).toSet();
+    final names = sessions.map((session) => session.filename).toSet();
     var candidate = '$dateStr.json';
     for (var suffix = 2; names.contains(candidate); suffix++) {
       candidate = '$dateStr-$suffix.json';
@@ -218,11 +284,7 @@ class OfflineSessionService {
     return candidate;
   }
 
-  /// Save a new offline session
-  ///
-  /// @param pings List of ping data to save
-  /// @param devicePublicKey Optional device public key for auth during upload
-  /// @param deviceName Optional device name for display
+  /// Store a separate drive, or update the one being recorded in place.
   Future<void> saveSession(
     List<Map<String, dynamic>> pings, {
     String? devicePublicKey,
@@ -232,55 +294,68 @@ class OfflineSessionService {
     String? deviceModel,
     double? powerLevel,
     String? appVersion,
+    bool retainOnFailure = false,
+    bool trackCurrent = false,
   }) async {
-    if (pings.isEmpty) {
-      debugLog('[OFFLINE] No pings to save, skipping session creation');
-      return;
-    }
-
-    final filename = _generateFilename();
+    if (pings.isEmpty) return;
     final now = DateTime.now();
-
-    // Create session data with offline flag at root
-    final sessionData = <String, dynamic>{
-      'offline': true,
-      'created_at': now.toIso8601String(),
-      'ping_count': pings.length,
-      'pings': pings,
-      if (devicePublicKey != null) 'device_public_key': devicePublicKey,
-      if (deviceName != null) 'device_name': deviceName,
-      if (radioConfig != null) 'radio_config': radioConfig,
-      if (deviceModel != null) 'device_model': deviceModel,
-      if (powerLevel != null) 'power_level': powerLevel,
-      if (powerLevel != null) 'power_dbm': outputDbm(powerLevel),
-      if (appVersion != null) 'app_version': appVersion,
-    };
-
-    final session = OfflineSession(
-      filename: filename,
-      createdAt: now,
-      pingCount: pings.length,
-      data: sessionData,
-      devicePublicKey: devicePublicKey,
-      deviceName: deviceName,
-      contactUri: contactUri,
-      radioConfig: radioConfig,
-      deviceModel: deviceModel,
-      powerLevel: powerLevel,
-      appVersion: appVersion,
-      server: ServerConfig.recordTag,
-    );
-
-    _sessions.insert(0, session); // Add at beginning (newest first)
-    await _saveSessions();
-
-    debugLog(
-        '[OFFLINE] Saved session: $filename with ${pings.length} pings (device: ${deviceName ?? "unknown"})');
+    final server = ServerConfig.recordTag;
+    final filename = await _edit<String>((next) {
+      final index = trackCurrent && _currentSessionFilename != null
+          ? _indexOfOwned(next, _currentSessionFilename!)
+          : -1;
+      final previous = index < 0 ? null : next[index];
+      final created = previous?.createdAt ?? now;
+      final key = devicePublicKey ?? previous?.devicePublicKey;
+      final name = deviceName ?? previous?.deviceName;
+      final config = radioConfig ?? previous?.radioConfig;
+      final model = deviceModel ?? previous?.deviceModel;
+      final power = powerLevel ?? previous?.powerLevel;
+      final version = appVersion ?? previous?.appVersion;
+      final session = OfflineSession(
+        filename: previous?.filename ?? _generateFilename(next),
+        createdAt: created,
+        pingCount: pings.length,
+        data: {
+          ...?previous?.data,
+          'offline': true,
+          'created_at': created.toIso8601String(),
+          'ping_count': pings.length,
+          'pings': pings,
+          if (key != null) 'device_public_key': key,
+          if (name != null) 'device_name': name,
+          if (config != null) 'radio_config': config,
+          if (model != null) 'device_model': model,
+          if (power != null) 'power_level': power,
+          if (power != null) 'power_dbm': outputDbm(power),
+          if (version != null) 'app_version': version,
+        },
+        devicePublicKey: key,
+        deviceName: name,
+        contactUri: contactUri ?? previous?.contactUri,
+        radioConfig: config,
+        deviceModel: model,
+        powerLevel: power,
+        appVersion: version,
+        server: server,
+      );
+      if (index < 0) {
+        next.insert(0, session);
+      } else {
+        next[index] = session;
+      }
+      return session.filename;
+    }, retainOnFailure: retainOnFailure, onCommit: (name) {
+      // Publish the tracker inside the same serialized operation. A queued
+      // final save may run before the caller resumes after its await.
+      if (trackCurrent && ServerConfig.ownsRecord(server)) {
+        _currentSessionFilename = name;
+      }
+    });
+    debugLog('[OFFLINE] Stored $filename with ${pings.length} records');
   }
 
-  /// Update the current in-progress session with the latest pings snapshot.
-  /// If no current session exists, creates a new one and tracks it.
-  /// This allows periodic saves to update the same file instead of creating duplicates.
+  /// Periodic snapshots and the final save share a single filename.
   Future<void> updateCurrentSession(
     List<Map<String, dynamic>> pings, {
     String? devicePublicKey,
@@ -290,81 +365,20 @@ class OfflineSessionService {
     String? deviceModel,
     double? powerLevel,
     String? appVersion,
-  }) async {
-    if (pings.isEmpty) {
-      debugLog('[OFFLINE] No pings to auto-save, skipping');
-      return;
-    }
-
-    // If we have a tracked session, update it in-place
-    if (_currentSessionFilename != null) {
-      final index = _indexOfOwned(_currentSessionFilename!);
-      if (index != -1) {
-        final existing = _sessions[index];
-        final updatedData = Map<String, dynamic>.from(existing.data);
-        updatedData['pings'] = pings;
-        updatedData['ping_count'] = pings.length;
-        final effectiveRadioConfig = radioConfig ?? existing.radioConfig;
-        if (effectiveRadioConfig != null) {
-          updatedData['radio_config'] = effectiveRadioConfig;
-        }
-        final effectiveDeviceModel = deviceModel ?? existing.deviceModel;
-        if (effectiveDeviceModel != null) {
-          updatedData['device_model'] = effectiveDeviceModel;
-        }
-        final effectivePowerLevel = powerLevel ?? existing.powerLevel;
-        if (effectivePowerLevel != null) {
-          updatedData['power_level'] = effectivePowerLevel;
-          updatedData['power_dbm'] = outputDbm(effectivePowerLevel);
-        }
-        final effectiveAppVersion = appVersion ?? existing.appVersion;
-        if (effectiveAppVersion != null) {
-          updatedData['app_version'] = effectiveAppVersion;
-        }
-
-        _sessions[index] = OfflineSession(
-          filename: existing.filename,
-          createdAt: existing.createdAt,
-          pingCount: pings.length,
-          data: updatedData,
-          devicePublicKey: devicePublicKey ?? existing.devicePublicKey,
-          deviceName: deviceName ?? existing.deviceName,
-          contactUri: contactUri ?? existing.contactUri,
-          radioConfig: effectiveRadioConfig,
-          deviceModel: effectiveDeviceModel,
-          powerLevel: effectivePowerLevel,
-          appVersion: effectiveAppVersion,
-          server: existing.server,
-        );
-        await _saveSessions();
-        debugLog(
-            '[OFFLINE] Updated session: ${existing.filename} with ${pings.length} pings');
-        return;
-      }
-      // Session was deleted externally — fall through to create new
-      debugWarn(
-          '[OFFLINE] Tracked session $_currentSessionFilename not found, creating new');
-      _currentSessionFilename = null;
-    }
-
-    // No current session — create a new one and track it
-    await saveSession(
-      pings,
-      devicePublicKey: devicePublicKey,
-      deviceName: deviceName,
-      contactUri: contactUri,
-      radioConfig: radioConfig,
-      deviceModel: deviceModel,
-      powerLevel: powerLevel,
-      appVersion: appVersion,
-    );
-    // saveSession inserts at index 0 (newest first)
-    if (_sessions.isNotEmpty && belongsToActiveServer(_sessions.first)) {
-      _currentSessionFilename = _sessions.first.filename;
-      debugLog(
-          '[OFFLINE] Tracking new auto-save session: $_currentSessionFilename');
-    }
-  }
+    bool retainOnFailure = false,
+  }) =>
+      saveSession(
+        pings,
+        devicePublicKey: devicePublicKey,
+        deviceName: deviceName,
+        contactUri: contactUri,
+        radioConfig: radioConfig,
+        deviceModel: deviceModel,
+        powerLevel: powerLevel,
+        appVersion: appVersion,
+        trackCurrent: true,
+        retainOnFailure: retainOnFailure,
+      );
 
   /// Clear the current session tracker so the next save creates a fresh session file.
   /// Called after final saves (mode switch, disconnect) to create a clean break.
@@ -375,109 +389,80 @@ class OfflineSessionService {
     }
   }
 
-  /// Mark a session as uploaded without deleting it. Optionally records the
-  /// per-region placement summary + too-far count returned by the server.
+  /// Commit the placement totals and acknowledgement together. If storage
+  /// fails, retry the acknowledgement before allowing another network upload.
   Future<void> markAsUploaded(
     String filename, {
     Map<String, int>? placementCounts,
     int? tooFarRegion,
-  }) async {
-    final index = _indexOfOwned(filename);
-    if (index == -1) {
-      debugLog('[OFFLINE] Session not found for marking uploaded: $filename');
-      return;
-    }
-
-    _sessions[index] = _sessions[index].copyWith(
+  }) => _edit<void>((next) {
+    final index = _indexOfOwned(next, filename);
+    if (index == -1) return;
+    next[index] = next[index].copyWith(
       uploaded: true,
       placementCounts: placementCounts,
       tooFarRegion: tooFarRegion,
     );
-    await _saveSessions();
-    debugLog('[OFFLINE] Marked session as uploaded: $filename');
-  }
+  }, retainOnFailure: true);
 
-  /// Remove the first [processedCount] pings from a session.
-  /// Called after partial upload so retries don't re-send already-processed data.
-  /// Returns the number of remaining pings, or null if session not found.
-  Future<int?> removeProcessedPings(String filename, int processedCount) async {
-    final index = _indexOfOwned(filename);
-    if (index == -1) {
-      debugWarn('[OFFLINE] Session not found for ping removal: $filename');
-      return null;
-    }
-
-    final session = _sessions[index];
-    final pings = (session.data['pings'] as List<dynamic>?) ?? [];
-
+  Future<int?> removeProcessedPings(
+    String filename,
+    int processedCount, {
+    Map<String, int>? placementCounts,
+    int? tooFarRegion,
+  }) => _edit<int?>((next) {
+    final index = _indexOfOwned(next, filename);
+    if (index == -1) return null;
+    final session = next[index];
+    final pings = session.data['pings'] as List? ?? const [];
+    final completed = session.copyWith(
+      placementCounts: placementCounts,
+      tooFarRegion: tooFarRegion,
+    );
     if (processedCount >= pings.length) {
-      _sessions[index] = session.copyWith(uploaded: true);
-      await _saveSessions();
-      debugLog(
-          '[OFFLINE] All pings processed, marking session complete: $filename');
+      next[index] = completed.copyWith(uploaded: true);
       return 0;
     }
-
+    final processed = pings.take(processedCount).whereType<Map>();
     final remaining = pings.sublist(processedCount);
-    final updatedData = Map<String, dynamic>.from(session.data);
-    updatedData['pings'] = remaining;
-    updatedData['ping_count'] = remaining.length;
-
-    _sessions[index] = session.copyWith(
-      data: updatedData,
+    next[index] = completed.copyWith(
+      data: {
+        ...session.data,
+        'pings': remaining,
+        'ping_count': remaining.length,
+        'processed_coverage': (session.data['processed_coverage'] ?? 0) +
+            processed.where(OfflineSession._isCoverage).length,
+        'processed_adverts': (session.data['processed_adverts'] ?? 0) +
+            processed.where((row) => row['type'] == 'ADVERT').length,
+      },
       pingCount: remaining.length,
     );
-    await _saveSessions();
-    debugLog(
-        '[OFFLINE] Removed $processedCount processed pings from $filename, ${remaining.length} remain');
     return remaining.length;
-  }
+  }, retainOnFailure: true);
 
-  /// Replace a session's whole ping list (not just a leading prefix) and
-  /// persist immediately. Used to strip rows the upload auth cannot accept
-  /// before any chunk is built, so the partial-upload cleanup that follows
-  /// (which removes a prefix by uploaded count) counts against the rows
-  /// that are actually sent.
+  /// Persist the actual upload order before acknowledging any prefix.
   Future<void> replacePings(
-      String filename, List<Map<String, dynamic>> pings) async {
-    final index = _indexOfOwned(filename);
-    if (index == -1) {
-      debugWarn('[OFFLINE] Session not found for ping replacement: $filename');
-      return;
-    }
-
-    final session = _sessions[index];
-    final updatedData = Map<String, dynamic>.from(session.data);
-    updatedData['pings'] = pings;
-    updatedData['ping_count'] = pings.length;
-
-    _sessions[index] = session.copyWith(
-      data: updatedData,
+      String filename, List<Map<String, dynamic>> pings) => _edit<void>((next) {
+    final index = _indexOfOwned(next, filename);
+    if (index == -1) return;
+    final session = next[index];
+    next[index] = session.copyWith(
+      data: {...session.data, 'pings': pings, 'ping_count': pings.length},
       pingCount: pings.length,
     );
-    await _saveSessions();
-    debugLog('[OFFLINE] Replaced pings for $filename: ${pings.length} remain');
-  }
+  });
 
-  /// Index of the active server's session named [filename], or -1. A
-  /// session of another server is never found, so nothing here can read,
-  /// change or upload one.
-  int _indexOfOwned(String filename) => _sessions
+  int _indexOfOwned(List<OfflineSession> sessions, String filename) => sessions
       .indexWhere((s) => s.filename == filename && belongsToActiveServer(s));
 
-  /// Get a session by filename
   OfflineSession? getSession(String filename) {
-    final index = _indexOfOwned(filename);
+    final index = _indexOfOwned(_sessions, filename);
     return index == -1 ? null : _sessions[index];
   }
 
-  /// Delete a session
-  Future<void> deleteSession(String filename) async {
-    _sessions
-        .removeWhere((s) => s.filename == filename && belongsToActiveServer(s));
-    await _saveSessions();
-    debugLog('[OFFLINE] Deleted session: $filename');
-  }
+  Future<void> deleteSession(String filename) => _edit<void>((next) {
+    next.removeWhere((s) => s.filename == filename && belongsToActiveServer(s));
+  });
 
   /// Get session data for upload
   Map<String, dynamic>? getSessionData(String filename) {
@@ -485,11 +470,9 @@ class OfflineSessionService {
   }
 
   /// Clear all sessions of the active server
-  Future<void> clearAll() async {
-    _sessions.removeWhere(belongsToActiveServer);
-    await _saveSessions();
-    debugLog('[OFFLINE] Cleared all sessions');
-  }
+  Future<void> clearAll() => _edit<void>((next) {
+    next.removeWhere(belongsToActiveServer);
+  });
 
   void dispose() {
     // Nothing to dispose

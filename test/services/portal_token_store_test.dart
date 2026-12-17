@@ -1,3 +1,4 @@
+import 'package:mesh_mapper/services/server_config.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,14 +16,12 @@ class _FakeSecureStorage extends FlutterSecureStorage {
     this.throwOnRead = false,
     this.throwOnWrite = false,
     this.throwOnDelete = false,
-    this.throwOnDeleteAll = false,
   }) : values = values ?? <String, String>{};
 
   final Map<String, String> values;
   final bool throwOnRead;
   final bool throwOnWrite;
   final bool throwOnDelete;
-  final bool throwOnDeleteAll;
 
   bool deleteAllCalled = false;
   final List<String> deletedKeys = <String>[];
@@ -90,7 +89,6 @@ class _FakeSecureStorage extends FlutterSecureStorage {
     WindowsOptions? wOptions,
   }) async {
     deleteAllCalled = true;
-    if (throwOnDeleteAll) throw _badPadding;
     values.clear();
   }
 }
@@ -216,12 +214,12 @@ void main() {
   });
 
   group('SecureTokenStore reads never throw', () {
-    test('a throwing read reports signed-out and nukes the store', () async {
+    test('a failed token read leaves unrelated credentials intact', () async {
       final fake = _FakeSecureStorage(throwOnRead: true);
       final store = SecureTokenStore(storage: fake);
 
       expect(await store.readToken(), isNull);
-      expect(fake.deleteAllCalled, isTrue);
+      expect(fake.deleteAllCalled, isFalse);
     });
 
     test('a throwing pending read also degrades to null', () async {
@@ -229,17 +227,22 @@ void main() {
       final store = SecureTokenStore(storage: fake);
 
       expect(await store.readPendingPkce(), isNull);
-      expect(fake.deleteAllCalled, isTrue);
+      expect(fake.deleteAllCalled, isFalse);
     });
 
-    test('a reset that itself fails still degrades to null, never throws',
-        () async {
-      final fake =
-          _FakeSecureStorage(throwOnRead: true, throwOnDeleteAll: true);
-      final store = SecureTokenStore(storage: fake);
-
-      expect(await store.readToken(), isNull);
-      expect(fake.deleteAllCalled, isTrue);
+    test('a failed Dev token read keeps both accounts and radio passwords', () async {
+      addTearDown(ServerConfig.resetForTest);
+      final values = {
+        SecureTokenStore.tokenKey: 'live',
+        SecureTokenStore.serverKeyKey: 'dev-key',
+        SecureTokenStore.repeaterPasswordKey('ab' * 32): 'password',
+      };
+      ServerConfig.useDev(key: 'dev-key');
+      values[SecureTokenStore.tokenKey] = 'dev';
+      final fake = _FakeSecureStorage(values: Map.of(values), throwOnRead: true);
+      expect(await SecureTokenStore(storage: fake).readToken(), isNull);
+      expect(fake.values, values);
+      expect(fake.deletedKeys, isEmpty);
     });
 
     test('a corrupt pending blob is discarded, not thrown', () async {

@@ -1227,6 +1227,10 @@ Ping observations and repeater adverts share one persistent upload queue.
 - **Scheduled uploads can be paused**: `ApiQueueService.pauseScheduledUploads()` cancels the periodic batch timer and the post-enqueue ping flush without touching the queue, remembering which of the two was running (or asked for while the pause held), and `resumeScheduledUploads()` puts back exactly that, plus a flush when anything was enqueued meanwhile. Explicit uploads (`forceUploadWithHoldWait`, `flushQueue`) still run while paused, which is how a group handoff drains the queue under a session it is about to release without a timer starting a batch that would land after the close and answer `bad_session`. `clearOnDisconnect` drops the pause with the timers, so a resume from a handoff that a disconnect superseded restarts nothing. `waitForUploadToFinish()` awaits an upload already on the wire (a `Completer` claimed with `_isUploading`) for at most 15 s: true when idle or once it lands, false at the bound. Both calls are idempotent; logged under `[API QUEUE]`. See Multi-region groups.
 - **Closed keep-alive sockets are replayed once**: every request `ApiService` makes goes through `_send`, which sends it again when the first attempt comes back `ClientException: Connection closed before full header was received`. The server closes an idle connection after 5 seconds while Dart's HttpClient keeps it pooled for 15, so a request made in that gap goes out on a socket that is already gone; a backgrounded app widens the gap further, because a frozen event loop cannot notice the close. Such a request never reaches the server (no access-log entry there), so replaying it changes nothing about what the server did. One replay only, and the per-attempt timeout stays at the call site so the replay gets a full allowance. Without it a single dead socket failed the whole connect on `/auth` and the user had to press Connect again.
 
+### Switching between Live and Dev
+
+Each request and device catalog refresh belongs to the server revision that started it. A change cancels a pending socket replay and prevents stale responses, catalog pointers and report acknowledgements from updating the new server. The settings store writes and verifies the key before changing the developer flag. A failed credential read leaves other accounts, radio passwords and the server key alone.
+
 ### Update Required Panel
 
 The app never checks its own version: it sends `APP-<x.y.z>` (store) or `APP-<epoch>` (TestFlight) and the server refuses an old build at `/auth` with reason `outofdate`, comparing against the zone's `min_version` or `min_dev_version`. When that happens the Connection screen shows `UpdateRequiredPanel` (`lib/widgets/update_required_panel.dart`) instead of the error card: "Update MeshMapper to continue", one line of copy, the installed and required versions in small grey ("Your build: N" for TestFlight builds, which the server compares by build number; the required version is parsed from the server's "Required: v1.4.0" message and left off when it names none), an update button and Back.
@@ -1236,6 +1240,12 @@ The app never checks its own version: it sends `APP-<x.y.z>` (store) or `APP-<ep
 - **`appUpdateRequirement`** is tied to the connection error text, so every path that clears or replaces the error drops the panel too. Logged under `[APP]` and `[UI]`.
 
 ### Offline Mode
+
+Switching offline while connected drains the live queue within the same time limit as Disconnect. It saves replayable records before releasing the session. A failed save leaves the original queue online. Session-bound tagged TX records cannot be replayed offline. The existing forced-drop rules still apply.
+
+Session writes run in order. The list shows only committed drives. A failed periodic save leaves the recording buffer intact. If a final save or upload acknowledgement fails, a retry snapshot stays in memory. Keep the app open and choose **Settings > Data > Retry save**. Automatic exit and server changes are blocked until the save succeeds. Killing the process can still lose unsaved changes.
+
+An interrupted upload stores the remaining rows together with cumulative placement and out-of-region counts. The list shows outstanding pings and adverts separately, then totals for the entire drive on completion. The stored `pingCount` remains the row count for compatibility.
 
 `OfflineSessionService` enables wardriving when the API is unavailable (no network, maintenance mode, etc.). Data accumulates locally and can be uploaded later.
 

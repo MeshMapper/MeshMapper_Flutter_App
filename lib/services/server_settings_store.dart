@@ -70,11 +70,26 @@ class ServerSettingsStore {
   }
 
   Future<void> save(Box<dynamic> box, ServerSettings settings) async {
-    await box.put(settingsKey, {'dev': settings.dev});
-    if (settings.key.isEmpty) {
-      await _keys.deleteServerKey();
-    } else {
-      await _keys.writeServerKey(settings.key);
+    final previous = await _keys.readServerKey();
+    final wanted = settings.key.isEmpty ? null : settings.key;
+    Future<void> store(String? key) =>
+        key == null ? _keys.deleteServerKey() : _keys.writeServerKey(key);
+
+    try {
+      if (previous != wanted) await store(wanted);
+      if (await _keys.readServerKey() != wanted) {
+        throw StateError('Could not verify server key');
+      }
+      await box.put(settingsKey, {'dev': settings.dev});
+    } catch (_) {
+      if (previous != wanted) {
+        try {
+          await store(previous);
+        } catch (e) {
+          debugWarn('[SERVER] Key rollback unavailable (${e.runtimeType})');
+        }
+      }
+      rethrow;
     }
   }
 

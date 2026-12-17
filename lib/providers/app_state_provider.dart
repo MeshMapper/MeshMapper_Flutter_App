@@ -172,6 +172,9 @@ enum OfflineUploadResult {
   /// Upload completed successfully
   success,
 
+  /// Local changes could not be persisted.
+  storageError,
+
   /// Session file not found
   notFound,
 
@@ -2732,6 +2735,22 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   // Offline mode
   bool get offlineMode => _preferences.offlineMode;
   List<OfflineSession> get offlineSessions => _offlineSessionService.sessions;
+  bool get hasUnsavedSessions => _offlineSessionService.hasPendingSave;
+  static const _saveWarning = 'Session changes are only in memory. Keep '
+      'MeshMapper open and retry saving in Settings > Data.';
+
+  Future<bool> retrySessionSave() async {
+    try {
+      await _offlineSessionService.retryPendingSave();
+      return true;
+    } on OfflineSaveException {
+      logError(_saveWarning);
+      return false;
+    } finally {
+      notifyListeners();
+    }
+  }
+
   bool _isUploadingOfflineSession = false;
   bool get isUploadingOfflineSession => _isUploadingOfflineSession;
 
@@ -8577,6 +8596,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       // Auto-exit app if preference is enabled (Android only). The airborne
       // block passes closeApp: false so its explanation stays on screen.
       if (closeApp &&
+          !hasUnsavedSessions &&
           _preferences.closeAppAfterDisconnect &&
           Platform.isAndroid) {
         debugLog('[APP] Auto-closing app after disconnect (preference enabled)');
@@ -9900,7 +9920,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // the mode is gone.
     _pingService?.stopEchoTracking();
     // Stop RX wardriving (flushes batches).
-    _rxLogger?.stopWardriving(trigger: rxTrigger);
+    await _rxLogger?.stopWardriving(trigger: rxTrigger);
 
     // iOS's service runs per mode. Android's runs for the whole connection,
     // and the next notify turns its notification back to Connected.
@@ -10059,7 +10079,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           await _pingService!.forceDisableAutoPing();
           // Stop TX echo tracking to prevent late timer callbacks
           _pingService!.stopEchoTracking();
-          _rxLogger?.stopWardriving(trigger: 'mode_switch');
+          await _rxLogger?.stopWardriving(trigger: 'mode_switch');
           // iOS only: Android's session service stays up across the switch.
           if (!BackgroundServiceManager.followsConnection) {
             await BackgroundServiceManager.stopService();
@@ -10326,6 +10346,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// - Online → Offline: waits for ping, flushes queue, releases API session
   /// - Offline → Online: waits for ping, saves offline session, requests new auth
   Future<({bool success, String? error})> setOfflineMode(bool enabled) async {
+    if (_isSwitchingMode) {
+      return (success: false, error: 'A mode switch is already in progress.');
+    }
     // If already in requested mode, nothing to do
     if (_preferences.offlineMode == enabled) {
       debugLog('[APP] Already in ${enabled ? 'offline' : 'online'} mode');
@@ -10391,26 +10414,42 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<({bool success, String? error})> _switchToOfflineModeSteps() async {
-    _invalidateLiveSessionRecovery();
-    await _waitForLiveSessionRecovery();
     _isSwitchingMode = true;
     _modeSwitchError = null;
+    _invalidateLiveSessionRecovery();
     notifyListeners();
 
+    String? pausedSession;
     try {
-      // 1. Gracefully stop auto-ping if running (waits for RX window to complete)
-      await _stopAutoPingGracefully();
-
-      // 2. Flush API queue (waits for TX hold period)
-      if (_apiService.hasSession) {
-        debugLog('[APP] Flushing API queue before releasing session');
-        try {
-          await _apiQueueService.forceUploadWithHoldWait();
-        } catch (e) {
-          debugError('[APP] Failed to flush API queue: $e');
-          // Continue anyway - don't block mode switch for queue errors
-        }
+      await _waitForLiveSessionRecovery();
+      await _stopAutoPingGracefully(keepHeartbeat: true);
+      if (!isConnected) {
+        return (success: false, error: 'The radio disconnected.');
       }
+
+      // Stop writers before taking the same bounded snapshot as Disconnect.
+      // A refused write leaves the live session in charge of the queue.
+      if (_apiService.hasSession) {
+        final generation = _apiQueueService.generation;
+        pausedSession = _apiService.sessionId;
+        final saved = await _finishOnlineUploads(switching: true);
+        if (!saved ||
+            !isConnected ||
+            generation != _apiQueueService.generation ||
+            pausedSession != _apiService.sessionId) {
+          _modeSwitchError = 'Could not finish pending uploads. '
+              'Check storage and connection, then retry Offline Mode.';
+          return (success: false, error: _modeSwitchError);
+        }
+        await _apiQueueService.clear();
+        if (!isConnected || pausedSession != _apiService.sessionId) {
+          return (success: false, error: 'The connection changed.');
+        }
+      } else if (_apiQueueService.hasLiveRecords) {
+        _modeSwitchError = 'Pending uploads have no active session.';
+        return (success: false, error: _modeSwitchError);
+      }
+      _apiService.disableHeartbeat();
 
       // 4. Release API session
       if (_devicePublicKey != null && _apiService.hasSession) {
@@ -10427,7 +10466,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         }
       }
 
-      // 5. Update preferences and queue service
+      if (!isConnected) {
+        return (success: false, error: 'The radio disconnected.');
+      }
       _preferences = _preferences.copyWith(offlineMode: true);
       _apiQueueService.offlineMode = true;
 
@@ -10458,6 +10499,12 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _modeSwitchError = 'Failed to switch to offline mode: $e';
       return (success: false, error: _modeSwitchError);
     } finally {
+      // Keep live advert intake paused until the offline buffer owns new
+      // records. A failed handoff resumes uploads on the original session.
+      if (isConnected && pausedSession != null &&
+          (_preferences.offlineMode || pausedSession == _apiService.sessionId)) {
+        _apiQueueService.resumeScheduledUploads();
+      }
       _isSwitchingMode = false;
       notifyListeners();
     }
@@ -10560,7 +10607,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       // 2. Save accumulated offline pings as session file. The only save on
       //    this path: the stop above holds its own back so the file is written
       //    once, here, after everything it flushed has landed in the queue.
-      await _saveOfflineSession();
+      if (!await _saveOfflineSession() || hasUnsavedSessions) {
+        _modeSwitchError = _saveWarning;
+        return (success: false, error: _modeSwitchError);
+      }
 
       // Clear offline mode before zone check so checkZoneStatus() doesn't skip the API call
       _preferences = _preferences.copyWith(offlineMode: false);
@@ -10748,7 +10798,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Gracefully stop auto-ping mode if running, waiting for RX window to complete
   /// This prevents data loss by letting the TX echo tracking finish naturally
-  Future<void> _stopAutoPingGracefully() async {
+  Future<void> _stopAutoPingGracefully({bool keepHeartbeat = false}) async {
     if (!_autoPingEnabled || _pingService == null) return;
 
     debugLog('[APP] Gracefully stopping auto-ping mode for mode switch');
@@ -10775,14 +10825,14 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       //    session being torn down here.
       _discoveryWindowTimer.stop();
 
-      // 4. Finish like a user stop, minus the heartbeat: this session is being
-      //    left behind either way, and the switch releases or re-mints it
-      //    straight after. The 5 second cooldown is armed and LEFT RUNNING
+      // 4. A switch to offline can still be refused if storage fails. Keep
+      //    the live heartbeat until that handoff succeeds.
+      //    The 5 second cooldown is armed and LEFT RUNNING
       //    (this used to stop it, including the one the drain had just armed),
       //    so a mode cannot be restarted into the switch.
       await _finishAutoPingStop(
         rxTrigger: 'mode_switch',
-        keepHeartbeat: false,
+        keepHeartbeat: keepHeartbeat,
       );
     } finally {
       _modeSwitchOwnsOfflineSave = false;
@@ -10830,9 +10880,28 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           // A reconnect that gave up has already dropped the connection.
           _displayDeviceName);
 
-  /// Only for an ordinary online disconnect. Forced drops, including
+  /// For ordinary disconnects and switching offline. Forced drops, including
   /// stationary revocation, must never be turned into offline uploads.
-  Future<void> _finishOnlineUploads() async {
+  Future<bool> _finishOnlineUploads({bool switching = false}) async {
+    // A physical disconnect may interrupt a mode switch. Do not snapshot
+    // the same live queue twice. Retry a refused switch as a final save.
+    final active = _finishingUploads;
+    if (active != null) {
+      final saved = await active;
+      if (saved || switching) return saved;
+    }
+    final saving = _preserveOnlineUploads(switching: switching);
+    _finishingUploads = saving;
+    try {
+      return await saving;
+    } finally {
+      if (identical(_finishingUploads, saving)) _finishingUploads = null;
+    }
+  }
+
+  Future<bool>? _finishingUploads;
+
+  Future<bool> _preserveOnlineUploads({required bool switching}) async {
     final key = _devicePublicKey;
     final name = _offlineDeviceName;
     final contact = _offlineContactUri;
@@ -10847,9 +10916,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         );
       }
       final remaining = result.pending;
-      if (remaining.isEmpty) return;
+      if (remaining.isEmpty) return true;
       await _offlineSessionService.saveSession(
         remaining,
+        retainOnFailure: !switching,
         devicePublicKey: key,
         deviceName: name,
         contactUri: contact,
@@ -10863,77 +10933,70 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         'Settings > Data > Offline Sessions. Check the map before retrying.',
         severity: ErrorSeverity.warning,
       );
+      return true;
     } catch (e) {
       debugError('[APP] Failed to preserve pending uploads: $e');
-      logError('Could not save pending uploads. Some coverage may be missing.');
+      if (!switching) {
+        logError(hasUnsavedSessions
+            ? _saveWarning
+            : 'Could not save pending uploads.');
+      }
+      return false;
     }
   }
 
-  /// Save accumulated offline pings to a session file
-  Future<void> _saveOfflineSession() async {
-    final pings = _apiQueueService.getAndClearOfflinePings();
-    if (pings.isEmpty) {
-      debugLog('[APP] No offline pings to save');
-      // Still break the auto-save tracker so the next offline session starts a
-      // fresh file instead of appending to the previously tracked session.
-      // No-op when nothing is tracked.
-      _offlineSessionService.finalizeCurrentSession();
-      return;
-    }
+  Future<bool>? _finalOfflineSave;
 
-    // Include device info for auth during upload.
-    // Note: Connection already validates device name exists, so this should never be null
-    final offlineDeviceName = _offlineDeviceName;
-    // Finalize the in-progress session (created by periodic auto-save) in place
-    // rather than creating a new one — otherwise the auto-saved session and this
-    // final save become two identical sessions at the same time. updateCurrentSession
-    // creates a fresh session only when no auto-save has run yet.
-    await _offlineSessionService.updateCurrentSession(
-      pings,
-      devicePublicKey: _devicePublicKey,
-      deviceName: offlineDeviceName,
-      contactUri: _offlineContactUri,
-      // The remembered config covers a reconnect that gave up, which has
-      // already dropped the connection.
-      radioConfig: liveRadioConfig ?? _lastRadioConfig,
-      deviceModel: _meshCoreConnection?.deviceModel?.manufacturer ??
-          _meshCoreConnection?.deviceInfo?.manufacturer ??
-          _manufacturerString,
-      powerLevel: _preferences.powerLevel,
-      appVersion: _appVersion,
-    );
-    _offlineSessionService.finalizeCurrentSession();
-    debugLog('[APP] Saved offline session with ${pings.length} pings');
-    // The auto-save keeps running: Offline Mode is still on, and the next
-    // connect or mode start in this stint needs it. It stops when Offline
-    // Mode is turned off.
-    notifyListeners();
+  Future<bool> _saveOfflineSession() {
+    return _finalOfflineSave ??= _writeOfflineSnapshot(finalize: true)
+        .whenComplete(() => _finalOfflineSave = null);
   }
 
-  /// Periodically auto-save offline pings to prevent data loss from app kill.
-  /// Uses a non-destructive snapshot so in-memory accumulation continues.
-  void _autoSaveOfflinePings() {
-    if (!_preferences.offlineMode || _apiQueueService.offlinePingCount == 0) {
-      return;
-    }
-
+  Future<bool> _writeOfflineSnapshot({required bool finalize}) async {
     final pings = _apiQueueService.getOfflinePingsSnapshot();
-    if (pings.isEmpty) return;
+    if (pings.isEmpty) {
+      if (finalize) _offlineSessionService.finalizeCurrentSession();
+      return true;
+    }
+    var saved = true;
+    try {
+      await _offlineSessionService.updateCurrentSession(
+        pings,
+        retainOnFailure: finalize,
+        devicePublicKey: _devicePublicKey,
+        deviceName: _offlineDeviceName,
+        contactUri: _offlineContactUri,
+        radioConfig: liveRadioConfig ?? _lastRadioConfig,
+        deviceModel: _meshCoreConnection?.deviceModel?.manufacturer ??
+            _meshCoreConnection?.deviceInfo?.manufacturer ??
+            _manufacturerString,
+        powerLevel: _preferences.powerLevel,
+        appVersion: _appVersion,
+      );
+    } on OfflineSaveException {
+      saved = false;
+      logError(finalize && hasUnsavedSessions
+          ? _saveWarning
+          : 'Auto-save failed. Keep MeshMapper open while it retries.');
+      if (!finalize || !hasUnsavedSessions) return false;
+    }
+    if (finalize) {
+      // Only release the captured prefix once the store owns it, either
+      // durably or in the explicit retry snapshot with its original device.
+      _apiQueueService.acknowledgeOfflinePings(pings);
+      _offlineSessionService.finalizeCurrentSession();
+      notifyListeners();
+    }
+    return saved;
+  }
 
-    final offlineDeviceName = _offlineDeviceName;
-
-    _offlineSessionService.updateCurrentSession(
-      pings,
-      devicePublicKey: _devicePublicKey,
-      deviceName: offlineDeviceName,
-      contactUri: _offlineContactUri,
-      radioConfig: _meshCoreConnection?.selfInfo?.radioConfigApi,
-      deviceModel: _meshCoreConnection?.deviceModel?.manufacturer ??
-          _meshCoreConnection?.deviceInfo?.manufacturer ??
-          _manufacturerString,
-      powerLevel: _preferences.powerLevel,
-      appVersion: _appVersion,
-    );
+  void _autoSaveOfflinePings() {
+    if (!_preferences.offlineMode ||
+        _finalOfflineSave != null ||
+        _apiQueueService.offlinePingCount == 0) {
+      return;
+    }
+    unawaited(_writeOfflineSnapshot(finalize: false));
   }
 
   void _startOfflineAutoSaveTimer() {
@@ -11017,8 +11080,12 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
 
     try {
+      if (hasUnsavedSessions) return OfflineUploadResult.storageError;
       return await _uploadOfflineSessionIsolated(filename,
           onProgress: onProgress, onUpdateRequired: onUpdateRequired);
+    } on OfflineSaveException {
+      if (hasUnsavedSessions) logError(_saveWarning);
+      return OfflineUploadResult.storageError;
     } finally {
       _isUploadingOfflineSession = false;
       notifyListeners();
@@ -11194,166 +11261,176 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     debugLog(
         '[OFFLINE] Authenticated with isolated session: $offlineSessionId');
 
-    // Server can take several seconds to make a freshly-created offline session
-    // visible to /wardrive (read-after-write propagation). Give it a brief settle,
-    // then let the FIRST batch wait it out with a generous backoff — once any batch
-    // lands the session is valid for the rest.
-    await Future.delayed(const Duration(seconds: 2));
+    try {
+      // Server can take several seconds to make a freshly-created offline session
+      // visible to /wardrive (read-after-write propagation). Give it a brief settle,
+      // then give the first batch a longer retry window. Once a batch lands,
+      // the session is valid for the rest.
+      await Future.delayed(const Duration(seconds: 2));
 
-    // Accumulate the server's per-region placement summary across all batches so the uploaded
-    // session can show where its pings landed (e.g. "DSA 88 · EMA 157 · too far 3"). Offline
-    // uploads route each ping to its own region server-side; these come back per batch.
-    final Map<String, int> placementTotals = {};
-    var tooFarTotal = 0;
-    void accumulatePlacement(Map<String, dynamic> resp) {
-      final pc = resp['placement_counts'];
-      if (pc is Map) {
-        pc.forEach((k, v) {
-          final n = (v is int) ? v : (int.tryParse('$v') ?? 0);
-          placementTotals[k.toString()] =
-              (placementTotals[k.toString()] ?? 0) + n;
-        });
+      // Accumulate the server's per-region placement summary across all batches so the uploaded
+      // session can show where its pings landed (e.g. "DSA 88 · EMA 157 · too far 3"). Offline
+      // uploads route each ping to its own region server-side; these come back per batch.
+      final placementTotals = <String, int>{...?session.placementCounts};
+      var tooFarTotal = session.tooFarRegion ?? 0;
+      void accumulatePlacement(Map<String, dynamic> resp) {
+        final pc = resp['placement_counts'];
+        if (pc is Map) {
+          pc.forEach((k, v) {
+            final n = (v is int) ? v : (int.tryParse('$v') ?? 0);
+            placementTotals[k.toString()] =
+                (placementTotals[k.toString()] ?? 0) + n;
+          });
+        }
+        final tf = resp['too_far_region'];
+        if (tf is int) {
+          tooFarTotal += tf;
+        } else if (tf != null) {
+          tooFarTotal += int.tryParse('$tf') ?? 0;
+        }
       }
-      final tf = resp['too_far_region'];
-      if (tf is int) {
-        tooFarTotal += tf;
-      } else if (tf != null) {
-        tooFarTotal += int.tryParse('$tf') ?? 0;
-      }
-    }
 
-    // Backoff (seconds) for session-propagation / transient errors. The first batch
-    // absorbs the session-propagation delay, so it gets a much longer budget than
-    // later batches (which only see a session error if it genuinely expired/revoked).
-    const firstBatchBackoff = [2, 3, 4, 5, 6, 8, 10];
-    const laterBatchBackoff = [2, 4];
+      // Backoff (seconds) for session-propagation / transient errors. The first batch
+      // absorbs the session-propagation delay, so it gets a much longer budget than
+      // later batches (which only see a session error if it genuinely expired/revoked).
+      const firstBatchBackoff = [2, 3, 4, 5, 6, 8, 10];
+      const laterBatchBackoff = [2, 4];
 
-    // 4. Strip SCOPES rows the upload auth cannot accept (ruling 6: the
-    //    door only closes when the key itself is absent, never on
-    //    `scope_discovery: false`, since the server accepts a verified
-    //    answer whatever the flag says), move every remaining SCOPES row
-    //    after every other row (DISC before SCOPES: the server records a
-    //    chunk's DISC-heard keys before it checks any SCOPES in it, but
-    //    refuses a SCOPES whose DISC only arrives in a LATER chunk), persist
-    //    that order BEFORE the first chunk is built, then upload in chunks
-    //    of 50, stopping at the first that does not succeed. Persisting
-    //    before chunking (not after, and not only when something was
-    //    stripped) is the point of `runOfflineChunkedUpload`: the
-    //    partial-upload cleanup below removes a PREFIX of the STORED rows
-    //    by uploaded count, so that prefix only lines up with what was
-    //    actually sent when the file already holds the same order that was
-    //    chunked.
-    final allowAdverts = effectiveAuth['advert_collection'] == true;
-    final chunkedResult = await runOfflineChunkedUpload(
-      pings,
-      scopeDiscoveryOffered: effectiveAuth.containsKey('scope_discovery'),
-      advertCollectionOffered: allowAdverts,
-      batchSize: 50,
-      persistRows: (orderedRows) =>
-          _offlineSessionService.replacePings(filename, orderedRows),
-      uploadChunk: (chunk, chunkNumber, totalChunks) async {
-        onProgress?.call('Batch $chunkNumber/$totalChunks');
+      // 4. Strip SCOPES rows the upload auth cannot accept (ruling 6: the
+      //    door only closes when the key itself is absent, never on
+      //    `scope_discovery: false`, since the server accepts a verified
+      //    answer whatever the flag says), move every remaining SCOPES row
+      //    after every other row (DISC before SCOPES: the server records a
+      //    chunk's DISC-heard keys before it checks any SCOPES in it, but
+      //    refuses a SCOPES whose DISC only arrives in a LATER chunk), persist
+      //    that order BEFORE the first chunk is built, then upload in chunks
+      //    of 50, stopping at the first that does not succeed. Persisting
+      //    before chunking (not after, and not only when something was
+      //    stripped) is the point of `runOfflineChunkedUpload`: the
+      //    partial-upload cleanup below removes a PREFIX of the STORED rows
+      //    by uploaded count, so that prefix only lines up with what was
+      //    actually sent when the file already holds the same order that was
+      //    chunked.
+      final allowAdverts = effectiveAuth['advert_collection'] == true;
+      final chunkedResult = await runOfflineChunkedUpload(
+        pings,
+        scopeDiscoveryOffered: effectiveAuth.containsKey('scope_discovery'),
+        advertCollectionOffered: allowAdverts,
+        batchSize: 50,
+        persistRows: (orderedRows) =>
+            _offlineSessionService.replacePings(filename, orderedRows),
+        uploadChunk: (chunk, chunkNumber, totalChunks) async {
+          onProgress?.call('Batch $chunkNumber/$totalChunks');
 
-        final backoff =
-            chunkNumber == 1 ? firstBatchBackoff : laterBatchBackoff;
-        var result = await _apiService.uploadBatchWithSessionId(
-            chunk, offlineSessionId,
-            onResponse: accumulatePlacement);
-
-        // Retry only session-propagation / transient errors. nonRetryable
-        // (data/zone/key) errors are NOT retried: we stop and preserve instead.
-        for (var retry = 0;
-            retry < backoff.length &&
-                (result == UploadResult.sessionError ||
-                    result == UploadResult.retryable);
-            retry++) {
-          final delay = backoff[retry];
-          final kind =
-              result == UploadResult.sessionError ? 'session' : 'transient';
-          debugLog(
-              '[OFFLINE] Batch $chunkNumber $kind error, retry ${retry + 1}/${backoff.length} after ${delay}s');
-          onProgress
-              ?.call('Batch $chunkNumber/$totalChunks (retry ${retry + 1})');
-          await Future.delayed(Duration(seconds: delay));
-          result = await _apiService.uploadBatchWithSessionId(
+          final backoff =
+              chunkNumber == 1 ? firstBatchBackoff : laterBatchBackoff;
+          var result = await _apiService.uploadBatchWithSessionId(
               chunk, offlineSessionId,
               onResponse: accumulatePlacement);
-        }
 
-        if (result == UploadResult.success) {
-          debugLog(
-              '[OFFLINE] Uploaded batch $chunkNumber: ${chunk.length} pings');
-          return true;
-        }
+          // Retry only session-propagation / transient errors. nonRetryable
+          // (data/zone/key) errors are NOT retried: we stop and preserve instead.
+          for (var retry = 0;
+              retry < backoff.length &&
+                  (result == UploadResult.sessionError ||
+                      result == UploadResult.retryable);
+              retry++) {
+            final delay = backoff[retry];
+            final kind =
+                result == UploadResult.sessionError ? 'session' : 'transient';
+            debugLog(
+                '[OFFLINE] Batch $chunkNumber $kind error, retry ${retry + 1}/${backoff.length} after ${delay}s');
+            onProgress
+                ?.call('Batch $chunkNumber/$totalChunks (retry ${retry + 1})');
+            await Future.delayed(Duration(seconds: delay));
+            result = await _apiService.uploadBatchWithSessionId(
+                chunk, offlineSessionId,
+                onResponse: accumulatePlacement);
+          }
 
-        // Any non-success after retries: STOP and preserve the remaining pings.
-        // We never discard un-uploaded data, it stays in the file for a later retry.
-        final stopReason = result == UploadResult.sessionError
-            ? 'session error'
-            : result == UploadResult.nonRetryable
-                ? 'data/zone error'
-                : 'network error';
-        debugWarn(
-            '[OFFLINE] Batch $chunkNumber stopped ($stopReason), preserving remaining pings');
-        return false;
-      },
-      forwardChunk: (chunk, chunkNumber) => _forwardOfflineBatchToCustomApi(
-        chunk,
-        batchNum: chunkNumber,
-        publicKey: uploadPublicKey,
-        auth: effectiveAuth!,
-      ),
-    );
+          if (result == UploadResult.success) {
+            debugLog(
+                '[OFFLINE] Uploaded batch $chunkNumber: ${chunk.length} pings');
+            return true;
+          }
 
-    final orderedPings = chunkedResult.orderedRows;
-    final uploadedCount = chunkedResult.uploadedCount;
-    if (chunkedResult.removedScopesCount > 0) {
-      debugLog(
-          '[OFFLINE] Stripped ${chunkedResult.removedScopesCount} SCOPES '
-          'item(s): the upload auth did not offer scope discovery');
-    }
-
-    // Delay after posting before disconnect
-    await Future.delayed(const Duration(seconds: 1));
-
-    // 5. Release isolated API session (does not clear shared state)
-    onProgress?.call('Finalizing...');
-    await _apiService.requestAuth(
-      reason: 'disconnect',
-      publicKey: publicKey,
-      sessionId: offlineSessionId,
-    );
-    debugLog('[OFFLINE] Isolated upload session released');
-
-    // 6. Clean up session based on results — prune ONLY successfully-uploaded
-    //    pings; everything not uploaded is preserved in the file for a later retry.
-    final remainingPings = orderedPings.length - uploadedCount;
-
-    if (remainingPings <= 0) {
-      await _offlineSessionService.markAsUploaded(
-        filename,
-        placementCounts: placementTotals.isNotEmpty ? placementTotals : null,
-        tooFarRegion: tooFarTotal,
+          // Any non-success after retries: STOP and preserve the remaining pings.
+          // We never discard un-uploaded data, it stays in the file for a later retry.
+          final stopReason = result == UploadResult.sessionError
+              ? 'session error'
+              : result == UploadResult.nonRetryable
+                  ? 'data/zone error'
+                  : 'network error';
+          debugWarn(
+              '[OFFLINE] Batch $chunkNumber stopped ($stopReason), preserving remaining pings');
+          return false;
+        },
+        forwardChunk: (chunk, chunkNumber) => _forwardOfflineBatchToCustomApi(
+          chunk,
+          batchNum: chunkNumber,
+          publicKey: uploadPublicKey,
+          auth: effectiveAuth!,
+        ),
       );
-      debugLog(
-          '[OFFLINE] Session complete: $uploadedCount uploaded from $filename');
-      notifyListeners();
-      return OfflineUploadResult.success;
-    } else {
-      if (uploadedCount > 0) {
-        await _offlineSessionService.removeProcessedPings(
-            filename, uploadedCount);
+
+      final orderedPings = chunkedResult.orderedRows;
+      final uploadedCount = chunkedResult.uploadedCount;
+      if (chunkedResult.removedScopesCount > 0) {
         debugLog(
-            '[OFFLINE] Removed $uploadedCount uploaded pings, $remainingPings preserved in $filename');
+            '[OFFLINE] Stripped ${chunkedResult.removedScopesCount} SCOPES '
+            'item(s): the upload auth did not offer scope discovery');
       }
-      debugWarn(
-          '[OFFLINE] Partial upload: $uploadedCount uploaded, $remainingPings preserved in $filename');
-      notifyListeners();
-      if (!allowAdverts && orderedPings.skip(uploadedCount)
-          .every((row) => row['type'] == 'ADVERT')) {
-        return OfflineUploadResult.advertsDeferred;
+
+      // Delay after posting before disconnect
+      await Future.delayed(const Duration(seconds: 1));
+
+      onProgress?.call('Finalizing...');
+
+      // Remove only acknowledged rows. Keep everything else for a later retry.
+      final remainingPings = orderedPings.length - uploadedCount;
+
+      if (remainingPings <= 0) {
+        await _offlineSessionService.markAsUploaded(
+          filename,
+          placementCounts: placementTotals.isNotEmpty ? placementTotals : null,
+          tooFarRegion: tooFarTotal,
+        );
+        debugLog(
+            '[OFFLINE] Session complete: $uploadedCount uploaded from $filename');
+        notifyListeners();
+        return OfflineUploadResult.success;
+      } else {
+        if (uploadedCount > 0) {
+          await _offlineSessionService.removeProcessedPings(
+            filename,
+            uploadedCount,
+            placementCounts: placementTotals,
+            tooFarRegion: tooFarTotal,
+          );
+          debugLog(
+              '[OFFLINE] Removed $uploadedCount uploaded pings, $remainingPings preserved in $filename');
+        }
+        debugWarn(
+            '[OFFLINE] Partial upload: $uploadedCount uploaded, $remainingPings preserved in $filename');
+        notifyListeners();
+        if (!allowAdverts && orderedPings.skip(uploadedCount)
+            .every((row) => row['type'] == 'ADVERT')) {
+          return OfflineUploadResult.advertsDeferred;
+        }
+        return OfflineUploadResult.partialFailure;
       }
-      return OfflineUploadResult.partialFailure;
+    } finally {
+      // This session never owns the live connection. Always release it,
+      // even when reordering or checkpointing the saved rows failed.
+      try {
+        await _apiService.requestAuth(
+          reason: 'disconnect',
+          publicKey: publicKey,
+          sessionId: offlineSessionId,
+        );
+      } catch (e) {
+        debugWarn('[OFFLINE] Could not release upload session: ${e.runtimeType}');
+      }
     }
   }
 
@@ -11632,6 +11709,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// Why the server cannot be changed right now, or null when it can.
   String? get serverChangeBlockedReason {
     if (_serverSwitchInProgress) return 'The server is being changed.';
+    if (hasUnsavedSessions) return _saveWarning;
     return serverSwitchBlockReason(
       radioConnected: isConnected,
       connecting: _connectionStep != ConnectionStep.disconnected ||
@@ -11651,6 +11729,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// The dev server is only active with developer mode on and its key
   /// entered; the switch with no key is stored and the app stays on Live.
   Future<String?> setServer(ServerSettings wanted) async {
+    if (_serverSwitchInProgress) return 'The server is being changed.';
     final next = ServerSettings(dev: wanted.dev, key: wanted.key.trim());
 
     final dev = _preferences.developerModeEnabled && next.devActive;
@@ -11661,10 +11740,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       if (blocked != null) return blocked;
     }
 
-    final box = await _openBoxSafely(_preferencesBoxName);
-    if (box == null) return 'The setting could not be saved.';
     _serverSwitchInProgress = true;
     try {
+      final box = await _openBoxSafely(_preferencesBoxName);
+      if (box == null) return 'The setting could not be saved.';
       await _serverSettingsStore.save(box, next);
       _serverSettings = next;
       if (changesServer) await _switchServer(next);
@@ -12176,6 +12255,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
             final offlineDeviceName = _offlineDeviceName;
             await _offlineSessionService.saveSession(
               queuedPings,
+              retainOnFailure: true,
               devicePublicKey: _devicePublicKey,
               deviceName: offlineDeviceName,
               contactUri: _offlineContactUri,
@@ -12186,6 +12266,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           }
         } catch (e) {
           debugError('[APP] Failed to preserve queue to offline storage: $e');
+          if (hasUnsavedSessions) logError(_saveWarning);
         }
       }
 
@@ -15343,8 +15424,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // The upload before the release can take a few seconds, and a second tap
     // in that window saw isConnected false and closed the app before the
     // session was released and the radio's name and channel restored.
-    if (_exitInProgress) {
-      debugLog('[APP] Exit already in progress');
+    if (_exitInProgress || _connectionStep == ConnectionStep.disconnecting) {
+      debugLog('[APP] Exit or disconnect already in progress');
       return;
     }
     _exitInProgress = true;
@@ -15356,6 +15437,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       if (isConnected) {
         await disconnect(closeApp: false, flushQueue: true);
       }
+
+      if (hasUnsavedSessions && !await retrySessionSave()) return;
 
       // disconnect() stops Android's session service when the session ends.
       // This stop also covers one still running with no radio session, and

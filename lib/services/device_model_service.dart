@@ -128,6 +128,7 @@ class DeviceModelService {
   Future<void> initialize() => _initializeFuture ??= _initialize();
 
   Future<void> _initialize() async {
+    final revision = ServerConfig.revision.value;
     try {
       final storage = await _loadStorage();
       // SharedPreferences updates its process cache before a write is
@@ -135,6 +136,7 @@ class DeviceModelService {
       await storage.reload();
       // Read before publishing the storage, so a getString that throws leaves
       // the documented "no cache, no storage" state with nothing to undo.
+      if (revision != ServerConfig.revision.value) return;
       final cached = _readCommittedCatalog(storage);
       _storage = storage;
       if (cached != null) {
@@ -154,7 +156,7 @@ class DeviceModelService {
       // out and skipping every load after it.
       debugError('[MODEL] Device catalog storage unavailable: $error');
     }
-    _startRefresh();
+    if (revision == ServerConfig.revision.value) _startRefresh();
   }
 
   /// The active server changed (see [ServerConfig]): forget the previous
@@ -163,6 +165,9 @@ class DeviceModelService {
     _catalog = null;
     _storage = null;
     _initializeFuture = null;
+    _refreshFuture = null;
+    _refreshInFlight = false;
+    _attempted.clear();
     _lastRefreshEnded = null;
     return initialize();
   }
@@ -200,7 +205,9 @@ class DeviceModelService {
       if (ServerConfig.revision.value != serverRevision) return;
       final encoded = fetched.toJsonString();
       if (utf8.encode(encoded).length > DeviceCatalog.maxEncodedBytes) return;
-      if (!await _persist(encoded)) {
+      final persisted = await _persist(encoded, serverRevision);
+      if (ServerConfig.revision.value != serverRevision) return;
+      if (!persisted) {
         // A cache that refuses the write still leaves a validated catalog in
         // hand. Publishing it keeps this process recognizing radios.
         debugWarn('[MODEL] Device catalog kept in memory for this launch only');
@@ -208,23 +215,27 @@ class DeviceModelService {
       _catalog = fetched;
       unawaited(_drainOutbox(afterSuccessfulRefresh: true));
     } finally {
-      _refreshInFlight = false;
-      _lastRefreshEnded = _now();
+      if (ServerConfig.revision.value == serverRevision) {
+        _refreshInFlight = false;
+        _lastRefreshEnded = _now();
+      }
     }
   }
 
   /// Publishes the encoded catalog to the inactive slot, then the pointer.
   /// A refused or failed write leaves the committed cache exactly as it was.
-  Future<bool> _persist(String encoded) async {
+  Future<bool> _persist(String encoded, int revision) async {
     final storage = _storage;
     if (storage == null) return false;
-    final activeSlot = storage.getString(_catalogPointerKey);
+    final pointer = _catalogPointerKey;
+    final activeSlot = storage.getString(pointer);
     final inactiveSlot = activeSlot == 'a' ? 'b' : 'a';
     final inactiveKey =
         inactiveSlot == 'a' ? _catalogSlotAKey : _catalogSlotBKey;
     try {
       if (!await storage.setString(inactiveKey, encoded)) return false;
-      return await storage.setString(_catalogPointerKey, inactiveSlot);
+      if (revision != ServerConfig.revision.value) return false;
+      return await storage.setString(pointer, inactiveSlot);
     } catch (error) {
       debugWarn('[MODEL] Device catalog cache write failed: $error');
       return false;
@@ -287,7 +298,9 @@ class DeviceModelService {
     }
     final normalized = normalizeDeviceIdentity(manufacturer);
     if (normalized.isEmpty) return;
+    final revision = ServerConfig.revision.value;
     _enqueueOutbox(() async {
+      if (revision != ServerConfig.revision.value) return;
       final storage = _storage;
       if (storage == null) return;
       if (matchDeviceModel(manufacturer, _catalog!.devices) != null) return;
@@ -305,6 +318,7 @@ class DeviceModelService {
       };
       _trimOutbox(entries);
       await _writeOutbox(storage, entries);
+      if (revision != ServerConfig.revision.value) return;
       // Refresh may finish while storage is publishing the observation.
       // Claim only persisted, still-unknown work, before the network await.
       if (matchDeviceModel(manufacturer, _catalog!.devices) == null &&
@@ -383,6 +397,7 @@ class DeviceModelService {
 
   Future<void> _dispatchOne(
       String identity, Map<String, dynamic> submitted) async {
+    final revision = ServerConfig.revision.value;
     DeviceReportAcknowledgement? acknowledgement;
     try {
       acknowledgement = await _reportUnknown(
@@ -393,8 +408,9 @@ class DeviceModelService {
     } catch (_) {
       return;
     }
-    if (acknowledgement == null) return;
+    if (acknowledgement == null || revision != ServerConfig.revision.value) return;
     _enqueueOutbox(() async {
+      if (revision != ServerConfig.revision.value) return;
       final storage = _storage;
       if (storage == null) return;
       final entries = _readOutbox(storage);
@@ -409,7 +425,9 @@ class DeviceModelService {
     if (!afterSuccessfulRefresh || _catalog == null) {
       return Future<void>.value();
     }
+    final revision = ServerConfig.revision.value;
     _enqueueOutbox(() async {
+      if (revision != ServerConfig.revision.value) return;
       final storage = _storage;
       if (storage == null) return;
       final entries = _readOutbox(storage);
@@ -419,6 +437,7 @@ class DeviceModelService {
         }
       }
       await _writeOutbox(storage, entries);
+      if (revision != ServerConfig.revision.value) return;
       for (final entry in entries.entries) {
         if (_attempted.add(entry.key)) {
           unawaited(_dispatchOne(entry.key, entry.value));

@@ -406,7 +406,17 @@ class ApiService {
     DateTime? deadline,
     Future<http.Response> Function()? Function()? prepareReplay,
   }) async {
+    // The closure can capture a body or URL while looking up the other
+    // half at send time. A transport retry belongs to this revision only.
+    final revision = ServerConfig.revision.value;
+    void checkServer() {
+      if (revision != ServerConfig.revision.value) {
+        throw http.ClientException('Server changed during request');
+      }
+    }
+
     Future<http.Response> sendAttempt(Future<http.Response> Function() send) {
+      checkServer();
       if (deadline == null) return send();
       final remaining = deadline.difference(_now());
       if (remaining <= Duration.zero) {
@@ -418,6 +428,7 @@ class ApiService {
     Future<http.Response> completeWithinDeadline(
         Future<http.Response> Function() send) async {
       final response = await sendAttempt(send);
+      checkServer();
       if (deadline != null && !_now().isBefore(deadline)) {
         throw TimeoutException('$label deadline expired');
       }
@@ -428,6 +439,7 @@ class ApiService {
       return await completeWithinDeadline(request);
     } catch (e) {
       if (!_connectionWasAlreadyClosed(e)) rethrow;
+      checkServer();
       if (deadline != null && !_now().isBefore(deadline)) {
         throw TimeoutException('$label deadline expired');
       }

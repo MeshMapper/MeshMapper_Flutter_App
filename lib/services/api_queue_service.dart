@@ -616,6 +616,8 @@ class ApiQueueService {
     }
   }
 
+  bool get hasLiveRecords => _rxBuffer.isNotEmpty || queueSize > 0;
+
   /// Get current queue size (Hive + in-memory fallback)
   int get queueSize => _safeRead((box) => box.length, 0) + _memoryQueue.length;
 
@@ -1249,10 +1251,13 @@ class ApiQueueService {
     // return path below (including the early ones) clears it.
     _isUploading = true;
     _uploadInFlight = Completer<void>();
+    final generation = _generation;
 
     try {
       await _dropDisallowedScopesItems();
+      if (generation != _generation) return;
       await _dropDisallowedAdvertItems();
+      if (generation != _generation) return;
 
       final hiveEmpty = _safeRead((box) => box.isEmpty, true);
       final memoryEmpty = _memoryQueue.isEmpty;
@@ -1354,6 +1359,9 @@ class ApiQueueService {
 
       // Attempt upload
       final result = await _apiService.uploadBatch(pings);
+      // Disconnect or Offline Mode may have saved and cleared this queue
+      // while the HTTP request was still in flight.
+      if (generation != _generation) return;
 
       if (result == UploadResult.success) {
         // A replay that left SCOPES out (scope discovery withdrawn while the
@@ -1376,6 +1384,7 @@ class ApiQueueService {
         for (final item in memoryItems) {
           _memoryQueue.remove(item);
         }
+        if (generation != _generation) return;
         debugLog('[API QUEUE] Upload SUCCESS: deleted ${items.length} items');
         _reviveFailedItems();
         if (sentItems.isNotEmpty) {
@@ -1646,6 +1655,14 @@ class ApiQueueService {
   /// Used for periodic auto-saves to persist data without losing the in-memory accumulator.
   List<Map<String, dynamic>> getOfflinePingsSnapshot() {
     return List<Map<String, dynamic>>.from(_offlinePings);
+  }
+
+  /// A write may finish after a new row arrives or a different drive starts.
+  void acknowledgeOfflinePings(List<Map<String, dynamic>> saved) {
+    if (saved.isNotEmpty && _offlinePings.length >= saved.length &&
+        identical(_offlinePings.first, saved.first)) {
+      _offlinePings.removeRange(0, saved.length);
+    }
   }
 
   /// Get accumulated offline pings and clear the accumulator

@@ -19,6 +19,8 @@ const _devKey = 'dev-key-for-tests';
 /// The keystore as a plain map, so the names written can be inspected.
 class _MapSecureStorage extends FlutterSecureStorage {
   final Map<String, String> values = {};
+  bool failWrite = false;
+  bool ignoreWrite = false;
 
   @override
   Future<String?> read({
@@ -43,6 +45,8 @@ class _MapSecureStorage extends FlutterSecureStorage {
     MacOsOptions? mOptions,
     WindowsOptions? wOptions,
   }) async {
+    if (failWrite) throw StateError('Storage unavailable');
+    if (ignoreWrite) return;
     if (value == null) {
       values.remove(key);
     } else {
@@ -365,6 +369,22 @@ void main() {
       await Hive.close();
       if (dir.existsSync()) dir.deleteSync(recursive: true);
     });
+
+    for (final previous in [null, 'old']) {
+      for (final throws in [true, false]) {
+        test('failed key write leaves previous choice intact (old=$previous, throws=$throws)', () async {
+          final storage = _MapSecureStorage();
+          final secure = SecureTokenStore(storage: storage);
+          final settings = ServerSettingsStore(keys: secure);
+          if (previous != null) await secure.writeServerKey(previous);
+          storage.failWrite = throws;
+          storage.ignoreWrite = !throws;
+          await expectLater(settings.save(box, const ServerSettings(dev: true, key: _devKey)), throwsStateError);
+          expect(box.get(ServerSettingsStore.settingsKey), isNull);
+          expect(await secure.readServerKey(), previous);
+        });
+      }
+    }
 
     test('nothing stored reads as Live', () async {
       final settings = await store.load(box);

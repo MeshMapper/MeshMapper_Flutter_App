@@ -159,6 +159,28 @@ void main() {
     expect(harness.wardrivePosts, hasLength(1));
   });
 
+  test('a late live acknowledgement cannot update a new offline drive',
+      () async {
+    final response = Completer<http.Response>();
+    final harness = await offlineApi(answer: () => response.future);
+    final queue = ApiQueueService(apiService: harness.api);
+    addTearDown(queue.dispose);
+    var reported = 0;
+    queue.onUploadSuccess = (count, items) => reported += count;
+    await enqueueRx(queue);
+    final saved = await drainForDisconnect(queue, harness.api,
+        limit: const Duration(milliseconds: 100));
+    expect(saved.pending, hasLength(1));
+    await queue.clear();
+    queue.offlineMode = true;
+    queue.resumeScheduledUploads();
+    await enqueueRx(queue);
+    response.complete(http.Response('{"success":true}', 200));
+    await queue.waitForUploadToFinish();
+    expect(reported, 0);
+    expect(queue.offlinePingCount, 1);
+  });
+
   test('an unreachable network must not consume the retry ladder', () async {
     final harness = await offlineApi();
     // No init(), so Hive stays closed and the service uses its in-memory

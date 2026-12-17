@@ -92,7 +92,7 @@ class SecureTokenStore
   static const AndroidOptions _androidOptions = AndroidOptions(
     encryptedSharedPreferences: true,
     sharedPreferencesName: androidPreferencesName,
-    resetOnError: true,
+    resetOnError: false,
   );
 
   final FlutterSecureStorage _storage;
@@ -104,18 +104,8 @@ class SecureTokenStore
               aOptions: _androidOptions,
             );
 
-  /// Reads never throw.
-  ///
-  /// Android auto-backup restores the EncryptedSharedPreferences ciphertext
-  /// without the hardware Keystore key that wrapped it, so the first read after
-  /// a device transfer raises BadPaddingException. Nuking the store and
-  /// reporting "signed out" is the only sane recovery there, and a throw here
-  /// would take down `AppStateProvider._initialize()` and the whole app.
-  ///
-  /// Only the two account keys justify that wipe. A repeater password is read
-  /// on every Manage sheet open, so one flaky Keystore read on that key must
-  /// report "no saved password" and nothing more: wiping would sign the user
-  /// out and forget every other repeater's password with it.
+  // A transient keychain error or unreadable value says nothing about
+  // the other account, saved radio passwords or the server key.
   Future<String?> _readSafely(String key) async {
     try {
       return await _storage.read(
@@ -124,25 +114,8 @@ class SecureTokenStore
         aOptions: _androidOptions,
       );
     } catch (e) {
-      final resetsStore = key == tokenKey || key == pendingPkceKey;
-      if (!resetsStore) {
-        debugWarn('[ACCOUNT] Secure storage read failed for '
-            '"${redactedKeyForLog(key)}" (${e.runtimeType}), leaving the '
-            'store intact');
-        return null;
-      }
       debugWarn('[ACCOUNT] Secure storage read failed for '
-          '"${redactedKeyForLog(key)}" (${e.runtimeType}), resetting to '
-          'signed-out');
-      try {
-        await _storage.deleteAll(
-          iOptions: _iosOptions,
-          aOptions: _androidOptions,
-        );
-      } catch (deleteError) {
-        debugError('[ACCOUNT] Secure storage reset failed: '
-            '${deleteError.runtimeType}');
-      }
+          '"${redactedKeyForLog(key)}" (${e.runtimeType}), leaving the store intact');
       return null;
     }
   }
@@ -189,7 +162,8 @@ class SecureTokenStore
 
   @override
   Future<PendingPkce?> readPendingPkce() async {
-    final raw = await _readSafely(pendingPkceKey);
+    final key = pendingPkceKey;
+    final raw = await _readSafely(key);
     if (raw == null || raw.isEmpty) return null;
     try {
       final decoded = jsonDecode(raw);
@@ -197,7 +171,7 @@ class SecureTokenStore
       return PendingPkce.fromJson(decoded);
     } catch (e) {
       debugWarn('[ACCOUNT] Pending PKCE blob unreadable — discarding');
-      await _deleteSafely(pendingPkceKey);
+      await _deleteSafely(key);
       return null;
     }
   }
@@ -212,14 +186,19 @@ class SecureTokenStore
   /// The dev server's app key, entered on the Developer Tools page.
   static const String serverKeyKey = 'developer_server_api_key';
 
+  // Settings must distinguish an absent key from an unavailable keystore.
+  // Let the settings transaction handle failures before changing servers.
   @override
-  Future<String?> readServerKey() => _readSafely(serverKeyKey);
+  Future<String?> readServerKey() => _storage.read(
+      key: serverKeyKey, iOptions: _iosOptions, aOptions: _androidOptions);
 
   @override
-  Future<void> writeServerKey(String key) => _writeSafely(serverKeyKey, key);
+  Future<void> writeServerKey(String key) => _storage.write(
+      key: serverKeyKey, value: key, iOptions: _iosOptions, aOptions: _androidOptions);
 
   @override
-  Future<void> deleteServerKey() => _deleteSafely(serverKeyKey);
+  Future<void> deleteServerKey() => _storage.delete(
+      key: serverKeyKey, iOptions: _iosOptions, aOptions: _androidOptions);
 
   static const String repeaterPasswordPrefix = 'repeater_admin_pw_';
 
