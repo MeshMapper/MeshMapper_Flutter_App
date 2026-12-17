@@ -70,6 +70,10 @@ flutter {
 }
 
 dependencies {
+    implementation("com.google.crypto.tink:tink-android:1.9.0")
+    implementation("com.google.code.gson:gson:2.12.0")
+    testImplementation("junit:junit:4.12")
+
     // Required for flutter_local_notifications core library desugaring
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")
 

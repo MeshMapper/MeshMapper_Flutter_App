@@ -1,0 +1,263 @@
+package net.meshmapper.app
+
+import com.google.crypto.tink.subtle.EllipticCurves
+import java.security.SecureRandom
+import java.security.Signature
+import java.security.interfaces.ECPublicKey
+
+internal class InstallationError(val code: String) : Exception()
+
+internal interface InstallationVault {
+    fun checkUnlocked()
+    fun read(name: String): ByteArray?
+    fun save(name: String, bytes: ByteArray)
+}
+
+internal interface InstallationKeyStore {
+    fun generate(alias: String, challenge: ByteArray?)
+    fun lookup(alias: String): KeyInfo?
+    fun evidence(alias: String): List<ByteArray>
+    fun sign(alias: String, bytes: ByteArray): ByteArray
+}
+
+internal class KeyInfo(val alias: String, val publicKey: ECPublicKey) {
+    init {
+        require(EllipticCurves.isSameEcParameterSpec(publicKey.params, EllipticCurves.getNistP256Params()))
+    }
+
+    private val point = EllipticCurves.pointEncode(publicKey.params.curve,
+        EllipticCurves.PointFormatType.UNCOMPRESSED, publicKey.w)
+    val jwk = mapOf("crv" to "P-256", "kty" to "EC",
+        "x" to point.copyOfRange(1, 33).b64(), "y" to point.copyOfRange(33, 65).b64())
+    val thumbprint = control(jwk).sha().b64()
+}
+
+// One serial owner for every engine. Never send private key material over the channel.
+internal class InstallationKeys(
+    private val vault: InstallationVault,
+    private val store: InstallationKeyStore,
+    private val now: () -> Long = { System.currentTimeMillis() / 1000 }
+) {
+    private val rotations = mutableMapOf<String, String>()
+
+    fun handle(method: String, arguments: Any?): Any {
+        val args = arguments.fields()
+        val site = InstallationSite(args.text("audience"))
+        require(args["environment"] == site.environment)
+        vault.checkUnlocked()
+        if (method == "readInstallationState" || method == "replaceInstallationState") {
+            return state(site, args, method == "replaceInstallationState")
+        }
+        val alias = args.text("alias")
+        val local = site.local(alias)
+        val base = "audience environment alias"
+        val info: KeyInfo
+        when (method) {
+            "createRequestKey" -> {
+                args.shape(base, "challenge")
+                require(!local)
+                val hash = if ("challenge" in args) args["challenge"] as? ByteArray
+                    ?: throw IllegalArgumentException() else null
+                info = createRequestKey(site.audience, hash, alias)
+                if (hash != null) {
+                    val chain = store.evidence(alias)
+                    require(chain.size in 4..5 && chain.all { it.size in 1..16384 })
+                    return mapOf("alias" to alias, "jwk" to info.jwk, "certificate_chain" to chain)
+                }
+            }
+            "readRequestKey" -> {
+                args.shape(base)
+                require(!local)
+                info = existing(alias)
+            }
+            "createRecordingKey" -> {
+                args.shape(base)
+                require(local)
+                info = create(site, alias, null)
+            }
+            "sign" -> {
+                args.shape("$base bytes purpose")
+                val bytes = args["bytes"] as? ByteArray ?: throw IllegalArgumentException()
+                require(bytes.size in 1..8192)
+                return sign(site, alias, local, bytes, args.text("purpose"))
+            }
+            else -> throw IllegalArgumentException()
+        }
+        return mapOf("alias" to alias, "jwk" to info.jwk)
+    }
+
+    private fun state(site: InstallationSite, args: Fields, replace: Boolean): Fields {
+        val scope = "environment audience"
+        args.shape(if (replace) "$scope expected_record record" else scope)
+        val name = "state." + site.environment
+        val existing = vault.read(name)?.utf8()
+        if (existing != null) site.record(existing)
+        if (!replace) return if (existing == null) mapOf("status" to "absent")
+            else mapOf("status" to "present", "record" to existing)
+        if (existing != args["expected_record"]) return mapOf("status" to "conflict")
+        val raw = args.text("record")
+        site.record(raw)
+        rotations.remove(site.environment)
+        vault.save(name, raw.toByteArray())
+        return mapOf("status" to "committed")
+    }
+
+    private fun current(site: InstallationSite) =
+        vault.read("state." + site.environment)?.let { site.record(it.utf8()) }
+
+    fun createRequestKey(audience: String, challenge: ByteArray?, alias: String? = null): KeyInfo {
+        val site = InstallationSite(audience)
+        val name = alias ?: "net.meshmapper.app.installation.v1.${site.environment}.request." +
+            ByteArray(16).also { SecureRandom().nextBytes(it) }.b64()
+        require(!site.local(name) && (challenge == null || challenge.size == 32))
+        return create(site, name, challenge)
+    }
+
+    // Reserve the exact creation parameters before touching Keystore. If
+    // interrupted between generation and confirmation, resume that key only.
+    private fun create(site: InstallationSite, alias: String, hash: ByteArray?): KeyInfo {
+        val name = "key.$alias"
+        val role = hash?.b64() ?: "plain"
+        val saved = vault.read(name)?.utf8()
+        if (saved != null) require(saved.substringBefore(':') == role)
+        val prior = store.lookup(alias)
+        if (saved == null) {
+            require(prior == null)
+            vault.save(name, role.toByteArray())
+        }
+        if (prior == null) {
+            require(saved == null || saved == role)
+            val state = current(site)
+            if (state?.get("request_key_alias") == alias) {
+                require(state["install_id"] == null && state["approval_id"] == null && state["request_id"] == null)
+            }
+            store.generate(alias, hash)
+        }
+        val info = prior ?: requireNotNull(store.lookup(alias))
+        val confirmed = "$role:${info.thumbprint}"
+        if (saved == null || saved == role) vault.save(name, confirmed.toByteArray())
+        else require(saved == confirmed)
+        return info
+    }
+
+    private fun existing(alias: String): KeyInfo {
+        val info = requireNotNull(store.lookup(alias))
+        require(vault.read("key.$alias")?.utf8()?.substringAfter(':', "") == info.thumbprint)
+        return info
+    }
+
+    private fun sign(site: InstallationSite, alias: String, local: Boolean, bytes: ByteArray, purpose: String): ByteArray {
+        val info = existing(alias)
+        var rotation = false
+        if (purpose == "request_proof") {
+            require(!local && enrolled(site, alias))
+            site.proof(bytes, info.jwk)
+        } else {
+            val value = parseFields(bytes.utf8())
+            require(value["protocol"] == "mm-app-v1" && bytes.contentEquals(control(value)))
+            when (purpose) {
+                "recording_open", "recording_final" -> capture(site, value, purpose, local, info, bytes.sha())
+                "first_binding", "enrollment", "rotation_previous" -> {
+                    val state = requireNotNull(current(site))
+                    val op = site.challenge(value, state, now())
+                    if (purpose == "first_binding") {
+                        require(local && value["purpose"] == "first_binding" &&
+                            op["recording_key_thumbprint"] == info.thumbprint &&
+                            enrolled(site, state.text("request_key_alias")) &&
+                            existing(state.text("request_key_alias")).thumbprint == value["request_key_thumbprint"])
+                        val final = vault.read("final.$alias." + op.text("recording_id"))
+                        require(final?.b64() == op["manifest_hash"])
+                    } else {
+                        require(!local && value["purpose"] != "first_binding")
+                        authorize(site, state, value, op, info, purpose, bytes.sha().b64())
+                        rotation = purpose == "enrollment" && value["purpose"] == "rotate"
+                    }
+                }
+                else -> throw IllegalArgumentException()
+            }
+        }
+        val der = store.sign(alias, bytes)
+        require(Signature.getInstance("SHA256withECDSA").run {
+            initVerify(info.publicKey)
+            update(bytes)
+            verify(der)
+        })
+        if (rotation) rotations[site.environment] = bytes.sha().b64()
+        return EllipticCurves.ecdsaDer2Ieee(der, 64)
+    }
+
+    private fun enrolled(site: InstallationSite, alias: String): Boolean {
+        val state = current(site) ?: return false
+        return state["install_id"] != null && state["request_key_alias"] == alias &&
+            (state["provider"] != ANDROID_PROVIDER || challenged(alias))
+    }
+
+    private fun challenged(alias: String): Boolean =
+        requireNotNull(vault.read("key.$alias")).utf8().substringBefore(':') != "plain"
+
+    private fun bind(name: String, hash: ByteArray) {
+        val saved = vault.read(name)
+        if (saved == null) vault.save(name, hash) else require(saved.contentEquals(hash))
+    }
+
+    private fun capture(site: InstallationSite, value: Fields, purpose: String, local: Boolean,
+                        info: KeyInfo, hash: ByteArray) {
+        val suffix = info.alias + "." + value.text("recording_id", 16)
+        val name = "opening.$suffix"
+        val prior = vault.read(name)
+        if (purpose == "recording_open") {
+            site.opening(value, local, info.thumbprint)
+            if (prior == null) require(local || enrolled(site, info.alias))
+            bind(name, hash)
+        } else {
+            value.shape("protocol action recording_id opening_hash chunks_hash chunk_count")
+            require(value["action"] == "final" && prior?.b64() == value.text("opening_hash", 32))
+            value.text("chunks_hash", 32)
+            value.number("chunk_count", 1, 8192)
+            bind("final.$suffix", hash)
+        }
+    }
+
+    private fun authorize(site: InstallationSite, state: Fields, value: Fields, op: Fields,
+                          info: KeyInfo, purpose: String, digest: String) {
+        val current = state.text("request_key_alias")
+        val rotate = op["action"] == "rotate"
+        val proposed = if (rotate) state.text("proposed_request_key_alias") else current
+        val recovering = value["purpose"] == "recover"
+        val android = value["provider"] == ANDROID_PROVIDER
+        val previous = purpose == "rotation_previous"
+        if (previous) {
+            require(rotate && !recovering && current == info.alias && rotations[site.environment] == digest &&
+                existing(proposed).thumbprint == value["request_key_thumbprint"])
+        } else {
+            require(value["request_key_thumbprint"] == info.thumbprint)
+            if (android) require(challenged(info.alias))
+            else if ("install_id" !in state || rotate) require(!challenged(info.alias))
+            if (rotate && recovering && current == info.alias) {
+                // An unsupported rotation can commit a denial under the old K.
+                require(android && state["provider"] == ANDROID_PROVIDER && op["old_key_thumbprint"] == info.thumbprint)
+            } else {
+                require(proposed == info.alias)
+                if (rotate) require(op["old_key_thumbprint"] != info.thumbprint)
+            }
+        }
+        if (rotate && !recovering) require(existing(current).thumbprint == op["old_key_thumbprint"])
+        if (!previous && !recovering && (rotate || op["action"] == "create")) {
+            val role = if (android) control(value - "request_key_thumbprint").sha().b64() else "plain"
+            require(vault.read("key.${info.alias}")?.utf8() == "$role:${info.thumbprint}")
+        }
+        // Keep recovery tied to the originally signed exchange, even if
+        // its challenge expired and the old private key is no longer usable.
+        val name = "operation.${site.environment}"
+        val hash = control(mapOf("operation" to control(op).sha().b64(), "current" to current,
+            "proposed" to proposed, "provider" to value["provider"], "scopes" to value["requested_scope"],
+            "install" to value["install_id_or_empty"])).sha()
+        // There is one pending exchange per site. Overwrite the resolved
+        // checkpoint on the next operation instead of retaining every grant.
+        val id = op.text("op_id")
+        val expected = "$id:${hash.b64()}"
+        val prior = vault.read(name)?.utf8()
+        if (recovering || prior?.substringBefore(':') == id) require(prior == expected)
+        else vault.save(name, expected.toByteArray())
+    }
+}

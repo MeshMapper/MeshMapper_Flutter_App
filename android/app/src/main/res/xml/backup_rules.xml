@@ -6,4 +6,7 @@
      signed-out instead of broken. -->
 <full-backup-content>
     <exclude domain="sharedpref" path="MeshMapperSecure.xml" />
+    <exclude domain="sharedpref" path="MeshMapperSecure.xml.bak" />
+    <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml" />
+    <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml.bak" />
 </full-backup-content>

@@ -106,6 +106,10 @@ class NativeKeys {
         });
   }
 
+  /// Read an existing public request key. Recovery must never generate one.
+  Future<KeyInfo> readRequestKey(String audience, String alias) =>
+      _create('readRequestKey', audience, NativeKeyKind.request, alias);
+
   Future<KeyInfo> createRecordingKey(String audience, {String? alias}) =>
       _create('createRecordingKey', audience, NativeKeyKind.recording, alias);
 

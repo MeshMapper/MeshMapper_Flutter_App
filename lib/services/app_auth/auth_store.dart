@@ -201,10 +201,15 @@ class AuthStore {
 
   /// Persist one revision of the complete record. Failure invalidates the
   /// handle when the result might have reached storage. Reopen to reconcile.
-  Future<void> replace(InstallationState? next) {
+  /// Pass [basedOn] when staging work from an existing snapshot. Recheck
+  /// inside the queue, after any earlier write on this same handle.
+  Future<void> replace(InstallationState? next, {InstallationState? basedOn}) {
     final write =
         (_pendingWrites[server] ?? Future<void>.value()).then((_) async {
       _checkOpen();
+      if (basedOn != null && !identical(_state, basedOn)) {
+        throw const AuthStoreException(AuthStoreFailure.invalid);
+      }
       next?._check(server);
       final value = jsonEncode({
         'version': _version,

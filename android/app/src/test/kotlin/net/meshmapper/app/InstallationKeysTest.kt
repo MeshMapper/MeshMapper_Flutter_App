@@ -1,0 +1,398 @@
+package net.meshmapper.app
+
+import com.google.crypto.tink.subtle.EllipticCurves
+import com.google.gson.Gson
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.IOException
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.security.interfaces.ECPublicKey
+import java.security.spec.ECGenParameterSpec
+import javax.crypto.KeyGenerator
+
+class InstallationKeysTest {
+    private val site = mapOf("audience" to "https://dev.meshmapper.net", "environment" to "dev")
+    private val provider = "android_key_attestation"
+    private fun id(n: Int) = ByteArray(16) { n.toByte() }.b64()
+    private val old = "net.meshmapper.app.installation.v1.dev.request." + id(1)
+    private val next = old.dropLast(22) + id(2)
+    private val local = old.replace("request", "recording")
+    private val files = mutableMapOf<String, ByteArray>()
+    private val pairs = mutableMapOf<String, KeyPair>()
+    private var locked = false
+    private var failWrite = false
+    private var failAfter = false
+    private val vault = object : InstallationVault {
+        override fun checkUnlocked() { if (locked) throw InstallationError("locked") }
+        override fun read(name: String) = files[name]
+        override fun save(name: String, bytes: ByteArray) {
+            if (failWrite) throw IOException()
+            files[name] = bytes
+            if (failAfter) throw IOException()
+        }
+    }
+    private val backing = object : InstallationKeyStore {
+        override fun generate(alias: String, challenge: ByteArray?) {
+            assertFalse(alias in pairs)
+            pairs[alias] = KeyPairGenerator.getInstance("EC").apply {
+                initialize(ECGenParameterSpec("secp256r1"))
+            }.generateKeyPair()
+        }
+        override fun lookup(alias: String) = pairs[alias]?.let {
+            KeyInfo(alias, it.public as ECPublicKey)
+        }
+        override fun evidence(alias: String) = List(4) { byteArrayOf(it.toByte()) }
+        override fun sign(alias: String, bytes: ByteArray) =
+            Signature.getInstance("SHA256withECDSA").run {
+                initSign(pairs.getValue(alias).private)
+                update(bytes)
+                sign()
+            }
+    }
+    private fun restart() = InstallationKeys(vault, backing) { 100L }
+    private var keys = restart()
+    private fun create(alias: String, hash: ByteArray? = null): KeyInfo {
+        val method = if (alias == local) "createRecordingKey" else "createRequestKey"
+        val args = site + ("alias" to alias) + (hash?.let { mapOf("challenge" to it) } ?: emptyMap())
+        val reply = keys.handle(method, args) as Map<*, *>
+        val info = backing.lookup(alias)!!
+        assertEquals(info.jwk, reply["jwk"])
+        if (hash != null) assertEquals(4, (reply["certificate_chain"] as List<*>).size)
+        else assertFalse(reply.containsKey("certificate_chain"))
+        return info
+    }
+    private fun sign(alias: String, purpose: String, bytes: ByteArray) {
+        val raw = keys.handle("sign", site + mapOf("alias" to alias, "purpose" to purpose, "bytes" to bytes)) as ByteArray
+        assertEquals(64, raw.size)
+        assertTrue(Signature.getInstance("SHA256withECDSA").run {
+            initVerify(pairs.getValue(alias).public)
+            update(bytes)
+            verify(EllipticCurves.ecdsaIeee2Der(raw))
+        })
+    }
+    private fun deny(block: () -> Unit) {
+        try { block(); fail("accepted") } catch (_: IllegalArgumentException) {}
+    }
+    private fun read() = keys.handle("readInstallationState", site) as Map<*, *>
+    private fun replace(record: String, expected: Any? = read()["record"]) =
+        keys.handle("replaceInstallationState", site + mapOf("expected_record" to expected, "record" to record))
+    private fun state(alias: String = old, gen: Int = 0, op: Map<String, String>? = null,
+                      recovery: Map<String, String>? = null, source: String = provider, request: String? = null): String {
+        val record = mutableMapOf<String, Any>("provider" to source, "request_key_alias" to alias, "generation" to gen)
+        if (gen > 0) record["install_id"] = id(3)
+        if (request != null) record["request_id"] = request
+        if (op != null) record["pending_operation"] = op
+        if (op?.get("action") == "rotate") record["proposed_request_key_alias"] = next
+        if (recovery != null) record["recovery_operation"] = recovery
+        return Gson().toJson(site + mapOf("version" to 1, "installation" to record))
+    }
+    private fun op(action: String, n: Int) =
+        mapOf("action" to action, "environment" to "dev", "platform" to "android", "op_id" to id(n))
+    private fun challenge(purpose: String, op: Map<String, String>, gen: Int, source: String = provider) =
+        mapOf("protocol" to "mm-app-v1", "purpose" to purpose, "provider" to source,
+            "audience" to site.getValue("audience"), "generation" to gen, "expires_at" to 210,
+            "operation_hash" to control(op).sha().b64(), "requested_scope" to "mapping",
+            "install_id_or_empty" to if (gen > 0) id(3) else "", "nonce" to ByteArray(32).b64(), "challenge_id" to id(4))
+    private fun enroll(): KeyInfo {
+        val op = op("create", 5)
+        val c = challenge("enroll", op, 0)
+        replace(state(op = op))
+        val k = create(old, control(c).sha())
+        val e = control(c + ("request_key_thumbprint" to k.thumbprint))
+        sign(old, "enrollment", e)
+        replace(state(gen = 1))
+        return k
+    }
+
+    @Test fun storageCompareReplaceLockCorruptionLossAndRestore() {
+        assertEquals("absent", read()["status"])
+        locked = true
+        try { read(); fail() } catch (e: InstallationError) { assertEquals("locked", e.code) }
+        locked = false
+        deny { keys.handle("readInstallationState", site + ("environment" to "live")) }
+        deny { replace(state().replace("android_key_attestation", "app_attest")) }
+        deny { replace(state().replace("\"version\"", "\"version\":1,\"version\"")) }
+        assertEquals(mapOf("status" to "committed"), replace(state()))
+        assertEquals(mapOf("status" to "conflict"), replace(state(next), null))
+        failWrite = true
+        try { replace(state(next)); fail() } catch (_: IOException) {}
+        keys = restart()
+        assertEquals(state(), read()["record"])
+        failWrite = false
+        failAfter = true
+        try { replace(state(next)); fail() } catch (_: IOException) {}
+        failAfter = false
+        keys = restart()
+        assertEquals(state(next), read()["record"])
+        files[files.keys.single()] = byteArrayOf(0)
+        deny { replace(state(), null) }
+        files.clear()
+        assertEquals("absent", read()["status"])
+    }
+
+    @Test fun ciphertextIsBoundToTheScopeAndDevice() {
+        val key = KeyGenerator.getInstance("AES").generateKey()
+        val encrypted = sealRecord(key, "dev", state().toByteArray())
+        assertFalse(encrypted.decodeToString().contains(old))
+        assertEquals(state(), openRecord(key, "dev", encrypted).decodeToString())
+        for ((k, name) in listOf(key to "live", KeyGenerator.getInstance("AES").generateKey() to "dev")) {
+            try { openRecord(k, name, encrypted); fail() } catch (_: java.security.GeneralSecurityException) {}
+        }
+    }
+
+    @Test fun exactChallengeOnlyAndNoAliasRecreationOrSubstitution() {
+        val op = op("create", 5)
+        val c = challenge("enroll", op, 0)
+        replace(state(op = op))
+        val digest = control(c).sha()
+        val key = create(old, digest)
+        keys = restart()
+        assertEquals(key.thumbprint, create(old, digest).thumbprint)
+        deny { create(old, ByteArray(32)) }
+        deny { create(old) }
+        deny { create(local, digest) }
+        deny { create(old.replace(".dev.", ".live.")) }
+        val e = c + ("request_key_thumbprint" to key.thumbprint)
+        for (bad in listOf(e + ("expires_at" to 100), e + ("nonce" to digest.b64()),
+            e + ("operation_hash" to digest.b64()), e + ("requested_scope" to "mapping mapping"))) {
+            deny { sign(old, "enrollment", control(bad)) }
+        }
+        deny { sign(old, "enrollment", byteArrayOf(32) + control(e)) }
+        val other = create(next, digest)
+        deny { sign(next, "enrollment", control(c + ("request_key_thumbprint" to other.thumbprint))) }
+        pairs[old] = pairs.getValue(next)
+        deny { create(old, digest) }
+        pairs.remove(old)
+        deny { create(old, digest) }
+    }
+
+    private fun opening(k: KeyInfo, kind: String = "registered") = site + mapOf(
+        "protocol" to "mm-app-v1", "action" to "open", "recording_id" to id(9),
+        "started_at" to 99, "public_key" to "A".repeat(64), "ver" to "APP-1.5.0",
+        "thumbprint" to k.thumbprint, "kind" to kind, "who" to "a/b <é>", "power_dbm" to "-1")
+    private fun final(open: ByteArray) = mapOf("protocol" to "mm-app-v1", "action" to "final",
+        "recording_id" to id(9), "opening_hash" to open.sha().b64(),
+        "chunks_hash" to ByteArray(32).b64(), "chunk_count" to 1)
+
+    @Test fun rotationRecoveryAndHistoricalCapture() {
+        val k = enroll()
+        val open = control(opening(k))
+        sign(old, "recording_open", open)
+        val op = op("rotate", 6) + ("old_key_thumbprint" to k.thumbprint)
+        val c = challenge("rotate", op, 1)
+        val k2 = create(next, control(c).sha())
+        val e = control(c + ("request_key_thumbprint" to k2.thumbprint))
+        deny { sign(next, "enrollment", e) }
+        replace(state(gen = 1, op = op))
+        deny { sign(next, "recording_open", control(opening(k2))) }
+        deny { sign(old, "rotation_previous", e) }
+        sign(next, "enrollment", e)
+        replace(state(gen = 1, op = op))
+        deny { sign(old, "rotation_previous", e) }
+        sign(next, "enrollment", e)
+        sign(old, "rotation_previous", e)
+        val recovery = op("recover", 7) + ("original_op_id" to id(6))
+        replace(state(gen = 1, op = op, recovery = recovery))
+        keys = restart()
+        val fresh = challenge("recover", recovery, 2)
+        val denied = fresh + ("request_key_thumbprint" to k.thumbprint)
+        sign(old, "enrollment", control(denied))
+        deny { sign(old, "enrollment", control(denied + ("requested_scope" to "device.report"))) }
+        val removed = pairs.remove(old)!!
+        val recovered = fresh + ("request_key_thumbprint" to k2.thumbprint)
+        sign(next, "enrollment", control(recovered))
+        deny { sign(next, "enrollment", control(recovered + ("generation" to 4))) }
+        pairs[old] = removed
+        replace(state(next, 2))
+        keys = restart()
+        sign(old, "recording_open", open)
+        deny { sign(old, "recording_open", control(opening(k) + ("recording_id" to id(10)))) }
+        deny { sign(old, "recording_final", control(final(open) + ("chunk_count" to 8193))) }
+        deny { sign(next, "recording_final", control(final(open))) }
+        sign(old, "recording_final", control(final(open)))
+        sign(next, "recording_open", control(opening(k2) + ("recording_id" to id(10))))
+    }
+
+    @Test fun localFirstBindingAndMalformedOpenings() {
+        val recording = create(local)
+        val localOpening = opening(recording, "local")
+        for (field in listOf("kind" to "registered", "who" to "é".repeat(41), "power_dbm" to "-31",
+            "radio_freq" to "bad", "public_key" to "ab", "extra" to "x")) {
+            deny { sign(local, "recording_open", control(localOpening + field)) }
+        }
+        val bytes = control(localOpening)
+        sign(local, "recording_open", bytes)
+        val manifest = control(final(bytes))
+        sign(local, "recording_final", manifest)
+        val k = enroll()
+        val bind = op("bind", 8) + mapOf("recording_id" to id(9), "manifest_hash" to manifest.sha().b64(),
+            "recording_key_thumbprint" to recording.thumbprint)
+        val e = challenge("first_binding", bind, 1) + ("request_key_thumbprint" to k.thumbprint)
+        replace(state(gen = 1, op = bind))
+        sign(local, "first_binding", control(e))
+        deny { sign(old, "first_binding", control(e)) }
+        deny { sign(local, "first_binding", control(e + ("request_key_thumbprint" to recording.thumbprint))) }
+    }
+
+    @Test fun currentKeyOnlyForRequestProofAndRegisteredOpen() {
+        val k = create(old)
+        deny { sign(old, "recording_open", control(opening(k))) }
+        val header = Gson().toJson(mapOf("alg" to "ES256", "typ" to "dpop+jwt", "jwk" to k.jwk))
+        val empty = byteArrayOf().sha().b64()
+        val claims = mapOf("htu" to site["audience"] + "/wardrive-api.php/auth", "htm" to "POST",
+            "iat" to 1, "jti" to id(1), "op_id" to id(2), "ath" to empty, "body_hash" to empty, "query_hash" to empty)
+        fun proof(h: String = header, c: Map<String, Any> = claims) =
+            (h.toByteArray().b64() + "." + Gson().toJson(c).toByteArray().b64()).toByteArray()
+        deny { sign(old, "request_proof", proof()) }
+        replace(state(gen = 1, source = "portal"))
+        sign(old, "request_proof", proof())
+        for (bad in listOf(header.replace("\"x\"", "\"\\u0078\":0,\"x\""), "\uFEFF$header",
+            header.replace(k.jwk.getValue("x"), empty))) {
+            deny { sign(old, "request_proof", proof(bad)) }
+        }
+        for (field in listOf("htm" to "GET", "htu" to site["audience"] + "/wardrive-api.php/status",
+            "htu" to site["audience"] + "/debug/submitdebug.php/upload/", "query_hash" to ByteArray(32).b64())) {
+            deny { sign(old, "request_proof", proof(c = claims + field)) }
+        }
+    }
+
+    @Test fun retiredStorageFailClosedAndDurableDelete() {
+        var cached: String? = "legacy"
+        var disk: String? = null
+        var encrypted: String? = null
+        var inaccessible = true
+        var fail = true
+        val legacy = RetiredDevKey(
+            encrypted = { if (inaccessible) throw IOException() else encrypted },
+            fallback = { disk },
+            remove = { cached = null; if (!fail) { disk = null; encrypted = null }; !fail }
+        )
+        try { legacy.handle(false); fail() } catch (_: IOException) {}
+        inaccessible = false
+        assertEquals("absent", legacy.handle(false)["status"])
+        disk = cached
+        assertEquals(true, legacy.handle(false)["nonblank"])
+        encrypted = "different"
+        try { legacy.handle(true); fail() } catch (_: IOException) {}
+        encrypted = null
+        try { legacy.handle(true); fail() } catch (_: IOException) {}
+        assertNull(cached)
+        assertEquals("present", legacy.handle(false)["status"])
+        fail = false
+        assertEquals("committed", legacy.handle(true)["status"])
+        assertEquals("committed", legacy.handle(true)["status"])
+        encrypted = " \uFEFF"
+        assertEquals(false, legacy.handle(false)["nonblank"])
+        assertEquals("committed", legacy.handle(true)["status"])
+        assertEquals("absent", legacy.handle(false)["status"])
+    }
+
+    @Test fun renewAndRecoverAfterRevocationRestore() {
+        val k = enroll()
+        val previousFiles = files.size
+        val refresh = op("refresh", 10)
+        replace(state(gen = 1, op = refresh))
+        val e = challenge("renew", refresh, 3) + ("request_key_thumbprint" to k.thumbprint)
+        sign(old, "enrollment", control(e))
+        assertEquals(previousFiles, files.size)
+        val recovery = op("recover", 11) + ("original_op_id" to id(10))
+        replace(state(gen = 1, op = refresh, recovery = recovery))
+        keys = restart()
+        val fresh = challenge("recover", recovery, 3) + ("request_key_thumbprint" to k.thumbprint)
+        sign(old, "enrollment", control(fresh))
+        val info = keys.handle("readRequestKey", site + ("alias" to old)) as Map<*, *>
+        assertEquals(setOf("alias", "jwk"), info.keys)
+        pairs.remove(old)
+        deny { keys.handle("readRequestKey", site + ("alias" to old)) }
+        assertTrue(pairs.isEmpty())
+    }
+
+    @Test fun personalKeyCannotRenewHardwareEvidence() {
+        val k = create(old)
+        val refresh = op("refresh", 10)
+        replace(state(gen = 1, op = refresh))
+        deny { sign(old, "enrollment", control(challenge("renew", refresh, 1) +
+            ("request_key_thumbprint" to k.thumbprint))) }
+    }
+
+    @Test fun personalConsentThenVerifiedRotation() {
+        val k = create(old)
+        val consent = op("authorize", 10) + ("consent_id" to id(11))
+        replace(state(op = consent, source = "portal"))
+        sign(old, "enrollment", control(challenge("portal_consent", consent, 0, "portal") +
+            ("request_key_thumbprint" to k.thumbprint)))
+        val rotate = op("rotate", 12) + ("old_key_thumbprint" to k.thumbprint)
+        replace(state(gen = 1, op = rotate, source = "portal"))
+        val c = challenge("rotate", rotate, 1)
+        val k2 = create(next, control(c).sha())
+        val e = control(c + ("request_key_thumbprint" to k2.thumbprint))
+        sign(next, "enrollment", e)
+        sign(old, "rotation_previous", e)
+        val recovery = op("recover", 13) + ("original_op_id" to id(12))
+        replace(state(gen = 1, op = rotate, recovery = recovery, source = "portal"))
+        val fresh = challenge("recover", recovery, 2)
+        deny { sign(old, "enrollment", control(fresh + ("request_key_thumbprint" to k.thumbprint))) }
+        sign(next, "enrollment", control(fresh + ("request_key_thumbprint" to k2.thumbprint)))
+    }
+
+    @Test fun decodeOnlyAuthenticatedStringPreference() {
+        val data = "legacy".toByteArray()
+        val encoded = java.nio.ByteBuffer.allocate(8 + data.size).putInt(0).putInt(data.size).put(data).array()
+        val key = KeyGenerator.getInstance("AES").generateKey()
+        val cipher = object : com.google.crypto.tink.Aead {
+            override fun decrypt(input: ByteArray, aad: ByteArray) = openRecord(key, aad.utf8(), input)
+            override fun encrypt(input: ByteArray, aad: ByteArray) = sealRecord(key, aad.utf8(), input)
+        }
+        fun value(bytes: ByteArray) = com.google.crypto.tink.subtle.Base64.encode(cipher.encrypt(bytes, data))
+        assertEquals("legacy", decodePreference(cipher, "legacy", value(encoded)))
+        deny { decodePreference(cipher, "legacy", value(encoded + 0.toByte())) }
+        try { decodePreference(cipher, "other", value(encoded)); fail() }
+        catch (_: java.security.GeneralSecurityException) {}
+    }
+
+    @Test fun recoverPendingCollectionWithOriginalRequestReference() {
+        val k = create(old)
+        val collect = op("collect", 10) + ("request_id" to id(12))
+        fun pending(recovery: Map<String, String>? = null) =
+            state(op = collect, recovery = recovery, source = "portal", request = id(12))
+        replace(pending())
+        sign(old, "enrollment", control(challenge("collect", collect, 0, "portal") +
+            ("request_key_thumbprint" to k.thumbprint)))
+        val recovery = op("recover", 13) + mapOf("original_op_id" to id(10), "prior_approval_id" to id(12))
+        replace(pending(recovery))
+        keys = restart()
+        sign(old, "enrollment", control(challenge("recover", recovery, 0, "portal") +
+            ("request_key_thumbprint" to k.thumbprint)))
+        deny { replace(pending(recovery - "prior_approval_id")) }
+    }
+
+    @Test fun freshPersonalConsentAfterAuthenticatedUnsupportedRotation() {
+        val k = enroll()
+        val consent = op("authorize", 10) + ("consent_id" to id(12))
+        replace(state(gen = 1, op = consent))
+        sign(old, "enrollment", control(challenge("portal_consent", consent, 2, "portal") +
+            ("request_key_thumbprint" to k.thumbprint)))
+        val recovery = op("recover", 13) + ("original_op_id" to id(10))
+        replace(state(gen = 1, op = consent, recovery = recovery))
+        sign(old, "enrollment", control(challenge("recover", recovery, 3, "portal") +
+            ("request_key_thumbprint" to k.thumbprint)))
+    }
+
+    @Test fun backupRulesKeepRecordingFilesAndOmitBothCredentialStores() {
+        val dir = java.io.File("src/main/res/xml")
+        val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder()
+        val cloud = parser.parse(dir.resolve("data_extraction_rules.xml"))
+        val legacy = parser.parse(dir.resolve("backup_rules.xml"))
+        for (section in listOf(legacy.documentElement, cloud.getElementsByTagName("cloud-backup").item(0),
+            cloud.getElementsByTagName("device-transfer").item(0))) {
+            val rules = (section as org.w3c.dom.Element).getElementsByTagName("exclude")
+            val excluded = (0 until rules.length).map { rules.item(it) as org.w3c.dom.Element }
+            assertEquals(setOf("MeshMapperSecure.xml", "FlutterSecureKeyStorage.xml",
+                "MeshMapperSecure.xml.bak", "FlutterSecureKeyStorage.xml.bak"),
+                excluded.filter { it.getAttribute("domain") == "sharedpref" }.map { it.getAttribute("path") }.toSet())
+            assertFalse(excluded.any { it.getAttribute("domain") in listOf("file", "root") })
+        }
+    }
+}

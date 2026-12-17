@@ -1,0 +1,179 @@
+package net.meshmapper.app
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.os.UserManager
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.security.keystore.UserNotAuthenticatedException
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.security.KeyFactory
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.PrivateKey
+import java.security.Signature
+import java.security.interfaces.ECPublicKey
+import java.security.spec.ECGenParameterSpec
+import java.util.concurrent.Executors
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import android.security.keystore.KeyInfo as AndroidKeyInfo
+
+internal object InstallationChannel {
+    private val serial = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private var keys: InstallationKeys? = null
+
+    fun register(context: Context, messenger: BinaryMessenger) {
+        MethodChannel(messenger, "net.meshmapper.app/installation").setMethodCallHandler { call, result ->
+            serial.execute {
+                try {
+                    val vault = AndroidInstallationVault(context)
+                    val value = when (call.method) {
+                        "readRetiredDevKey", "deleteRetiredDevKey" -> {
+                            require(call.arguments == null)
+                            vault.checkUnlocked()
+                            retiredDevKey(context).handle(call.method == "deleteRetiredDevKey")
+                        }
+                        else -> {
+                            val owner = keys ?: InstallationKeys(vault, AndroidInstallationKeys()).also { keys = it }
+                            owner.handle(call.method, call.arguments)
+                        }
+                    }
+                    main.post { result.success(value) }
+                } catch (error: Exception) {
+                    val code = when (error) {
+                        is InstallationError -> error.code
+                        is UserNotAuthenticatedException -> "locked"
+                        is IllegalArgumentException -> "denied"
+                        else -> "unavailable"
+                    }
+                    main.post { result.error(code, null, null) }
+                }
+            }
+        }
+    }
+}
+
+private const val KEYSTORE = "AndroidKeyStore"
+private fun keyStore() = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+
+private class AndroidInstallationKeys : InstallationKeyStore {
+    override fun generate(alias: String, challenge: ByteArray?) {
+        require(!keyStore().containsAlias(alias))
+        val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+            .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+            .setDigests(KeyProperties.DIGEST_SHA256)
+            .setUserAuthenticationRequired(false)
+        if (challenge != null) spec.setAttestationChallenge(challenge)
+        KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, KEYSTORE).run {
+            initialize(spec.build())
+            generateKeyPair()
+        }
+    }
+
+    override fun lookup(alias: String): KeyInfo? {
+        val ks = keyStore()
+        if (!ks.containsAlias(alias)) return null
+        val privateKey = ks.getKey(alias, null) as PrivateKey
+        val info = KeyFactory.getInstance(KeyProperties.KEY_ALGORITHM_EC, KEYSTORE)
+            .getKeySpec(privateKey, AndroidKeyInfo::class.java)
+        require(info.keystoreAlias == alias && info.origin == KeyProperties.ORIGIN_GENERATED &&
+            info.keySize == 256 && info.purposes == KeyProperties.PURPOSE_SIGN &&
+            KeyProperties.DIGEST_SHA256 in info.digests && !info.isUserAuthenticationRequired)
+        return KeyInfo(alias, ks.getCertificate(alias).publicKey as ECPublicKey)
+    }
+
+    override fun evidence(alias: String): List<ByteArray> {
+        val chain = keyStore().getCertificateChain(alias) ?: throw IOException()
+        require(chain.first().publicKey.encoded.contentEquals(lookup(alias)!!.publicKey.encoded))
+        return chain.map { it.encoded }
+    }
+
+    override fun sign(alias: String, bytes: ByteArray): ByteArray =
+        Signature.getInstance("SHA256withECDSA").run {
+            initSign(keyStore().getKey(alias, null) as PrivateKey)
+            update(bytes)
+            sign()
+        }
+}
+
+internal fun sealRecord(key: SecretKey, name: String, bytes: ByteArray): ByteArray =
+    Cipher.getInstance("AES/GCM/NoPadding").run {
+        init(Cipher.ENCRYPT_MODE, key)
+        require(iv.size == 12)
+        updateAAD(name.toByteArray())
+        iv + doFinal(bytes)
+    }
+
+internal fun openRecord(key: SecretKey, name: String, bytes: ByteArray): ByteArray =
+    Cipher.getInstance("AES/GCM/NoPadding").run {
+        require(bytes.size in 28..65564)
+        init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 0, 12))
+        updateAAD(name.toByteArray())
+        doFinal(bytes, 12, bytes.size - 12)
+    }
+
+internal fun File.confirmedAbsent(): Boolean = try {
+    Os.stat(path)
+    false
+} catch (e: ErrnoException) {
+    if (e.errno != OsConstants.ENOENT) throw e
+    true
+}
+
+private class AndroidInstallationVault(private val context: Context) : InstallationVault {
+    override fun checkUnlocked() {
+        if (!context.getSystemService(UserManager::class.java).isUserUnlocked) throw InstallationError("locked")
+    }
+
+    private val dir get() = context.noBackupFilesDir
+    private fun file(name: String) = File(dir, "installation-v1-" + name.toByteArray().sha().b64())
+
+    private fun key(create: Boolean): SecretKey {
+        val alias = "net.meshmapper.app.installation.v1.storage"
+        val ks = keyStore()
+        if (ks.containsAlias(alias)) return ks.getKey(alias, null) as SecretKey
+        // Losing the wrapping key cannot authorize replacement of saved records.
+        if (!create || (dir.list() ?: throw IOException()).any { it.startsWith("installation-v1-") }) {
+            throw IOException()
+        }
+        return KeyGenerator.getInstance("AES", KEYSTORE).run {
+            init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setUserAuthenticationRequired(false).build())
+            generateKey()
+        }
+    }
+
+    override fun read(name: String): ByteArray? {
+        val file = file(name)
+        if (file.confirmedAbsent()) return null
+        if (file.length() !in 28L..65564L) throw IOException()
+        return openRecord(key(false), name, file.readBytes())
+    }
+
+    override fun save(name: String, bytes: ByteArray) {
+        val encrypted = sealRecord(key(true), name, bytes)
+        val target = file(name)
+        val pending = File(dir, target.name + ".tmp")
+        FileOutputStream(pending).use {
+            it.write(encrypted)
+            it.fd.sync()
+        }
+        Os.rename(pending.path, target.path)
+        val directory = Os.open(dir.path, OsConstants.O_RDONLY, 0)
+        try { Os.fsync(directory) } finally { Os.close(directory) }
+    }
+}

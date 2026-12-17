@@ -1270,6 +1270,42 @@ JWKs, evidence and signatures. It sends the protocol's exact bytes for each
 declared signature purpose. Private keys stay with the platform. Both native
 platforms and the signed upload transport must be ready before shipping.
 
+#### Android installation keys
+
+The installation channel runs on one background executor across Flutter
+engines. The Android minimum is API 24. After first unlock the bridge can
+sign without a user prompt. Android Keystore generates P-256 signing keys
+and an AES-GCM wrapping key. Each atomic file in `noBackupFilesDir` is
+bound to its storage name. The channel compares the exact previous record
+and syncs each replacement before acknowledging it. First open allocates
+no key. A missing or changed private key cannot replace a confirmed alias.
+
+The retired Dev lookup checks the original AndroidX encrypted preference
+and the older prefixed ciphertext independently. It consults the existing
+keysets and wrapped key only, checks the disk file against cached reads
+and removes just the retired item with a synchronous commit. An unreadable
+store, conflicting values or a failed deletion blocks migration.
+
+Reserve the request alias and save the operation before preparing a proof.
+`AndroidProof` creates the key after the server challenge, using SHA-256
+of canonical C. It returns the leaf-first DER chain and signs E with the
+certified key. The server verifies the chain, signer and boot state. On
+update or evidence expiry, `stageRotation` preserves the current alias
+and reserves a proposed alias. Sign E with the proposed key first and
+the current key second. Save the exact envelope before sending it.
+Renewal and recovery use `readRequestKey`, which returns an existing public
+key without generating one. Keep both aliases through an uncertain result.
+Use the proposed key to recover a committed rotation, even if the previous
+key was lost. Only a lost unsupported decision can be recovered with the
+previous key. A platform or network error never authorizes portal fallback.
+
+Commit the new current alias and generation only after server confirmation.
+Retired aliases may resume a saved opening and finalize that recording.
+New registered captures require the current enrolled key. The separate
+local recording key signs first binding against the saved final digest
+and pending bind operation. Keep that statement with the recording for
+future manual admission after a restore.
+
 #### iOS installation keys
 
 Runner registers the installation channel through the Flutter plugin registry.
@@ -3000,7 +3036,7 @@ when MeshMapper is disconnected.
 - minSdkVersion: 24 (Flutter's `flutter.minSdkVersion` default; MapLibre GL needs 23+)
 - Uses `flutter_blue_plus` package
 - URL scheme `meshmapper-auth` (host `callback`) registered on MainActivity via a VIEW/DEFAULT/BROWSABLE intent-filter — the portal sign-in return. The bare `meshmapper://` scheme is deliberately NOT registered: it is a paste-only clipboard format (`docs/CUSTOM_API_ENDPOINT.md`).
-- `android:fullBackupContent` / `android:dataExtractionRules` exclude the `MeshMapperSecure` secure-prefs file from backup
+- `android:fullBackupContent` / `android:dataExtractionRules` exclude `MeshMapperSecure`, `FlutterSecureKeyStorage` and their rollback files from backup and device transfer
 
 ### iOS
 - Requires Info.plist entries: NSBluetoothAlwaysUsageDescription, NSLocationWhenInUseUsageDescription, NSLocationTemporaryUsageDescriptionDictionary (purpose key `CoverageMapping`, see Precise Location at Connect)
