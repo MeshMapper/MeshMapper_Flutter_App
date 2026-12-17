@@ -1306,8 +1306,10 @@ Two optional fields in the v1 installation record preserve a pending exchange.
 For rotation, keep `request_key_alias` current and save the new request alias
 as `proposed_request_key_alias`. For recovery, retain the original operation
 and add `recovery_operation` with its own ID and the matching `original_op_id`.
-Use the proposed key to recover a lost rotation and the current key for a lost
-initial enrollment or renewal. Clear both fields when committing the result.
+Recover a lost rotation with the proposed key and a fresh Apple assertion.
+Only the original rotation needs the previous private key. A lost initial
+enrollment or renewal uses the current key. Clear both fields when committing
+the result.
 Rewriting this record while a proof is in progress invalidates the native
 signing context, including during an asynchronous Apple call.
 

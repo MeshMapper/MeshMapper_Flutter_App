@@ -427,6 +427,10 @@ final class InstallationKeysTests: XCTestCase {
     _ = try await [one, two]
     XCTAssertEqual(service.counter, 5)
     XCTAssertEqual(service.generated, 1)
+    // Rotation committed, its reply was lost, and only the retired K disappeared.
+    XCTAssertNotNil(vault.keys.removeValue(forKey: "first." + request))
+    bridge = makeBridge()
+    await failure { try await self.sign(rotated, "enrollment", next) }
     let recovery: Fields = ["action": "recover", "environment": "dev", "platform": "ios",
                             "op_id": "_7DBsfVuAYvKCrhMYCQ2Mg", "original_op_id": id]
     active["recovery_operation"] = recovery
@@ -434,6 +438,10 @@ final class InstallationKeysTests: XCTestCase {
     bridge = makeBridge()
     let recover = try context(proposed, "recover", operation: recovery, generation: 2)
     await failure { try await self.sign(self.context(old, "recover", operation: recovery, generation: 2)) }
+    let substitute = String(next.dropLast()) + "g"
+    let unrelated = try await create(substitute)
+    let substituted = try context(unrelated, "recover", operation: recovery, generation: 2)
+    await failure { try await self.sign(substituted, "enrollment", substitute) }
     _ = try await sign(recover, "enrollment", next)
     service.expectedHash = Data(SHA256.hash(data: recover))
     let resume: Fields = ["alias": apple, "hash": service.expectedHash, "initial": false]
@@ -443,6 +451,11 @@ final class InstallationKeysTests: XCTestCase {
     await failure { try await self.invoke("appleEvidence", resume) }
     now = 100
     service.onAssertion = { [unowned self] in try await self.saveAppleState(["request_key_alias": next]) }
+    await failure { try await self.invoke("appleEvidence", resume) }
+    try await saveAppleState(active)
+    XCTAssertNotNil(vault.keys.removeValue(forKey: "first." + next))
+    bridge = makeBridge()
+    await failure { try await self.sign(recover, "enrollment", next) }
     await failure { try await self.invoke("appleEvidence", resume) }
     vault.marker = "second"
     await failure { try await self.invoke("appleEvidence", initial) }

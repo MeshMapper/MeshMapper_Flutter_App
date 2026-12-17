@@ -327,8 +327,12 @@ actor InstallationKeys {
     case "rotate":
       try requireInstallation(try (purpose == "rotate" || recovering) && generation > 0 &&
         (challenged == generation || (recovering && challenged == generation + 1)) &&
-        state.text("proposed_request_key_alias") == alias &&
-        key(currentAlias).info.thumbprint == original.text("old_key_thumbprint"))
+        state.text("proposed_request_key_alias") == alias)
+      // Recovery proves the proposed key against the original operation ID.
+      // A committed rotation may already have retired the previous key.
+      if !recovering {
+        try requireInstallation(try key(currentAlias).info.thumbprint == original.text("old_key_thumbprint"))
+      }
       if provider == "app_attest" {
         try requireInstallation(original["approval_id"] == nil)
         initial = !recovering && original["apple_attestation"] != nil
