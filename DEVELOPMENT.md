@@ -1288,11 +1288,18 @@ store, conflicting values or a failed deletion blocks migration.
 
 Reserve the request alias and save the operation before preparing a proof.
 `AndroidProof` creates the key after the server challenge, using SHA-256
-of canonical C. It returns the leaf-first DER chain and signs E with the
-certified key. The server verifies the chain, signer and boot state. On
-update or evidence expiry, `stageRotation` preserves the current alias
+of canonical C. The Android bridge receives both the raw digest and the
+exact C bytes in `challenge_context`. It checks the pending operation, key
+roles, audience, expiration and generation before creating a key. It
+returns the leaf-first DER chain and signs E with the certified key.
+The server verifies the chain, signer and boot state. On an update or
+evidence expiry, `stageRotation` preserves the current alias
 and reserves a proposed alias. Sign E with the proposed key first and
 the current key second. Save the exact envelope before sending it.
+A restored installation may receive a higher generation on a fresh
+challenge. The bridge saves the generation used to sign that exchange.
+Recovery checks against that generation, including the single increment
+allowed for a committed rotation or consent change.
 Renewal and recovery use `readRequestKey`, which returns an existing public
 key without generating one. Keep both aliases through an uncertain result.
 Use the proposed key to recover a committed rotation, even if the previous
@@ -1301,8 +1308,9 @@ previous key. A platform or network error never authorizes portal fallback.
 
 Commit the new current alias and generation only after server confirmation.
 Retired aliases may resume a saved opening and finalize that recording.
-New registered captures require the current enrolled key. The separate
-local recording key signs first binding against the saved final digest
+An enrolled installation must use the current request key for new captures.
+A local opening signed before enrollment can still resume and finish after
+enrollment. Its local key signs first binding against the saved final digest
 and pending bind operation. Keep that statement with the recording for
 future manual admission after a restore.
 

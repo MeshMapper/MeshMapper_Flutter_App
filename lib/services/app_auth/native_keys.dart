@@ -96,13 +96,18 @@ class NativeKeys {
   final MethodChannel _channel;
 
   Future<KeyInfo> createRequestKey(String audience, Uint8List? challenge,
-      {String? alias}) async {
-    if (challenge != null && challenge.length != 32) {
+      {String? alias, Uint8List? challengeContext}) async {
+    if ((challenge == null) != (challengeContext == null) ||
+        challenge != null &&
+            (challenge.length != 32 ||
+                authBase64Url(challenge) != authDigest(challengeContext!))) {
       throw const NativeKeyException(NativeKeyFailure.denied);
     }
     return _create('createRequestKey', audience, NativeKeyKind.request, alias,
         extra: {
-          if (challenge != null) 'challenge': Uint8List.fromList(challenge)
+          if (challenge != null) 'challenge': Uint8List.fromList(challenge),
+          if (challengeContext != null)
+            'challenge_context': Uint8List.fromList(challengeContext),
         });
   }
 

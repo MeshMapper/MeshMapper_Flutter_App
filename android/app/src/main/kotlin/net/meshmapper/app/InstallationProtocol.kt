@@ -179,12 +179,14 @@ internal class InstallationSite(val audience: String) {
         return state
     }
 
-    fun challenge(value: Fields, state: Fields, now: Long): Fields {
-        value.shape("protocol audience purpose provider requested_scope challenge_id nonce expires_at generation " +
-            "install_id_or_empty operation_hash request_key_thumbprint")
+    fun challenge(value: Fields, state: Fields, now: Long, creating: Boolean = false): Fields {
+        val fields = "protocol audience purpose provider requested_scope challenge_id nonce expires_at generation " +
+            "install_id_or_empty operation_hash"
+        value.shape(if (creating) fields else "$fields request_key_thumbprint")
         require(value["audience"] == audience && value.number("expires_at") > now)
         value.text("challenge_id", 16)
-        for (field in listOf("nonce", "operation_hash", "request_key_thumbprint")) value.text(field, 32)
+        if (!creating) value.text("request_key_thumbprint", 32)
+        for (field in listOf("nonce", "operation_hash")) value.text(field, 32)
         val wanted = value.text("requested_scope")
         require(wanted.isNotEmpty() && scopes.filter { it in wanted.split(' ') }.joinToString(" ") == wanted)
         val original = state["pending_operation"].fields()
@@ -196,17 +198,11 @@ internal class InstallationSite(val audience: String) {
         val generation = value.number("generation")
         val saved = state.number("generation")
         require((generation > 0) == installed)
-        when {
-            // The unsupported verdict can advance the retained K without
-            // returning a generation. Explicit consent advances it again.
-            installed && original["action"] == "authorize" && state["provider"] == ANDROID_PROVIDER -> {
-                val maximum = saved + if (op["action"] == "recover") 2 else 1
-                require(generation in saved..maximum)
-            }
-            original["action"] == "refresh" -> require(generation >= saved)
-            op["action"] == "recover" -> require(generation in saved..(saved + 1))
-            else -> require(generation == saved)
-        }
+        // A revoke and restore advances the same K twice. Servers issue
+        // fresh challenges at that generation even when evidence expired.
+        // Recovery is also checked against the original signed generation.
+        require(generation >= saved)
+        if (original["action"] == "bind") require(generation == saved)
         val provider = value.text("provider")
         require(provider in listOf("portal", ANDROID_PROVIDER))
         when (original["action"]) {

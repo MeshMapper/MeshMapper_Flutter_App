@@ -1,16 +1,31 @@
 package net.meshmapper.app
 
+import com.google.crypto.tink.Aead
+import com.google.crypto.tink.BinaryKeysetWriter
+import com.google.crypto.tink.DeterministicAead
+import com.google.crypto.tink.KeyTemplates
+import com.google.crypto.tink.KeysetHandle
+import com.google.crypto.tink.aead.AeadConfig
+import com.google.crypto.tink.daead.DeterministicAeadConfig
+import com.google.crypto.tink.subtle.Base64
 import com.google.crypto.tink.subtle.EllipticCurves
+import com.google.crypto.tink.subtle.Hex
 import com.google.gson.Gson
-import org.junit.Assert.*
-import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 import javax.crypto.KeyGenerator
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.kxml2.io.KXmlParser
 
 class InstallationKeysTest {
     private val site = mapOf("audience" to "https://dev.meshmapper.net", "environment" to "dev")
@@ -53,9 +68,10 @@ class InstallationKeysTest {
     }
     private fun restart() = InstallationKeys(vault, backing) { 100L }
     private var keys = restart()
-    private fun create(alias: String, hash: ByteArray? = null): KeyInfo {
+    private fun create(alias: String, context: Fields? = null, hash: ByteArray? = context?.let { control(it).sha() }): KeyInfo {
         val method = if (alias == local) "createRecordingKey" else "createRequestKey"
-        val args = site + ("alias" to alias) + (hash?.let { mapOf("challenge" to it) } ?: emptyMap())
+        val args = site + ("alias" to alias) + (hash?.let { mapOf("challenge" to it) } ?: emptyMap()) +
+            (context?.let { mapOf("challenge_context" to control(it)) } ?: emptyMap())
         val reply = keys.handle(method, args) as Map<*, *>
         val info = backing.lookup(alias)!!
         assertEquals(info.jwk, reply["jwk"])
@@ -79,10 +95,12 @@ class InstallationKeysTest {
     private fun replace(record: String, expected: Any? = read()["record"]) =
         keys.handle("replaceInstallationState", site + mapOf("expected_record" to expected, "record" to record))
     private fun state(alias: String = old, gen: Int = 0, op: Map<String, String>? = null,
-                      recovery: Map<String, String>? = null, source: String = provider, request: String? = null): String {
+                      recovery: Map<String, String>? = null, source: String = provider, request: String? = null,
+                      approval: String? = null): String {
         val record = mutableMapOf<String, Any>("provider" to source, "request_key_alias" to alias, "generation" to gen)
         if (gen > 0) record["install_id"] = id(3)
         if (request != null) record["request_id"] = request
+        if (approval != null) record["approval_id"] = approval
         if (op != null) record["pending_operation"] = op
         if (op?.get("action") == "rotate") record["proposed_request_key_alias"] = next
         if (recovery != null) record["recovery_operation"] = recovery
@@ -99,7 +117,7 @@ class InstallationKeysTest {
         val op = op("create", 5)
         val c = challenge("enroll", op, 0)
         replace(state(op = op))
-        val k = create(old, control(c).sha())
+        val k = create(old, c)
         val e = control(c + ("request_key_thumbprint" to k.thumbprint))
         sign(old, "enrollment", e)
         replace(state(gen = 1))
@@ -147,12 +165,12 @@ class InstallationKeysTest {
         val c = challenge("enroll", op, 0)
         replace(state(op = op))
         val digest = control(c).sha()
-        val key = create(old, digest)
+        val key = create(old, c)
         keys = restart()
-        assertEquals(key.thumbprint, create(old, digest).thumbprint)
-        deny { create(old, ByteArray(32)) }
+        assertEquals(key.thumbprint, create(old, c).thumbprint)
+        deny { create(old, c, ByteArray(32)) }
         deny { create(old) }
-        deny { create(local, digest) }
+        deny { create(local, c) }
         deny { create(old.replace(".dev.", ".live.")) }
         val e = c + ("request_key_thumbprint" to key.thumbprint)
         for (bad in listOf(e + ("expires_at" to 100), e + ("nonce" to digest.b64()),
@@ -160,12 +178,14 @@ class InstallationKeysTest {
             deny { sign(old, "enrollment", control(bad)) }
         }
         deny { sign(old, "enrollment", byteArrayOf(32) + control(e)) }
-        val other = create(next, digest)
+        deny { create(next, c) }
+        deny { create(next, hash = digest) }
+        val other = create(next)
         deny { sign(next, "enrollment", control(c + ("request_key_thumbprint" to other.thumbprint))) }
         pairs[old] = pairs.getValue(next)
-        deny { create(old, digest) }
+        deny { create(old, c) }
         pairs.remove(old)
-        deny { create(old, digest) }
+        deny { create(old, c) }
     }
 
     private fun opening(k: KeyInfo, kind: String = "registered") = site + mapOf(
@@ -182,10 +202,10 @@ class InstallationKeysTest {
         sign(old, "recording_open", open)
         val op = op("rotate", 6) + ("old_key_thumbprint" to k.thumbprint)
         val c = challenge("rotate", op, 1)
-        val k2 = create(next, control(c).sha())
-        val e = control(c + ("request_key_thumbprint" to k2.thumbprint))
-        deny { sign(next, "enrollment", e) }
+        deny { create(next, c) }
         replace(state(gen = 1, op = op))
+        val k2 = create(next, c)
+        val e = control(c + ("request_key_thumbprint" to k2.thumbprint))
         deny { sign(next, "recording_open", control(opening(k2))) }
         deny { sign(old, "rotation_previous", e) }
         sign(next, "enrollment", e)
@@ -258,35 +278,160 @@ class InstallationKeysTest {
         }
     }
 
-    @Test fun retiredStorageFailClosedAndDurableDelete() {
-        var cached: String? = "legacy"
-        var disk: String? = null
-        var encrypted: String? = null
-        var inaccessible = true
-        var fail = true
-        val legacy = RetiredDevKey(
-            encrypted = { if (inaccessible) throw IOException() else encrypted },
-            fallback = { disk },
-            remove = { cached = null; if (!fail) { disk = null; encrypted = null }; !fail }
-        )
-        try { legacy.handle(false); fail() } catch (_: IOException) {}
-        inaccessible = false
-        assertEquals("absent", legacy.handle(false)["status"])
-        disk = cached
-        assertEquals(true, legacy.handle(false)["nonblank"])
-        encrypted = "different"
-        try { legacy.handle(true); fail() } catch (_: IOException) {}
-        encrypted = null
-        try { legacy.handle(true); fail() } catch (_: IOException) {}
-        assertNull(cached)
-        assertEquals("present", legacy.handle(false)["status"])
-        fail = false
-        assertEquals("committed", legacy.handle(true)["status"])
-        assertEquals("committed", legacy.handle(true)["status"])
-        encrypted = " \uFEFF"
-        assertEquals(false, legacy.handle(false)["nonblank"])
-        assertEquals("committed", legacy.handle(true)["status"])
-        assertEquals("absent", legacy.handle(false)["status"])
+    @get:Rule val temp = TemporaryFolder()
+
+    private class Preferences(override val directory: File) : LegacyPreferences {
+        val item = "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIHNlY3VyZSBzdG9yYWdlCg_developer_server_api_key"
+        val keys = "__androidx_security_crypto_encrypted_prefs_key_keyset__"
+        val values = "__androidx_security_crypto_encrypted_prefs_value_keyset__"
+        val xml = File(directory, "MeshMapperSecure.xml")
+        val backup = File(directory, "MeshMapperSecure.xml.bak")
+        val disk = mutableMapOf<String, String>()
+        val cache = mutableMapOf<String, String>()
+        var fail = false
+        var inaccessible = false
+        val other = "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIHNlY3VyZSBzdG9yYWdlCg_portal_app_token"
+        private val aes = KeyGenerator.getInstance("AES").generateKey()
+        private val wrapping = KeyGenerator.getInstance("AES").generateKey()
+        private val cipher = object : Aead {
+            override fun decrypt(input: ByteArray, aad: ByteArray) = openRecord(wrapping, aad.b64(), input)
+            override fun encrypt(input: ByteArray, aad: ByteArray) = sealRecord(wrapping, aad.b64(), input)
+        }
+
+        override fun master(): Aead {
+            if (inaccessible) throw IOException()
+            return cipher
+        }
+        override fun parser() = KXmlParser()
+        override fun absent(file: File) = !file.exists()
+        override fun cached(file: String, name: String): String? =
+            if (file == "MeshMapperSecure") cache[name] else if (name == aesName) "AA==" else null
+        override fun unwrap(oaep: Boolean, wrapped: ByteArray): java.security.Key {
+            assertTrue(oaep)
+            assertArrayEquals(byteArrayOf(0), wrapped)
+            return aes
+        }
+
+        fun sync() {
+            xml.writeText(encode(disk))
+            cache.clear()
+            cache.putAll(disk)
+        }
+
+        override fun remove(names: Set<String>): Boolean {
+            cache.keys.removeAll(names)
+            if (fail) return false
+            disk.keys.removeAll(names)
+            sync()
+            return true
+        }
+
+        private fun encode(entries: Map<String, String>) =
+            entries.entries.joinToString("\n", "<map>", "</map>") {
+                "<string name=\"" + it.key + "\">" + it.value + "</string>"
+            }
+
+        private val aesName = "VGhpcyBpcyB0aGUga2V5IGZvcihBIHNlY3XyZZBzdG9yYWdlIEFFUyBLZXkK"
+
+        fun fallback(plain: String) {
+            File(directory, "FlutterSecureKeyStorage.xml").writeText(encode(mapOf(aesName to "AA==")))
+            disk["FlutterSecureSAlgorithmKey"] = "RSA_ECB_OAEPwithSHA_256andMGF1Padding"
+            disk["FlutterSecureSAlgorithmStorage"] = "AES_GCM_NoPadding"
+            val encryption = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            encryption.init(javax.crypto.Cipher.ENCRYPT_MODE, aes)
+            disk[item] = Base64.encode(encryption.iv + encryption.doFinal(plain.toByteArray()))
+            sync()
+        }
+
+        fun encrypted(plain: String): String {
+            AeadConfig.register()
+            DeterministicAeadConfig.register()
+            fun keyset(name: String, template: String): KeysetHandle {
+                val handle = KeysetHandle.generateNew(KeyTemplates.get(template))
+                val output = ByteArrayOutputStream()
+                handle.write(BinaryKeysetWriter.withOutputStream(output), cipher)
+                disk[name] = Hex.encode(output.toByteArray())
+                return handle
+            }
+            val names = keyset(keys, "AES256_SIV").getPrimitive(DeterministicAead::class.java)
+            val entries = keyset(values, "AES256_GCM").getPrimitive(Aead::class.java)
+            val name = Base64.encode(names.encryptDeterministically(item.toByteArray(), "MeshMapperSecure".toByteArray()))
+            val bytes = plain.toByteArray()
+            val value = ByteBuffer.allocate(8 + bytes.size).putInt(0).putInt(bytes.size).put(bytes).array()
+            disk[name] = Base64.encode(entries.encrypt(value, name.toByteArray()))
+            sync()
+            return name
+        }
+
+        fun handle(delete: Boolean = false) = retiredDevKey(this).handle(delete)
+        fun unavailable(delete: Boolean = false) {
+            try { handle(delete); fail("accepted unresolved storage") } catch (_: IOException) {}
+        }
+    }
+
+    @Test fun failedDeletionCannotAcknowledgeCachedAbsence() {
+        val p = Preferences(temp.newFolder())
+        assertEquals("absent", p.handle()["status"])
+        p.disk[p.other] = "unrelated"
+        p.fallback("legacy")
+        assertEquals(true, p.handle()["nonblank"])
+        val original = p.xml.readText()
+        p.fail = true
+        p.unavailable(delete = true)
+        assertNull(p.cache[p.item])
+        assertNotNull(p.disk[p.item])
+        p.unavailable()
+        p.unavailable(delete = true)
+        assertEquals(original, p.xml.readText())
+        p.cache.putAll(p.disk) // A restart loads the intact file.
+        assertEquals("present", p.handle()["status"])
+        p.fail = false
+        assertEquals("committed", p.handle(delete = true)["status"])
+        assertEquals("unrelated", p.disk[p.other])
+        assertEquals("absent", p.handle()["status"])
+        assertEquals("committed", p.handle(delete = true)["status"])
+    }
+
+    @Test fun rejectRollbackPartialKeysetsAndDisagreement() {
+        val p = Preferences(temp.newFolder())
+        p.backup.writeText("<map/>")
+        p.unavailable()
+        assertTrue(p.backup.delete())
+        p.disk["unresolved-encrypted-name"] = "value"
+        p.sync()
+        p.unavailable()
+        p.disk.clear()
+        for (key in listOf(p.keys, p.values)) {
+            p.disk[key] = "00"
+            p.sync()
+            p.unavailable()
+            p.disk.clear()
+        }
+        p.sync()
+        p.cache[p.item] = "missing-on-disk"
+        p.unavailable()
+        p.fallback("legacy")
+        p.cache[p.item] = "different"
+        p.unavailable(delete = true)
+    }
+
+    @Test fun encryptedLookupNeverFallsThroughAndDeletionIsScoped() {
+        val p = Preferences(temp.newFolder())
+        p.disk[p.other] = "untouched"
+        val name = p.encrypted(" \uFEFF")
+        p.inaccessible = true
+        p.unavailable()
+        p.inaccessible = false
+        assertEquals(false, p.handle()["nonblank"])
+        p.cache.remove(name)
+        p.unavailable()
+        p.fallback("conflict")
+        p.unavailable(delete = true)
+        p.fallback(" \uFEFF")
+        val retained = p.disk - setOf(name, p.item)
+        assertEquals("committed", p.handle(delete = true)["status"])
+        assertEquals(retained, p.disk)
+        assertEquals("absent", p.handle()["status"])
     }
 
     @Test fun renewAndRecoverAfterRevocationRestore() {
@@ -326,7 +471,7 @@ class InstallationKeysTest {
         val rotate = op("rotate", 12) + ("old_key_thumbprint" to k.thumbprint)
         replace(state(gen = 1, op = rotate, source = "portal"))
         val c = challenge("rotate", rotate, 1)
-        val k2 = create(next, control(c).sha())
+        val k2 = create(next, c)
         val e = control(c + ("request_key_thumbprint" to k2.thumbprint))
         sign(next, "enrollment", e)
         sign(old, "rotation_previous", e)
@@ -339,13 +484,13 @@ class InstallationKeysTest {
 
     @Test fun decodeOnlyAuthenticatedStringPreference() {
         val data = "legacy".toByteArray()
-        val encoded = java.nio.ByteBuffer.allocate(8 + data.size).putInt(0).putInt(data.size).put(data).array()
+        val encoded = ByteBuffer.allocate(8 + data.size).putInt(0).putInt(data.size).put(data).array()
         val key = KeyGenerator.getInstance("AES").generateKey()
-        val cipher = object : com.google.crypto.tink.Aead {
+        val cipher = object : Aead {
             override fun decrypt(input: ByteArray, aad: ByteArray) = openRecord(key, aad.utf8(), input)
             override fun encrypt(input: ByteArray, aad: ByteArray) = sealRecord(key, aad.utf8(), input)
         }
-        fun value(bytes: ByteArray) = com.google.crypto.tink.subtle.Base64.encode(cipher.encrypt(bytes, data))
+        fun value(bytes: ByteArray) = Base64.encode(cipher.encrypt(bytes, data))
         assertEquals("legacy", decodePreference(cipher, "legacy", value(encoded)))
         deny { decodePreference(cipher, "legacy", value(encoded + 0.toByte())) }
         try { decodePreference(cipher, "other", value(encoded)); fail() }
@@ -381,7 +526,7 @@ class InstallationKeysTest {
     }
 
     @Test fun backupRulesKeepRecordingFilesAndOmitBothCredentialStores() {
-        val dir = java.io.File("src/main/res/xml")
+        val dir = File("src/main/res/xml")
         val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder()
         val cloud = parser.parse(dir.resolve("data_extraction_rules.xml"))
         val legacy = parser.parse(dir.resolve("backup_rules.xml"))
@@ -394,5 +539,67 @@ class InstallationKeysTest {
                 excluded.filter { it.getAttribute("domain") == "sharedpref" }.map { it.getAttribute("path") }.toSet())
             assertFalse(excluded.any { it.getAttribute("domain") in listOf("file", "root") })
         }
+    }
+
+    @Test fun restoredRotationBindsRecoveryToOriginalServerGeneration() {
+        val k = enroll()
+        val rotate = op("rotate", 12) + ("old_key_thumbprint" to k.thumbprint)
+        replace(state(gen = 2, op = rotate))
+        deny { create(next, challenge("rotate", rotate, 2), ByteArray(32)) }
+        deny { create(next, challenge("rotate", rotate, 1)) }
+        deny { create(next, challenge("rotate", rotate, 2) + ("expires_at" to 100)) }
+        assertFalse(next in pairs)
+        replace(state(gen = 1, op = rotate))
+        val c = challenge("rotate", rotate, 3)
+        val k2 = create(next, c)
+        val e = control(c + ("request_key_thumbprint" to k2.thumbprint))
+        sign(next, "enrollment", e)
+        sign(old, "rotation_previous", e)
+        val recovery = op("recover", 13) + ("original_op_id" to id(12))
+        replace(state(gen = 1, op = rotate, recovery = recovery))
+        keys = restart()
+        fun proof(generation: Int, key: KeyInfo) = control(challenge("recover", recovery, generation) +
+            ("request_key_thumbprint" to key.thumbprint))
+        for (key in listOf(k, k2)) {
+            deny { sign(key.alias, "enrollment", proof(2, key)) }
+            deny { sign(key.alias, "enrollment", proof(5, key)) }
+            sign(key.alias, "enrollment", proof(4, key))
+        }
+        pairs.remove(old)
+        sign(next, "enrollment", proof(4, k2))
+    }
+
+    @Test fun restoredPersonalReauthorizationAndRecovery() {
+        val k = create(old)
+        val reauth = op("reauthorize", 11) + mapOf("consent_id" to id(13), "approval_id" to id(12))
+        fun checkpoint(recover: Map<String, String>? = null) = state(gen = 1, source = "portal", op = reauth,
+            recovery = recover, approval = id(12))
+        replace(checkpoint())
+        val c = challenge("portal_reauth", reauth, 3, "portal")
+        sign(old, "enrollment", control(c + ("request_key_thumbprint" to k.thumbprint)))
+        val recovery = op("recover", 15) + mapOf("original_op_id" to id(11), "prior_approval_id" to id(12))
+        replace(checkpoint(recovery))
+        keys = restart()
+        fun proof(gen: Int) = control(challenge("recover", recovery, gen, "portal") +
+            ("request_key_thumbprint" to k.thumbprint))
+        sign(old, "enrollment", proof(3))
+        for (wrong in listOf(1, 2, 4)) deny { sign(old, "enrollment", proof(wrong)) }
+    }
+
+    @Test fun localHistorySurvivesEnrollmentButNewCapturesMustUseCurrentKey() {
+        val localKey = create(local)
+        val opened = control(opening(localKey, "local"))
+        sign(local, "recording_open", opened)
+        val k = enroll()
+        keys = restart()
+        sign(local, "recording_open", opened)
+        sign(local, "recording_final", control(final(opened)))
+        val newLocal = control(opening(localKey, "local") + ("recording_id" to id(10)))
+        deny { sign(local, "recording_open", newLocal) }
+        sign(old, "recording_open", control(opening(k) + ("recording_id" to id(10))))
+        pairs.remove(old)
+        deny { sign(local, "recording_open", newLocal) }
+        replace(state(gen = 1, source = "portal"))
+        deny { sign(local, "recording_open", newLocal) }
     }
 }

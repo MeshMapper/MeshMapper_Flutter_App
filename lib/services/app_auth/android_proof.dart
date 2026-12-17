@@ -81,6 +81,7 @@ class AndroidProof {
         challenge.provider != AuthProvider.android ||
         challenge.audience != store.audience ||
         challenge.installIdOrEmpty != (state.installId ?? '') ||
+        challenge.generation < state.generation ||
         op.platform != AuthPlatform.android ||
         op.purpose != challenge.purpose ||
         !const {AuthPurpose.enroll, AuthPurpose.rotate, AuthPurpose.renew}
@@ -112,7 +113,7 @@ class AndroidProof {
     final key = fresh
         ? await _keys.createRequestKey(
             store.audience, Uint8List.fromList(sha256.convert(c).bytes),
-            alias: alias)
+            alias: alias, challengeContext: c)
         : await _keys.readRequestKey(store.audience, alias);
     check();
     final chain = key.certificateChain;

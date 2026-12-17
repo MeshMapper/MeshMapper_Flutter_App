@@ -54,10 +54,26 @@ internal class InstallationKeys(
         val info: KeyInfo
         when (method) {
             "createRequestKey" -> {
-                args.shape(base, "challenge")
+                args.shape(base, "challenge challenge_context")
+                require(("challenge" in args) == ("challenge_context" in args))
                 require(!local)
                 val hash = if ("challenge" in args) args["challenge"] as? ByteArray
                     ?: throw IllegalArgumentException() else null
+                if (hash != null) {
+                    val bytes = args["challenge_context"] as? ByteArray ?: throw IllegalArgumentException()
+                    require(bytes.size in 1..8192 && bytes.sha().contentEquals(hash))
+                    val context = parseFields(bytes.utf8())
+                    require(context["protocol"] == "mm-app-v1" && bytes.contentEquals(control(context)) &&
+                        context["provider"] == ANDROID_PROVIDER)
+                    val state = requireNotNull(current(site))
+                    val op = site.challenge(context, state, now(), creating = true)
+                    when (context["purpose"]) {
+                        "enroll" -> require(alias == state["request_key_alias"])
+                        "rotate" -> require(alias == state["proposed_request_key_alias"] &&
+                            existing(state.text("request_key_alias")).thumbprint == op["old_key_thumbprint"])
+                        else -> throw IllegalArgumentException()
+                    }
+                }
                 info = createRequestKey(site.audience, hash, alias)
                 if (hash != null) {
                     val chain = store.evidence(alias)
@@ -207,7 +223,10 @@ internal class InstallationKeys(
         val prior = vault.read(name)
         if (purpose == "recording_open") {
             site.opening(value, local, info.thumbprint)
-            if (prior == null) require(local || enrolled(site, info.alias))
+            if (prior == null) {
+                if (local) require(current(site)?.get("install_id") == null)
+                else require(enrolled(site, info.alias))
+            }
             bind(name, hash)
         } else {
             value.shape("protocol action recording_id opening_hash chunks_hash chunk_count")
@@ -255,9 +274,20 @@ internal class InstallationKeys(
         // There is one pending exchange per site. Overwrite the resolved
         // checkpoint on the next operation instead of retaining every grant.
         val id = op.text("op_id")
-        val expected = "$id:${hash.b64()}"
+        val generation = value.number("generation")
+        val prefix = "$id:${hash.b64()}:"
         val prior = vault.read(name)?.utf8()
-        if (recovering || prior?.substringBefore(':') == id) require(prior == expected)
-        else vault.save(name, expected.toByteArray())
+        if (recovering) {
+            require(prior != null && prior.startsWith(prefix))
+            val signed = prior.removePrefix(prefix).toLong()
+            // Rotation or consent may advance the server generation once.
+            // Reauthentication and renewal keep the signed generation.
+            val advance = signed > 0 && op["action"] in listOf("rotate", "authorize", "replace")
+            require(generation == signed || (advance && generation == signed + 1))
+        } else if (prior?.substringBefore(':') == id) {
+            require(prior == prefix + generation)
+        } else {
+            vault.save(name, (prefix + generation).toByteArray())
+        }
     }
 }

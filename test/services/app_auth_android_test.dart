@@ -224,4 +224,24 @@ void main() {
     expect(store.state!.requestKeyAlias, old);
     expect(calls.every((m) => m.method == 'createRequestKey'), true);
   });
+
+  test('reject generation rollback before allocating a replacement alias',
+      () async {
+    await store.replace(InstallationState(
+        requestKeyAlias: old,
+        proposedRequestKeyAlias: next,
+        installId: install,
+        provider: AuthProvider.android,
+        generation: 2,
+        pendingOperation: operation('rotation')));
+    await expectLater(
+        proof.prepare(
+            store: store, challenge: challenge('rotation'), now: () => now),
+        throwsA(isA<NativeKeyException>()));
+    expect(calls, isEmpty);
+    final restored = challenge('rotation', {'generation': 4});
+    await proof.prepare(store: store, challenge: restored, now: () => now);
+    expect(calls.first.arguments['challenge_context'],
+        restored.challengeBytes(operation('rotation')));
+  });
 }

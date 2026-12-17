@@ -578,7 +578,10 @@ void main() {
           authDecodeBase64Url(authDigest(challenge.challengeBytes(operation)));
       final evidence = challenge.evidenceBytes(operation, _jwk);
       final key = await bridge.createRequestKey(
-          _dev, platform == TargetPlatform.android ? hash : null);
+          _dev, platform == TargetPlatform.android ? hash : null,
+          challengeContext: platform == TargetPlatform.android
+              ? challenge.challengeBytes(operation)
+              : null);
       final live = await bridge.createRequestKey(_live, null);
       final recording = await bridge.createRecordingKey(_dev);
       expect(key.alias, isNot(live.alias));
@@ -588,7 +591,16 @@ void main() {
       expect(calls[1].arguments['environment'], 'live');
       if (platform == TargetPlatform.android) {
         expect(calls.first.arguments['challenge'], hash);
+        expect(calls.first.arguments['challenge_context'],
+            challenge.challengeBytes(operation));
         expect(key.certificateChain?.single, [48, 0]);
+        final sent = calls.length;
+        await expectLater(bridge.createRequestKey(_dev, hash),
+            throwsA(isA<NativeKeyException>()));
+        await expectLater(
+            bridge.createRequestKey(_dev, hash, challengeContext: evidence),
+            throwsA(isA<NativeKeyException>()));
+        expect(calls, hasLength(sent));
       } else {
         final apple = await bridge.createAppleKey(_dev);
         expect(apple.alias, isNot(key.alias));
