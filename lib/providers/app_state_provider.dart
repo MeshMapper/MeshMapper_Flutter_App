@@ -2926,6 +2926,20 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       logError(_saveWarning);
     }
   }
+
+  /// A recording store that cannot be read stays closed to every write and
+  /// keeps its files. The rest of startup still has to run.
+  @visibleForTesting
+  Future<void> openSavedDrives() async {
+    try {
+      await _offlineSessionService.init();
+    } on OfflineSaveException {
+      logError('Saved drives could not be opened. They stay on this device. '
+          'Restart MeshMapper to try again.');
+    }
+    await _restoreQueueTransfers();
+  }
+
   static const _saveWarning = 'Session changes are only in memory. Keep '
       'MeshMapper open and retry saving in Settings > Data.';
 
@@ -4756,8 +4770,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     };
 
     // Initialize offline session service
-    await _offlineSessionService.init();
-    await _restoreQueueTransfers();
+    await openSavedDrives();
     _offlineSessionService.onSessionsUpdated = (sessions) {
       notifyListeners();
     };

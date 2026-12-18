@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:hive/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../utils/debug_logger_io.dart';
@@ -10,6 +11,7 @@ import 'app_auth/grant_coordinator.dart';
 import 'app_auth/models.dart';
 import 'app_auth/native_keys.dart';
 import 'app_auth/recording_manifest.dart';
+import 'app_auth/recording_journal.dart';
 
 dynamic _freeze(dynamic value) {
   if (value is Map) {
@@ -214,18 +216,20 @@ class OfflineSaveException implements Exception {
 }
 
 /// Service for managing offline wardriving sessions
-/// Stores sessions locally using SharedPreferences
+/// Mobile uses a flushed recording journal. The browser retains preferences.
 class OfflineSessionService {
   OfflineSessionService()
       : _auth = null,
         _keys = const NativeKeys();
   OfflineSessionService.mobile(GrantCoordinator? Function() auth,
-      {NativeKeys keys = const NativeKeys()})
-      : _auth = auth,
+      {NativeKeys keys = const NativeKeys(), RecordingJournal? journal})
+      : _journal = journal,
+        _auth = auth,
         _keys = keys;
 
   final GrantCoordinator? Function()? _auth;
   final NativeKeys _keys;
+  RecordingJournal? _journal;
   bool get signed => _auth != null;
   static const _format = '{"offline_format":1}';
   final _opaque = <String>[];
@@ -265,7 +269,7 @@ class OfflineSessionService {
   }
 
   /// Idempotent cleanup after a stationary refusal. The transfer marker
-  /// keeps these copies hidden through any failed preferences write.
+  /// keeps these copies hidden through any failed recording write.
   Future<void> discardTransfers(Set<String> ids) async {
     bool matching(OfflineSession row) =>
         belongsToActiveServer(row) && ids.contains(row.transferId);
@@ -304,16 +308,39 @@ class OfflineSessionService {
 
   /// Initialize the service
   Future<void> init() async {
-    _prefs = await SharedPreferences.getInstance();
-    await _loadSessions();
+    try {
+      if (signed) _journal ??= await RecordingJournal.open();
+      await _loadSessions();
+    } catch (_) {
+      throw const OfflineSaveException();
+    }
     debugLog('[OFFLINE] Initialized with ${_sessions.length} stored sessions');
   }
 
   // The format fence and every migrated ID commit in the same write.
   // Rows arriving later without proofs are never granted legacy eligibility.
   Future<void> _loadSessions() async {
-    final stored = _prefs!.getStringList(_sessionsKey) ?? [];
-    final upgrade = signed && !stored.contains(_format);
+    final committed = await _journal?.read();
+    if (committed == null) _prefs = await SharedPreferences.getInstance();
+    final stored = committed ?? _prefs!.getStringList(_sessionsKey) ?? [];
+    final upgrade = signed &&
+        committed == null &&
+        !stored.any((row) {
+          try {
+            // Even duplicate or escaped marker names must fence migration.
+            // The strict decoder below still preserves ambiguous entries.
+            final decoded = jsonDecode(row);
+            return decoded is Map && decoded.containsKey('offline_format');
+          } catch (_) {
+            return row.contains('"offline_format"');
+          }
+        });
+    if (signed && committed == null) {
+      _journal!.migratedPreferencesDigest =
+          stored.isEmpty ? null : authDigest(utf8.encode(jsonEncode(stored)));
+      _journal!.legacyTransfers.clear();
+      if (upgrade) await _rememberTransfers();
+    }
     final next = <OfflineSession>[];
     _opaque.clear();
     for (final text in stored) {
@@ -321,7 +348,8 @@ class OfflineSessionService {
       try {
         final json = authJsonObject(text).cast<String, dynamic>();
         if (json.containsKey('offline_format')) {
-          throw const OfflineSaveException();
+          _opaque.add(text);
+          continue;
         }
         var session = OfflineSession.fromJson(json);
         if (!ServerEnvironment.values
@@ -373,18 +401,74 @@ class OfflineSessionService {
         }
         _original[session] = original;
         next.add(session);
-      } on OfflineSaveException {
-        rethrow;
       } catch (_) {
         _opaque.add(text);
         debugError('[OFFLINE] Kept an unreadable recording for local recovery');
       }
     }
-    if (upgrade) await _persist(next);
+    if (signed && committed == null) {
+      await _persist(next);
+    }
+    // The original list may have changed while flushing, or before recovery
+    // of a split commit. Retire only the exact input to this migration.
+    final migrated = _journal?.migratedPreferencesDigest;
+    if (migrated != null) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.reload();
+        final current = prefs.getStringList(_sessionsKey);
+        if (current != null &&
+            authDigest(utf8.encode(jsonEncode(current))) == migrated) {
+          await prefs.setStringList(_sessionsKey, [_format]);
+        }
+      } catch (_) {
+        // Both journal copies verified. Cleanup can wait for another boot.
+      }
+    }
     _ready = true;
     _sessions = next..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     _awaitingRecovery
         .addAll(_sessions.map((s) => s.transferId).whereType<String>());
+  }
+
+  /// Capture eligibility in the same commit as the migration fence. An
+  /// interrupted transfer can predate its first destination write. Only
+  /// the exact old marker and owner may later claim this exception.
+  Future<void> _rememberTransfers() async {
+    const name = 'drive_transfers_v1';
+    if (!await Hive.boxExists(name)) return;
+    final box = await Hive.openBox<String>(name, crashRecovery: false);
+    final openings = await Hive.boxExists('drive_openings_v1')
+        ? await Hive.openBox<String>('drive_openings_v1', crashRecovery: false)
+        : null;
+    const fields = {
+      'id',
+      'server',
+      'session',
+      'created',
+      'source',
+      'rows',
+      'metadata'
+    };
+    for (final owner in box.keys.whereType<String>()) {
+      if (owner.startsWith('discard:') ||
+          box.containsKey('discard:$owner') ||
+          openings?.containsKey(owner) == true) {
+        continue;
+      }
+      final raw = box.get(owner)!;
+      try {
+        final marker = authJsonObject(raw);
+        if (marker.length != fields.length ||
+            !fields.containsAll(marker.keys)) {
+          continue;
+        }
+        authDecodeBase64Url(marker['id'] as String, length: 16);
+        _journal!.legacyTransfers.add(authDigest(utf8.encode('$owner\n$raw')));
+      } catch (_) {
+        // Never infer eligibility from an incomplete or newer marker.
+      }
+    }
   }
 
   static bool _released(RecordingFields row, RecordingFields data) {
@@ -442,6 +526,14 @@ class OfflineSessionService {
         _original[session] ?? jsonEncode(session.toJson()),
       ..._opaque,
     ];
+    if (signed) {
+      try {
+        await _journal!.write(rows);
+        return;
+      } catch (_) {
+        throw const OfflineSaveException();
+      }
+    }
     try {
       if (await _prefs?.setStringList(_sessionsKey, rows) != true) {
         throw const OfflineSaveException();
@@ -546,6 +638,7 @@ class OfflineSessionService {
     String? appVersion,
     String? transferId,
     String? transferOwner,
+    String? verifiedMarker,
     RecordingFields? reservation,
     bool finalize = true,
     DateTime? transferTime,
@@ -565,6 +658,7 @@ class OfflineSessionService {
     final rows = signed ? _freeze(pings) as List : pings;
     final filename = await _edit<String>(
         (next) {
+          var oldTransfer = false;
           if (transferId != null) {
             for (final existing in next) {
               if (existing.transferId == transferId &&
@@ -590,6 +684,15 @@ class OfflineSessionService {
                 }
                 return existing.filename;
               }
+            }
+            oldTransfer = signed &&
+                reservation == null &&
+                verifiedMarker != null &&
+                _journal!.legacyTransfers.contains(verifiedMarker);
+            if (signed && reservation == null && !oldTransfer) {
+              // Keep the source and marker for inspection. No missing
+              // signature can be reclassified as a released transfer.
+              throw const OfflineSaveException();
             }
           }
           final index = trackCurrent && _currentSessionFilename != null
@@ -623,8 +726,8 @@ class OfflineSessionService {
           final power = powerLevel ?? previous?.powerLevel;
           final version = appVersion ??
               previous?.appVersion ??
-              (signed ? AppConstants.appVersion : null);
-          final session = OfflineSession(
+              (signed && !oldTransfer ? AppConstants.appVersion : null);
+          var session = OfflineSession(
             filename: previous?.filename ?? _generateFilename(next),
             createdAt: created,
             pingCount: pings.length,
@@ -654,6 +757,12 @@ class OfflineSessionService {
             transferOwner: transferOwner,
             source: reserved,
           );
+          if (oldTransfer) {
+            session = session.copyWith(
+                source: RecordingManifest.migrate(session),
+                data: _freeze(session.data),
+                migrated: true);
+          }
           if (index < 0) {
             next.insert(0, session);
           } else {
@@ -664,6 +773,11 @@ class OfflineSessionService {
         prepare: !signed
             ? null
             : (next, name) async {
+                // Consume the exception in the same snapshot as the first
+                // manual copy. Later retries match that copy by transfer ID.
+                if (verifiedMarker != null) {
+                  _journal!.legacyTransfers.remove(verifiedMarker);
+                }
                 final index = next.indexWhere((s) =>
                     s.filename == name &&
                     belongsToActiveServer(s) &&

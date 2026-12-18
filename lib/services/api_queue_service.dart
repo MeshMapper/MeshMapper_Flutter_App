@@ -526,6 +526,8 @@ class ApiQueueService {
     _uploadRevision++;
     try {
       await _transfers.checkAvailable(owner);
+      await _batch?.settle(source);
+      if (_batch?.conflicted == true) throw const OfflineSaveException();
       await _retryTagTransfer();
       await _flushRxBuffer();
       // A fallback row needs an address before the marker can refer to it.
@@ -609,6 +611,35 @@ class ApiQueueService {
   }
 
   LiveBatchJournal? _batch;
+  @visibleForTesting
+  Future<void> Function(bool deleted)? onBatchClear;
+
+  // A user clear owns every queue write that started before it. Later
+  // writes wait for the clear, so they never enter its removal snapshot.
+  final _writers = <Future<void>>{};
+  Future<void>? _clearing;
+
+  Future<T> _write<T>(Future<T> Function() body) async {
+    while (_clearing != null) {
+      await _clearing;
+    }
+    final run = body();
+    final done = run.then<void>((_) {}, onError: (Object _) {});
+    _writers.add(done);
+    try {
+      return await run;
+    } finally {
+      _writers.remove(done);
+    }
+  }
+
+  /// Persist an online capture, or keep it in memory when storage fails.
+  Future<bool> _store(ApiQueueItem item) => _write(() async {
+        if (await _safeWrite((box) => box.add(item))) return true;
+        _memoryQueue.add(item);
+        return false;
+      });
+
   String? _owner;
   String? _session;
 
@@ -621,6 +652,19 @@ class ApiQueueService {
     await _discarding;
     await _transfers.checkAvailable(owner);
     if (_transferring) throw const OfflineSaveException();
+    // A user clear refuses to start while a bind replaces the journal.
+    _binds++;
+    try {
+      await _bindQueue(owner, id, current, metadata);
+    } finally {
+      _binds--;
+    }
+  }
+
+  int _binds = 0;
+
+  Future<void> _bindQueue(String owner, String id, bool Function() current,
+      Map<String, dynamic> metadata) async {
     final box =
         await Hive.openBox<ApiQueueItem>('live_$owner', crashRecovery: false);
     if (!current()) throw StateError('Session changed');
@@ -660,7 +704,10 @@ class ApiQueueService {
     onQueueUpdated?.call(queueSize);
   }
 
-  Future<void> finishTag(String id, int counter, String? heard) async {
+  Future<void> finishTag(String id, int counter, String? heard) =>
+      _write(() => _finishTag(id, counter, heard));
+
+  Future<void> _finishTag(String id, int counter, String? heard) async {
     final box = _box;
     if (_terminal || _session != id) return;
     try {
@@ -878,9 +925,8 @@ class ApiQueueService {
       return;
     }
 
-    final wrote = await _safeWrite((box) => box.add(item));
+    final wrote = await _store(item);
     if (!wrote) {
-      _memoryQueue.add(item);
       debugLog(
           '[API QUEUE] TX enqueued (memory fallback): $heardRepeats (queue size: $queueSize)');
     } else {
@@ -932,12 +978,14 @@ class ApiQueueService {
     if (_owner != null) {
       // A signed queue is also the restart checkpoint. Keep the original
       // capture order and do not strand a lone RX in the batching buffer.
-      if (!await _safeWrite((box) async {
-        await box.add(item);
-        await box.flush();
-      })) {
-        if (!item.isInBox) _memoryQueue.add(item);
-      }
+      await _write(() async {
+        if (!await _safeWrite((box) async {
+          await box.add(item);
+          await box.flush();
+        })) {
+          if (!item.isInBox) _memoryQueue.add(item);
+        }
+      });
       onQueueUpdated?.call(queueSize);
       return;
     }
@@ -1003,9 +1051,8 @@ class ApiQueueService {
       return;
     }
 
-    final wrote = await _safeWrite((box) => box.add(item));
+    final wrote = await _store(item);
     if (!wrote) {
-      _memoryQueue.add(item);
       debugLog(
           '[API QUEUE] DISC enqueued (memory fallback): $repeaterId ($nodeType) at $latitude, $longitude (queue size: $queueSize)');
     } else {
@@ -1059,9 +1106,8 @@ class ApiQueueService {
       return;
     }
 
-    final wrote = await _safeWrite((box) => box.add(item));
+    final wrote = await _store(item);
     if (!wrote) {
-      _memoryQueue.add(item);
       debugLog(
           '[API QUEUE] TRACE enqueued (memory fallback): $repeaterId at $latitude, $longitude (queue size: $queueSize)');
     } else {
@@ -1107,9 +1153,8 @@ class ApiQueueService {
       return;
     }
 
-    final wrote = await _safeWrite((box) => box.add(item));
+    final wrote = await _store(item);
     if (!wrote) {
-      _memoryQueue.add(item);
       debugLog(
           '[API QUEUE] DISC drop enqueued (memory fallback) at $latitude, $longitude (queue size: $queueSize)');
     } else {
@@ -1148,9 +1193,8 @@ class ApiQueueService {
       return;
     }
 
-    final wrote = await _safeWrite((box) => box.add(item));
+    final wrote = await _store(item);
     if (!wrote) {
-      _memoryQueue.add(item);
       debugLog(
           '[API QUEUE] DEFER ($held) enqueued (memory fallback) at $latitude, $longitude (queue size: $queueSize)');
     } else {
@@ -1260,7 +1304,10 @@ class ApiQueueService {
       debugLog('[API QUEUE] ${item.type} enqueued (offline)');
       return true;
     }
+    return _write(() => _storeGuarded(item, valid));
+  }
 
+  Future<bool> _storeGuarded(ApiQueueItem item, bool Function() valid) async {
     if (!valid()) {
       debugWarn(
           '[API QUEUE] ${item.type} dropped: queue or session changed before write');
@@ -1506,6 +1553,14 @@ class ApiQueueService {
     final generation = _generation;
 
     try {
+      if (_batch != null) {
+        await _batch!.settle(_box!);
+        if (_batch?.conflicted == true ||
+            generation != _generation ||
+            revision != _uploadRevision) {
+          return;
+        }
+      }
       await _retryTagTransfer();
       if (generation != _generation || revision != _uploadRevision) return;
       await _dropDisallowedScopesItems();
@@ -1524,10 +1579,12 @@ class ApiQueueService {
       }
 
       if (_owner != null && _memoryQueue.isNotEmpty) {
-        for (final item in _memoryQueue.toList()) {
-          await _box!.add(item);
-          _memoryQueue.remove(item);
-        }
+        await _write(() async {
+          for (final item in _memoryQueue.toList()) {
+            await _box!.add(item);
+            _memoryQueue.remove(item);
+          }
+        });
       }
       if (generation != _generation || revision != _uploadRevision) return;
       // Collect every eligible item from both Hive and memory queue, in the
@@ -1651,6 +1708,12 @@ class ApiQueueService {
       // while the HTTP request was still in flight.
       if (generation != _generation) return;
 
+      if (result == UploadResult.operationConflict && batch != null) {
+        await batch.quarantine();
+        onPersistenceError?.call(
+            'Upload receipt conflict. The queue is held for reconciliation.');
+        return;
+      }
       if (result == UploadResult.success) {
         // A replay that left SCOPES out (scope discovery withdrawn while the
         // first attempt failed) still deletes them below, since the region
@@ -1834,16 +1897,43 @@ class ApiQueueService {
 
   /// Clear all queued items
   Future<void> clear() async {
-    _bumpGeneration();
     if (_owner != null) {
-      if (_transferring || _transfers.holds(_owner)) {
+      if (_transferring ||
+          _terminal ||
+          _binds > 0 ||
+          _transfers.holds(_owner)) {
         throw const OfflineSaveException();
       }
-      await _box!.clear();
-      await _box!.flush();
-    } else {
-      await _safeWrite((box) => box.clear());
+      _transferring = true;
+      _uploadRevision++;
+      _bumpGeneration();
+      final earlier = _writers.toList();
+      final gate = Completer<void>();
+      _clearing = gate.future;
+      try {
+        await Future.wait(earlier);
+        // A transmitted tag still waiting for its queue row was captured
+        // before this clear. Settle it without the row, as a discard does.
+        final pending = _apiService.reservations.pending;
+        if (pending != null) {
+          await _apiService.reservations
+              .finish(_session!, pending.pingCounter!, null);
+        }
+        _deferredTag = null;
+        final memory = _memoryQueue.toList();
+        final batch = _batch ?? LiveBatchJournal(_owner!, _session!, _box!);
+        await batch.cancel(onBatchClear);
+        _memoryQueue.removeWhere(memory.contains);
+        onQueueUpdated?.call(queueSize);
+      } finally {
+        _clearing = null;
+        _transferring = false;
+        gate.complete();
+      }
+      return;
     }
+    _bumpGeneration();
+    await _safeWrite((box) => box.clear());
     _memoryQueue.clear();
     _rxBuffer.clear();
     onQueueUpdated?.call(0);
@@ -2059,6 +2149,10 @@ class ApiQueueService {
   /// Count excluded TX and collect replayable rows from the same queue snapshot.
   Future<({List<Map<String, dynamic>> pending, int tagged})>
       disconnectSnapshot() async {
+    if (_batch != null) {
+      await _batch!.settle(_box!);
+      if (_batch?.conflicted == true) throw const OfflineSaveException();
+    }
     await _retryTagTransfer();
     await _flushRxBuffer();
     final hiveItems = _owner == null

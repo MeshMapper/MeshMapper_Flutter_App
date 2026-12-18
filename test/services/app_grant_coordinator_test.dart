@@ -44,6 +44,8 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'drive_fixtures.dart';
+import 'recording_disk.dart';
+import 'package:mesh_mapper/services/app_auth/recording_manifest.dart';
 import 'app_transmit_deadline_test.dart' show parkedPing;
 
 String b(int seed, [int count = 16]) => authBase64Url(List.filled(count, seed));
@@ -225,7 +227,17 @@ void main() {
     await open();
   }
 
+  late Directory recordingsDir;
+  late RecordingDisk recordingDisk;
+  OfflineSessionService mobile() {
+    recordingDisk = RecordingDisk(recordingsDir);
+    return OfflineSessionService.mobile(() => coordinator,
+        journal: recordingDisk);
+  }
+
   setUp(() async {
+    recordingsDir = Directory.systemTemp.createTempSync('signed-recordings-');
+    Hive.init(recordingsDir.path);
     ServerConfig.useDev();
     records.clear();
     keys.clear();
@@ -274,7 +286,7 @@ void main() {
       final alias = args['alias'];
       switch (call.method) {
         case 'createRecordingKey':
-          keys.putIfAbsent(alias, () => contexts['rotation']['jwk'] as Map);
+          keys.putIfAbsent(alias, () => FixtureSigner.jwk);
           return {'alias': alias, 'jwk': keys[alias]};
         case 'createRequestKey':
           keys.putIfAbsent(
@@ -309,6 +321,9 @@ void main() {
             }
           }
           expect(keys.containsKey(alias), true);
+          if (NativeKeyAlias.parse(alias).kind == NativeKeyKind.recording) {
+            return FixtureSigner.sign(args['bytes']);
+          }
           return Uint8List(64);
         case 'createAppleKey':
           if (appleOffline) throw PlatformException(code: 'unsupported');
@@ -322,6 +337,8 @@ void main() {
     await open();
   });
   tearDown(() async {
+    await Hive.close();
+    recordingsDir.deleteSync(recursive: true);
     coordinator.dispose();
     portal.dispose();
     await store.close();
@@ -787,6 +804,376 @@ void main() {
     expect(queue.queueSize, 1);
   });
 
+  test('accepted batch with failed source deletion stays out of a manual copy',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final dest = OfflineSessionService();
+    await dest.init();
+    late ApiQueueService active;
+    var sends = 0;
+    final (api, queue) = await queueFixture(batch: () async {
+      sends++;
+      await active.testBox!.close();
+      return reply({
+        'success': true,
+        'expires_at': time + 300,
+        'tx_allowed': true,
+        'rejected': 0
+      });
+    });
+    active = queue;
+    await fixtureRx(queue, 1);
+    await queue.forceUpload();
+    final stored = Hive.box<String>('drive_batches_v1').get(api.driveOwner);
+    expect(jsonDecode(stored!)['accepted'], true);
+    queue.testBox = await Hive.openBox<ApiQueueItem>('live_${api.driveOwner}',
+        crashRecovery: false);
+    await queue.enqueueRx(
+        latitude: 0,
+        longitude: 0,
+        heardRepeats: 'FF(5.25)',
+        timestamp: 2,
+        repeaterId: 'FF',
+        externalAntenna: false);
+    expect(
+        await queue.transferForDisconnect(dest, devicePublicKey: 'aa' * 32), 1);
+    expect(dest.sessions.single.data['pings'].single['timestamp'], 2);
+    expect(sends, 1);
+  });
+
+  test('clear cancels the frozen batch before replay and rebind', () async {
+    final sent = <int>[];
+    final (api, queue) = await queueFixture(
+        observe: (body, id) => sent.add(body['data'].single['timestamp']),
+        batch: () async {
+          if (sent.length == 1) throw TimeoutException('lost');
+          return reply({
+            'success': true,
+            'rejected': 0,
+            'expires_at': time + 300,
+            'tx_allowed': true
+          });
+        });
+    await fixtureRx(queue, 1);
+    await queue.forceUpload();
+    await queue.clear();
+    await fixtureRx(queue, 2);
+    await queue.forceUpload();
+    expect(sent, [1, 2]);
+    await Hive.close();
+    final next = ApiQueueService(apiService: api);
+    await next.init();
+    addTearDown(next.dispose);
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'aa' * 32, lat: 0, lon: 0);
+    expect(next.queueSize, 0);
+  });
+
+  for (final removed in [false, true]) {
+    test('clear interruption before journal retirement removed=$removed',
+        () async {
+      final sent = <int>[];
+      final (api, queue) = await queueFixture(
+          observe: (body, id) => sent.add(body['data'].single['timestamp']),
+          batch: () async {
+            if (sent.length == 1) throw TimeoutException('lost');
+            return reply({
+              'success': true,
+              'rejected': 0,
+              'expires_at': time + 300,
+              'tx_allowed': true
+            });
+          });
+      await fixtureRx(queue, 11);
+      await queue.forceUpload();
+      Future<void>? arrival;
+      queue.onBatchClear = (deleted) async {
+        if (deleted == removed) {
+          // A capture during the clear waits for it, then lands after it.
+          arrival = queue.enqueueRx(
+              latitude: 0,
+              longitude: 0,
+              heardRepeats: 'FF(5.25)',
+              timestamp: 12,
+              repeaterId: 'FF',
+              externalAntenna: false);
+          throw const OfflineSaveException();
+        }
+      };
+      await expectLater(queue.clear(), throwsA(isA<OfflineSaveException>()));
+      await arrival;
+      await Hive.close();
+      final next = ApiQueueService(apiService: api);
+      await next.init();
+      addTearDown(next.dispose);
+      await api.requestAuth(
+          reason: 'connect', publicKey: 'aa' * 32, lat: 0, lon: 0);
+      expect(next.queueSize, 1);
+      await next.forceUpload();
+      expect(sent, [11, 12]);
+      expect(next.queueSize, 0);
+    });
+  }
+
+  test('clear during a late batch response protects subsequent arrivals',
+      () async {
+    final entered = Completer<void>(), release = Completer<void>();
+    var sent = 0;
+    final (_, queue) = await queueFixture(batch: () async {
+      if (sent++ == 0) {
+        entered.complete();
+        await release.future;
+      }
+      return reply({
+        'success': true,
+        'rejected': 0,
+        'expires_at': time + 300,
+        'tx_allowed': true
+      });
+    });
+    await fixtureRx(queue, 1);
+    final first = queue.forceUpload();
+    await entered.future;
+    await queue.clear();
+    await fixtureRx(queue, 2);
+    release.complete();
+    await first;
+    expect(queue.queueSize, 1);
+    await queue.forceUpload();
+    expect(sent, 2);
+    expect(queue.queueSize, 0);
+  });
+
+  for (final deferred in [false, true]) {
+    test('clear waits for earlier tag handoff deferred=$deferred', () async {
+      final (api, queue) = await queueFixture();
+      final id = api.sessionId!;
+      await api.reserveTag(id, capture);
+      final box = queue.testBox!;
+      if (deferred) queue.testBox = null;
+      final writing = queue.finishTag(id, 1, 'FF(7.25)');
+      if (deferred) {
+        await expectLater(writing, throwsA(isA<OfflineSaveException>()));
+        queue.testBox = box;
+      }
+      final clear = queue.clear();
+      await queue.enqueueRx(
+          latitude: 0,
+          longitude: 0,
+          heardRepeats: 'FF(5.25)',
+          timestamp: 21,
+          repeaterId: 'FF',
+          externalAntenna: false);
+      if (!deferred) await writing;
+      await clear;
+      await queue.disconnectSnapshot();
+      expect(queue.testBox!.values.map((item) => item.type), ['RX']);
+      expect(api.reservations.pending, isNull);
+      expect((await api.reserveTag(id, capture))?.counter, 2);
+    });
+  }
+
+  test('clear includes a pending memory fallback but keeps later RX', () async {
+    final (_, queue) = await queueFixture();
+    final box = queue.testBox!;
+    Future<void> capture(int timestamp) => queue.enqueueRx(
+        latitude: 0,
+        longitude: 0,
+        heardRepeats: 'FF(5.25)',
+        timestamp: timestamp,
+        repeaterId: 'FF',
+        externalAntenna: false);
+    queue.testBox = null;
+    final first = capture(22);
+    queue.testBox = box;
+    final clear = queue.clear();
+    await capture(23);
+    await first;
+    await clear;
+    expect(queue.queueSize, 1);
+    expect(box.values.single.toApiJson()['timestamp'], 23);
+  });
+
+  test('live operation conflict cannot retry or enter manual storage',
+      () async {
+    var calls = 0;
+    final (api, queue) = await queueFixture(batch: () async {
+      calls++;
+      return denial(AuthStatus.operationConflict);
+    });
+    await fixtureRx(queue, 7);
+    await queue.forceUpload();
+    await queue.forceUpload();
+    expect(calls, 1);
+    await Hive.close();
+    final next = ApiQueueService(apiService: api);
+    await next.init();
+    addTearDown(next.dispose);
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'aa' * 32, lat: 0, lon: 0);
+    await next.forceUpload();
+    expect(calls, 1);
+    expect(next.queueSize, 1);
+    final files = OfflineSessionService();
+    SharedPreferences.setMockInitialValues({});
+    await files.init();
+    await expectLater(
+        next.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
+        throwsA(isA<OfflineSaveException>()));
+    expect(files.sessions, isEmpty);
+    await next.clear();
+    expect(next.queueSize, 0);
+  });
+
+  test('verified older transfer before the first copy migrates once', () async {
+    final disk = _DriveDisk();
+    SharedPreferences.setMockInitialValues({});
+    SharedPreferencesStorePlatform.instance = disk;
+    final prior = OfflineSessionService();
+    await prior.init();
+    final (api, queue) = await queueFixture();
+    await fixtureRx(queue, 13);
+    disk.refuse = true;
+    await expectLater(
+        queue.transferForDisconnect(prior, devicePublicKey: 'aa' * 32),
+        throwsA(anything));
+    final id = jsonDecode(
+        Hive.box<String>('drive_transfers_v1').get(api.driveOwner)!)['id'];
+    expect(prior.sessionCount, 0);
+    disk.refuse = false;
+    await Hive.close();
+    final restored = mobile();
+    await restored.init();
+    final next = ApiQueueService(apiService: api);
+    await next.init();
+    addTearDown(next.dispose);
+    await next.recoverTransfers(restored);
+    final file = restored.sessions.single;
+    expect(file.transferId, id);
+    expect(file.transferOwner, api.driveOwner);
+    expect(file.source!['opening']?['ver'], 'UNKNOWN');
+    expect(file.source!['opening']['kind'], 'legacy');
+    expect(jsonEncode(file.source), isNot(contains(id)));
+    expect(file.data['pings'].single['timestamp'], 13);
+  });
+
+  test('old marker migration survives split commit and cannot be claimed twice',
+      () async {
+    final disk = _DriveDisk();
+    SharedPreferences.setMockInitialValues({});
+    SharedPreferencesStorePlatform.instance = disk;
+    final prior = OfflineSessionService();
+    await prior.init();
+    final (api, queue) = await queueFixture();
+    await fixtureRx(queue, 42);
+    final owner = api.driveOwner!;
+    final key = queue.testBox!.keys.single;
+    disk.refuse = true;
+    await expectLater(
+        queue.transferForDisconnect(prior, devicePublicKey: 'aa' * 32),
+        throwsA(isA<OfflineSaveException>()));
+    disk.refuse = false;
+    final marker = Hive.box<String>('drive_transfers_v1').get(owner)!;
+    await Hive.close();
+    final files = mobile();
+    await files.init();
+    final next = ApiQueueService(apiService: api);
+    await next.init();
+    addTearDown(next.dispose);
+    final block = await Directory('${recordingsDir.path}/mirror.next').create();
+    await expectLater(
+        next.recoverTransfers(files), throwsA(isA<OfflineSaveException>()));
+    expect(Hive.box<ApiQueueItem>('live_$owner').length, 1);
+    final bytes = await File('${recordingsDir.path}/recordings').readAsString();
+    final original = jsonDecode(
+        jsonDecode(bytes.split('\n').last)['rows'].last)['recordingV1'];
+    await block.delete();
+    await Hive.close();
+    final restored = mobile();
+    await restored.init();
+    final retry = ApiQueueService(apiService: api);
+    await retry.init();
+    addTearDown(retry.dispose);
+    await retry.recoverTransfers(restored);
+    final file = restored.sessions.single;
+    expect(file.source, original);
+    expect(file.transferId, jsonDecode(marker)['id']);
+    expect(file.transferOwner, owner);
+    await restored.deleteSession(file.filename);
+    await Hive.box<ApiQueueItem>('live_$owner').put(
+        key,
+        ApiQueueItem.fromRx(
+            latitude: 0,
+            longitude: 0,
+            heardRepeats: 'FF(5.25)',
+            timestamp: 42,
+            externalAntenna: false));
+    await Hive.box<String>('drive_transfers_v1').put(owner, marker);
+    await expectLater(
+        retry.recoverTransfers(restored), throwsA(isA<OfflineSaveException>()));
+    expect(restored.sessions, isEmpty);
+    expect(Hive.box<ApiQueueItem>('live_$owner').length, 1);
+  });
+
+  test(
+      'later unproved transfer keeps source and cannot mint a legacy recording',
+      () async {
+    final disk = _DriveDisk();
+    SharedPreferences.setMockInitialValues({});
+    SharedPreferencesStorePlatform.instance = disk;
+    final (api, queue) = await queueFixture();
+    final files = mobile();
+    await files.init();
+    final other = OfflineSessionService();
+    await other.init();
+    await fixtureRx(queue, 99);
+    disk.refuse = true;
+    await expectLater(
+        queue.transferForDisconnect(other, devicePublicKey: 'aa' * 32),
+        throwsA(anything));
+    disk.refuse = false;
+    await Hive.close();
+    final restored = mobile();
+    await restored.init();
+    final next = ApiQueueService(apiService: api);
+    await next.init();
+    addTearDown(next.dispose);
+    await expectLater(
+        next.recoverTransfers(restored), throwsA(isA<OfflineSaveException>()));
+    expect(restored.sessions, isEmpty);
+    expect(Hive.box<ApiQueueItem>('live_${api.driveOwner}').length, 1);
+    expect(next.hasPendingTransfer, true);
+  });
+
+  test('durable transfer holds the live source until the second copy verifies',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final files = mobile();
+    await files.init();
+    final (api, queue) = await queueFixture(saved: files);
+    await fixtureRx(queue, 17);
+    final block = await Directory('${recordingsDir.path}/mirror.next').create();
+    await expectLater(
+        queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
+        throwsA(isA<OfflineSaveException>()));
+    expect(queue.queueSize, 1);
+    expect(files.sessions, isEmpty);
+    await block.delete();
+    await Hive.close();
+    SharedPreferences.setMockInitialValues({});
+    final restored = mobile();
+    await restored.init();
+    expect(restored.sessions, isEmpty);
+    final next = ApiQueueService(apiService: api);
+    await next.init();
+    addTearDown(next.dispose);
+    await next.recoverTransfers(restored);
+    expect(restored.sessions.single.source!['stage'], 'sealed');
+    expect(restored.sessions.single.data['pings'].single['timestamp'], 17);
+    expect(Hive.box<ApiQueueItem>('live_${api.driveOwner}').length, 0);
+    expect(next.hasPendingTransfer, false);
+  });
+
   test('upgrade reconciles an older transfer before exposing its exact owner',
       () async {
     SharedPreferences.setMockInitialValues({});
@@ -803,7 +1190,7 @@ void main() {
     record.remove('transferOwner');
     await prefs.setStringList('offline_sessions', [jsonEncode(record)]);
     await Hive.close();
-    final restored = OfflineSessionService.mobile(() => coordinator);
+    final restored = mobile();
     await restored.init();
     expect(restored.sessions, isEmpty);
     final reloaded = ApiQueueService(apiService: api);
@@ -821,7 +1208,7 @@ void main() {
       'interrupted live transfer seals under its original owner and saved version',
       () async {
     SharedPreferences.setMockInitialValues({});
-    final saved = OfflineSessionService.mobile(() => coordinator);
+    final saved = mobile();
     await saved.init();
     final (api, queue) = await queueFixture(saved: saved);
     final owner = api.driveOwner;
@@ -833,7 +1220,7 @@ void main() {
             devicePublicKey: 'aa' * 32, appVersion: 'APP-999.9.9'),
         throwsA(anything));
     await Hive.close();
-    final recovered = OfflineSessionService.mobile(() => coordinator);
+    final recovered = mobile();
     await recovered.init();
     expect(recovered.sessions, isEmpty);
     final old = ApiQueueService(apiService: api);
@@ -2278,10 +2665,11 @@ void main() {
   Future<AppStateProvider> provider(SignedMappingPost send,
       {bool connected = false,
       bool recording = false,
-      bool restore = false}) async {
+      bool restore = false,
+      bool open = true}) async {
     if (!restore) SharedPreferences.setMockInitialValues({});
-    offline = OfflineSessionService.mobile(() => coordinator);
-    await offline.init();
+    offline = mobile();
+    if (open) await offline.init();
     api = _SyntheticApi(MappingAuthorization(() => coordinator, send: send));
     final app = _SyntheticProvider(
         recording: recording,
@@ -2503,6 +2891,20 @@ void main() {
           await app.authorizeConnection(ServerConfig.revision.value);
       expect(proceed, record);
       expect(app.offlineMode, record);
+      if (record) {
+        final pending = store.state!.pendingOperation;
+        expect(pending, isNotNull);
+        final recorder = await provider(
+            (_, __, ___, ____) async => fail('offline'),
+            connected: true,
+            recording: true,
+            restore: true);
+        await fixtureRx(recorder.recordingQueue, 4);
+        expect(await recorder.finishRecording(), true);
+        expect(store.state!.pendingOperation, pending);
+        expect(offline.sessions.single.source!['opening']?['kind'], 'local');
+        expect(offline.sessions.single.source!['stage'], 'sealed');
+      }
       answer.complete(reply({
         'install_id': b(7),
         'generation': 1,
@@ -2516,7 +2918,7 @@ void main() {
       expect(api.sessionId, isNull);
       expect(sends, 0);
       expect(app.offlineMode, record);
-      expect(offline.sessionCount, 0);
+      expect(offline.sessionCount, record ? 1 : 0);
     });
   }
 
@@ -3020,7 +3422,7 @@ void main() {
     interruptFinal = false;
     await require();
     await restart();
-    final next = OfflineSessionService.mobile(() => coordinator);
+    final next = mobile();
     await next.init();
     final sealed = await next.finishRecording(next.sessions.single);
     expect(sealed.source!['stage'], 'sealed');
@@ -3074,12 +3476,11 @@ void main() {
     ], devicePublicKey: 'ab' * 32);
     final name = offline.sessions.single.filename;
     expect(await app.uploadOfflineSession(name), false);
-    final prefs = await SharedPreferences.getInstance();
-    final rows = prefs.getStringList('offline_sessions')!;
+    final rows = (await recordingDisk.read())!;
     final record = jsonDecode(rows.last);
     record.remove('deliveryV1');
     rows.last = jsonEncode(record);
-    await prefs.setStringList('offline_sessions', rows);
+    await recordingDisk.write(rows);
     final next = await provider(
         (_, __, ___, ____) async => fail('missing proof'),
         restore: true);
@@ -3088,11 +3489,324 @@ void main() {
     expect(sends, 1);
   });
 
+  test('lost preferences after successful save cannot lose the drive',
+      () async {
+    await provider((_, __, ___, ____) async => fail('offline'));
+    await offline.saveSession([
+      {'type': 'RX'}
+    ], devicePublicKey: 'ab' * 32);
+    final saved = offline.sessions.single;
+    SharedPreferences.setMockInitialValues({});
+    await provider((_, __, ___, ____) async => fail('offline'), restore: true);
+    expect(offline.sessions.single.source, saved.source);
+  });
+
+  test('unreadable recording journal keeps its files and does not stop startup',
+      () async {
+    await provider((_, __, ___, ____) async => fail('offline'));
+    await offline.saveSession([
+      {'type': 'RX'}
+    ], devicePublicKey: 'ab' * 32);
+    final copies = [
+      for (final name in ['recordings', 'mirror'])
+        File('${recordingsDir.path}/$name')
+    ];
+    // A newer container, then damage to both copies. Neither may be parsed
+    // as rows, replaced by an empty list or allowed to end startup.
+    final newer = jsonEncode(
+        {'format': 2, 'generation': 9, 'rows': [], 'legacy_transfers': []});
+    for (final damaged in [
+      '${authDigest(utf8.encode(newer))}\n$newer',
+      'damaged'
+    ]) {
+      for (final copy in copies) {
+        await copy.writeAsString(damaged, flush: true);
+      }
+      final app = await provider((_, __, ___, ____) async => fail('offline'),
+          restore: true, open: false);
+      await app.openSavedDrives();
+      expect(app.offlineSessions, isEmpty);
+      expect(app.errorLogEntries.last.message, contains('Saved drives'));
+      await expectLater(
+          offline.saveSession([
+            {'type': 'RX'}
+          ], devicePublicKey: 'ab' * 32),
+          throwsA(isA<OfflineSaveException>()));
+      for (final copy in copies) {
+        expect(await copy.readAsString(), damaged);
+      }
+    }
+  });
+
+  for (final httpStatus in [429, 503]) {
+    test('binding challenge backoff survives restart HTTP $httpStatus',
+        () async {
+      final app =
+          await provider((_, __, ___, ____) async => fail('no dispatch'));
+      app.verificationPrompt = (_, __, ___) async => null;
+      await offline.saveSession([
+        {'type': 'RX'}
+      ], devicePublicKey: 'ab' * 32);
+      await require();
+      var prompts = 0;
+      app.verificationPrompt =
+          (_, __, ___) async => prompts++ == 0 ? StartChoice.retry : null;
+      challengeReply =
+          http.Response('', httpStatus, headers: {'retry-after': '90'});
+      expect(await app.uploadOfflineSession(offline.sessions.single.filename),
+          false);
+      expect(coordinator.retryAfter,
+          greaterThanOrEqualTo(const Duration(seconds: 90)));
+      expect(store.state!.pendingOperation, isNull);
+      expect(prompts, 1);
+      await restart();
+      expect(coordinator.retryAfter,
+          greaterThanOrEqualTo(const Duration(seconds: 90)));
+      await expectLater(require(), throwsA(isA<GrantFailure>()));
+    });
+  }
+  test('process_killed_mid_chunk restarts after dispatch and after receipt',
+      () async {
+    var dispatches = 0, credits = 0;
+    String? first;
+    final accepted = <String>{};
+    Future<http.Response> peer(
+        Grant g, String route, Map body, String op) async {
+      if (body['reason'] == 'disconnect') return reply({'success': true});
+      if (route == 'auth') {
+        return reply({
+          'success': true,
+          'offline_mode': true,
+          'session_id': 'offline-20261217-0001',
+          'tx_allowed': false,
+          'rx_allowed': true,
+          'expires_at': time + 300
+        });
+      }
+      final wire = jsonEncode([op, body]);
+      first ??= wire;
+      expect(wire, first);
+      expect((await recordingDisk.read())!.last, contains(op));
+      dispatches++;
+      if (accepted.add(wire)) credits++;
+      if (dispatches == 1) throw TimeoutException('lost commit reply');
+      return reply({
+        'success': true,
+        'expires_at': time + 300,
+        'complete': true,
+        'placement_counts': {'AAA': 1},
+        'too_far_region': 0,
+        'rejected': 0
+      });
+    }
+
+    final app = await provider(peer);
+    app.verificationPrompt = (_, __, ___) async => null;
+    await offline.saveSession([
+      {'type': 'RX'}
+    ], devicePublicKey: 'ab' * 32);
+    final file = offline.sessions.single;
+    final digest = (await RecordingManifest.seal(file)).digest;
+    expect(await app.uploadOfflineSession(file.filename), false);
+    expect(dispatches, 1);
+    time += 5;
+    await restart();
+    final retry = await provider(peer, restore: true);
+    recordingDisk.interruptBefore = (row) => row['uploaded'] == true;
+    expect(await retry.uploadOfflineSessionWithAuth(file.filename),
+        OfflineUploadResult.storageError);
+    expect(dispatches, 2);
+    time += 5;
+    await restart();
+    final again = await provider(peer, restore: true);
+    expect(
+        (await RecordingManifest.seal(offline.sessions.single)).digest, digest);
+    expect(await again.uploadOfflineSession(file.filename), true);
+    expect(dispatches, 3);
+    expect(credits, 1);
+    expect(offline.sessions.single.source, file.source);
+  });
+
+  test('interrupted receipts reconcile across three boots and fresh sessions',
+      () async {
+    var admissions = 0;
+    final requests = <int>[];
+    final operations = <String>{};
+    final accepted = <int, String>{};
+    Future<http.Response> sender(
+        Grant grant, String route, Map body, String operation) async {
+      if (body['reason'] == 'disconnect') return reply({'success': true});
+      if (route == 'auth') {
+        admissions++;
+        if (accepted.length == 2) {
+          return reply({
+            'success': true,
+            'offline_mode': true,
+            'complete': true,
+            'placement_counts': {'AAA': 51},
+            'too_far_region': 0,
+            'rejected': 0
+          });
+        }
+        return reply({
+          'success': true,
+          'offline_mode': true,
+          'session_id': 'offline-20261217-000$admissions',
+          'tx_allowed': false,
+          'rx_allowed': true,
+          'expires_at': time + 300
+        });
+      }
+      expect(body['session_id'], 'offline-20261217-000$admissions');
+      expect(operations.add(operation), true);
+      final index = body['chunk'] as int;
+      final data = body['data'] as String;
+      requests.add(index);
+      expect(accepted.putIfAbsent(index, () => data), data);
+      if (admissions == 1) throw TimeoutException('lost acknowledgement');
+      return reply({
+        'success': true,
+        'expires_at': time + 300,
+        if (accepted.length == 2) 'complete': true,
+        'placement_counts': {'AAA': (jsonDecode(data) as List).length},
+        'too_far_region': 0,
+        'rejected': 0
+      });
+    }
+
+    final app = await provider(sender);
+    app.verificationPrompt = (_, __, ___) async => null;
+    await offline.saveSession(
+        List.generate(51, (i) => {'type': 'RX', 'seq': i}),
+        devicePublicKey: 'ab' * 32);
+    final file = offline.sessions.single;
+    expect(await app.uploadOfflineSession(file.filename), false);
+    await restart();
+    time += 300;
+    final next = await provider(sender, restore: true);
+    recordingDisk.interruptBefore = (row) => row['uploaded'] == true;
+    expect(await next.uploadOfflineSessionWithAuth(file.filename),
+        OfflineUploadResult.storageError);
+    expect(offline.sessions.single.delivery['receipts'].keys, ['0']);
+    await restart();
+    time += 300;
+    final last = await provider(sender, restore: true);
+    expect(await last.uploadOfflineSession(file.filename), true);
+    expect(requests, [0, 0, 1]);
+    expect(accepted.length, 2);
+    expect(offline.sessions.single.placementCounts, {'AAA': 51});
+    expect(offline.sessions.single.source, file.source);
+  });
+
+  test(
+      'first admission stopped before dispatch uses the persisted signed operation',
+      () async {
+    var calls = 0;
+    late String frozen;
+    Future<http.Response> peer(
+        Grant grant, String route, Map body, String op) async {
+      calls++;
+      final proof = body['recording'];
+      final binding = proof['binding'];
+      final operation = binding['operation'];
+      final challenge = binding['challenge'];
+      if (op != operation['op_id'] ||
+          challenge['expires_at'] <= time ||
+          challenge['install_id_or_empty'] != grant.installId ||
+          challenge['generation'] != grant.generation ||
+          challenge['requested_scope'] != 'mapping' ||
+          operation['manifest_hash'] != body['manifest_hash'] ||
+          operation['recording_id'] != body['recording_id'] ||
+          operation['recording_key_thumbprint'] !=
+              PublicJwk.fromJson(proof['jwk']).thumbprint ||
+          grant.provider.wire != challenge['provider'] ||
+          binding['request_key_thumbprint'] !=
+              PublicJwk.fromJson(keys[grant.keyAlias]!.cast()).thumbprint) {
+        return denial(AuthStatus.proofInvalid);
+      }
+      final evidence = authControlBytes({
+        ...Map<String, Object>.from(challenge),
+        'operation_hash': authDigest(authControlBytes(operation)),
+        'request_key_thumbprint': binding['request_key_thumbprint'],
+      });
+      final control = RecordingManifest.finalControl(
+          proof['opening'], (proof['chunks'] as List).cast<RecordingFields>());
+      if (!FixtureSigner.valid(proof['jwk'], evidence, binding['signature']) ||
+          !FixtureSigner.valid(proof['jwk'], authControlBytes(proof['opening']),
+              proof['opening_signature']) ||
+          !FixtureSigner.valid(
+              proof['jwk'], authControlBytes(control), proof['signature']) ||
+          body['manifest_hash'] != authDigest(authControlBytes(control)) ||
+          jsonEncode(body) != frozen) {
+        return denial(AuthStatus.proofInvalid);
+      }
+      return reply({
+        'success': true,
+        'offline_mode': true,
+        'complete': true,
+        'placement_counts': {'AAA': 1},
+        'too_far_region': 0,
+        'rejected': 0
+      });
+    }
+
+    final app = await provider(peer);
+    await offline.saveSession([
+      {'type': 'RX'}
+    ], devicePublicKey: 'ab' * 32);
+    final name = offline.sessions.single.filename;
+    recordingDisk.interruptAfter =
+        (row) => row['deliveryV1']?['admission'] != null;
+    expect(await app.uploadOfflineSessionWithAuth(name),
+        OfflineUploadResult.storageError);
+    expect(calls, 0);
+    frozen = jsonDecode((await recordingDisk.read())!.last)['deliveryV1']
+        ['admission']['body'];
+    time += 11;
+    await restart();
+    final retry = await provider(peer, restore: true);
+    expect(await retry.uploadOfflineSession(name), true);
+    expect(calls, 1);
+  });
+
+  test('changed timestamp retries the exact uncertain first operation',
+      () async {
+    final sent = <String>[];
+    Future<http.Response> peer(
+        Grant grant, String leg, Map body, String op) async {
+      sent.add(jsonEncode([op, body]));
+      if (sent.length == 1) throw TimeoutException('uncommitted');
+      if (body['recording']['binding']['operation']['op_id'] != op) {
+        return denial(AuthStatus.proofInvalid);
+      }
+      return reply({
+        'success': true,
+        'offline_mode': true,
+        'complete': true,
+        'placement_counts': {'ZZZ': 1},
+        'too_far_region': 0,
+        'rejected': 0
+      });
+    }
+
+    final app = await provider(peer);
+    app.verificationPrompt = (_, __, ___) async => null;
+    await offline.saveSession([
+      {'type': 'RX'}
+    ], devicePublicKey: 'ab' * 32);
+    final name = offline.sessions.single.filename;
+    expect(await app.uploadOfflineSession(name), false);
+    time += 12;
+    await restart();
+    final retry = await provider(peer, restore: true);
+    retry.verificationPrompt = (_, __, ___) async => null;
+    expect(await retry.uploadOfflineSession(name), true);
+    expect(sent[0], sent[1]);
+  });
+
   test('failed binding checkpoint sends nothing until Retry save and Upload',
       () async {
-    final disk = _DriveDisk();
     SharedPreferences.setMockInitialValues({});
-    SharedPreferencesStorePlatform.instance = disk;
     var sends = 0;
     final app = await provider((_, __, body, op) async {
       sends++;
@@ -3111,11 +3825,11 @@ void main() {
       {'type': 'RX'}
     ], devicePublicKey: 'ab' * 32);
     final file = offline.sessions.single;
-    disk.refuse = true;
+    recordingDisk.refuse = true;
     expect(await app.uploadOfflineSessionWithAuth(file.filename),
         OfflineUploadResult.storageError);
     expect(sends, 0);
-    disk.refuse = false;
+    recordingDisk.refuse = false;
     await offline.retryPendingSave();
     expect(sends, 0);
     expect(await app.uploadOfflineSession(file.filename), true);
@@ -3124,14 +3838,12 @@ void main() {
 
   test('a previous failed snapshot cannot acknowledge a different buffer',
       () async {
-    final disk = _DriveDisk();
     SharedPreferences.setMockInitialValues({});
-    SharedPreferencesStorePlatform.instance = disk;
     final app = await provider((_, __, ___, ____) async => fail('offline'),
         connected: true, recording: true, restore: true);
     await fixtureRx(app.recordingQueue, 1);
     final old = offline.sessions.single;
-    disk.refuse = true;
+    recordingDisk.refuse = true;
     await expectLater(
         offline.updateCurrentSession([
           ...app.recordingQueue.getOfflinePingsSnapshot(),

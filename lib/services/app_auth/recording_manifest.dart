@@ -122,9 +122,10 @@ class RecordingManifest {
     return {
       'stage': 'reserved',
       'id': mappingOperationId(),
-      if (auth != null &&
-          auth.current &&
-          (registered || state?.pendingOperation == null))
+      // A timed-out first enrollment can still be pending. The native
+      // opening check reads the enrolled state at signing time. Reserving
+      // this separate alias never changes the installation operation.
+      if (auth != null && auth.current)
         'alias': registered
             ? state!.requestKeyAlias
             : NativeKeyAlias.reserve(

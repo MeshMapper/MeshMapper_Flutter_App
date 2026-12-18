@@ -27,18 +27,96 @@ class LiveBatchJournal {
   Map<String, dynamic>? _entry;
   List<ApiQueueItem>? items;
 
+  Future<void> _tail = Future.value();
+  bool get conflicted => _entry?['conflict'] == true;
+
+  Future<T> _serial<T>(Future<T> Function() action) {
+    final result = _tail.then((_) => action());
+    _tail = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
+  // Keep a decision in memory as well as in the journal. A failed source
+  // deletion must never put an acknowledged operation back on the wire.
+  Future<void> _decide(Map<String, dynamic> entry) async {
+    _entry = entry;
+    items = null;
+    final box = await _open();
+    await box.put(owner, jsonEncode(entry));
+    await box.flush();
+  }
+
+  static String _digest(ApiQueueItem row) =>
+      authDigest(utf8.encode(jsonEncode(row.toApiJson())));
+
+  Future<void> _finish(Box<ApiQueueItem> rows, Map<String, dynamic> entry,
+      [Future<void> Function(bool)? interrupt]) async {
+    final keys = <dynamic>{};
+    for (final pair in entry['remove'] as List) {
+      final item = rows.get(pair[0]);
+      if (item != null) {
+        if (_digest(item) != pair[1]) throw const OfflineSaveException();
+        keys.add(pair[0]);
+      }
+    }
+    await interrupt?.call(false);
+    await rows.deleteAll(keys);
+    await rows.flush();
+    await interrupt?.call(true);
+    await clear(owner);
+    _entry = null;
+    items = null;
+  }
+
+  Future<void> settle(Box<ApiQueueItem> rows) => _serial(() async {
+        final entry = _entry;
+        if (entry == null || !entry.containsKey('remove') && !conflicted) {
+          return;
+        }
+        await _decide(entry);
+        if (!conflicted) await _finish(rows, entry);
+      });
+
+  Future<void> cancel(Future<void> Function(bool)? interrupt) {
+    // Snapshot synchronously. A later enqueue belongs to the next batch.
+    final remove = [
+      for (final item in source.values) [item.key, _digest(item)]
+    ];
+    return _serial(() async {
+      final decision = <String, dynamic>{
+        'owner': owner,
+        'session': session,
+        'audience': ServerConfig.siteUrl,
+        'cancelled': true,
+        'remove': remove,
+      };
+      await source.flush();
+      await _decide(decision);
+      await _finish(source, decision, interrupt);
+    });
+  }
+
+  Future<void> quarantine() => _serial(() async {
+        await _decide({..._entry!, 'conflict': true});
+      });
+
   Future<void> recover() async {
     final box = await _open();
     final text = box.get(owner);
     if (text == null) return;
     final entry = authJsonObject(text).cast<String, dynamic>();
+    if (entry['owner'] != owner || entry['audience'] != ServerConfig.siteUrl) {
+      throw const OfflineSaveException();
+    }
+    if (entry['cancelled'] == true) {
+      await _finish(source, entry);
+      return;
+    }
     final body = entry['body'] as String;
     final request = authJsonObject(body);
     final keys = entry['keys'] as List;
     final data = request['data'] as List;
-    if (entry['owner'] != owner ||
-        entry['audience'] != ServerConfig.siteUrl ||
-        authDigest(utf8.encode(body)) != entry['digest'] ||
+    if (authDigest(utf8.encode(body)) != entry['digest'] ||
         request['action'] != 'batch' ||
         data.length != keys.length ||
         keys.isEmpty ||
@@ -48,6 +126,10 @@ class LiveBatchJournal {
       throw const OfflineSaveException();
     }
     authDecodeBase64Url(entry['op'], length: 16);
+    if (entry['conflict'] == true) {
+      _entry = entry;
+      return;
+    }
     final found = <ApiQueueItem>[];
     for (var i = 0; i < keys.length; i++) {
       final item = source.get(keys[i]);
@@ -71,47 +153,57 @@ class LiveBatchJournal {
   }
 
   Future<Map<String, dynamic>> freeze(
-      Map<String, dynamic> payload, List<ApiQueueItem> selected) async {
-    if (payload['session_id'] != session ||
-        selected.any((row) => !row.isInBox)) {
-      throw const OfflineSaveException();
-    }
-    if (_entry == null) {
-      final body = jsonEncode(payload);
-      final entry = <String, dynamic>{
-        'owner': owner,
-        'audience': ServerConfig.siteUrl,
-        'session': session,
-        'body': body,
-        'digest': authDigest(utf8.encode(body)),
-        'op': payload['batch_id'],
-        'keys': [for (final row in selected) row.key],
-      };
-      final box = await _open();
-      if (box.containsKey(owner)) throw const OfflineSaveException();
-      await source.flush();
-      await box.put(owner, jsonEncode(entry));
-      await box.flush();
-      _entry = entry;
-      items = selected;
-    }
-    final saved = authJsonObject(_entry!['body']).cast<String, dynamic>();
-    if (jsonEncode(payload['data']) != jsonEncode(saved['data'])) {
-      throw const OfflineSaveException();
-    }
-    return saved;
-  }
+          Map<String, dynamic> payload, List<ApiQueueItem> selected) =>
+      _serial(() async {
+        if (conflicted ||
+            _entry?.containsKey('remove') == true ||
+            payload['session_id'] != session ||
+            selected.any((row) => !row.isInBox)) {
+          throw const OfflineSaveException();
+        }
+        if (_entry == null) {
+          final body = jsonEncode(payload);
+          final entry = <String, dynamic>{
+            'owner': owner,
+            'audience': ServerConfig.siteUrl,
+            'session': session,
+            'body': body,
+            'digest': authDigest(utf8.encode(body)),
+            'op': payload['batch_id'],
+            'keys': [for (final row in selected) row.key],
+          };
+          final box = await _open();
+          if (box.containsKey(owner)) throw const OfflineSaveException();
+          await source.flush();
+          await box.put(owner, jsonEncode(entry));
+          await box.flush();
+          _entry = entry;
+          items = selected;
+        }
+        final saved = authJsonObject(_entry!['body']).cast<String, dynamic>();
+        if (jsonEncode(payload['data']) != jsonEncode(saved['data'])) {
+          throw const OfflineSaveException();
+        }
+        return saved;
+      });
 
-  Future<void> acknowledge() async {
-    final entry = _entry!;
-    final box = await _open();
-    if (box.get(owner) != jsonEncode(entry)) throw const OfflineSaveException();
-    await box.put(owner, jsonEncode({...entry, 'accepted': true}));
-    await box.flush();
-    await source.deleteAll(entry['keys']);
-    await source.flush();
-    await clear(owner);
-    items = null;
-    _entry = null;
-  }
+  Future<void> acknowledge() => _serial(() async {
+        final entry = _entry!;
+        final box = await _open();
+        if (box.get(owner) != jsonEncode(entry)) {
+          throw const OfflineSaveException();
+        }
+        final data = authJsonObject(entry['body'])['data'] as List;
+        final keys = entry['keys'] as List;
+        final accepted = {
+          ...entry,
+          'accepted': true,
+          'remove': [
+            for (var i = 0; i < keys.length; i++)
+              [keys[i], authDigest(utf8.encode(jsonEncode(data[i])))]
+          ]
+        };
+        await _decide(accepted);
+        await _finish(source, accepted);
+      });
 }

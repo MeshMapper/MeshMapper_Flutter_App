@@ -4,8 +4,6 @@ import 'dart:io';
 import 'package:mesh_mapper/services/app_auth/models.dart';
 import 'package:mesh_mapper/services/app_auth/recording_manifest.dart';
 import 'package:mesh_mapper/services/server_config.dart';
-// ignore: depend_on_referenced_packages
-import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
 import 'package:mesh_mapper/models/api_queue_item.dart';
@@ -15,17 +13,7 @@ import 'package:mesh_mapper/services/offline_session_export.dart';
 import 'package:mesh_mapper/services/offline_session_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-class _Disk extends InMemorySharedPreferencesStore {
-  _Disk() : super.empty();
-  bool failBefore = false;
-  bool failAfter = false;
-  @override
-  Future<bool> setValue(String type, String key, Object value) async {
-    if (failBefore) return false;
-    final written = await super.setValue(type, key, value);
-    return written && !failAfter;
-  }
-}
+import 'recording_disk.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -42,7 +30,18 @@ void main() {
       devicePublicKey: 'AB' * 32,
       deviceName: 'Old');
 
-  tearDown(ServerConfig.useLive);
+  late Directory dir;
+  setUp(() async {
+    dir = await Directory.systemTemp.createTemp('recordings-');
+    Hive.init(dir.path);
+  });
+  tearDown(() async {
+    ServerConfig.useLive();
+    await Hive.close();
+    await dir.delete(recursive: true);
+  });
+  OfflineSessionService mobile() =>
+      OfflineSessionService.mobile(() => null, journal: RecordingDisk(dir));
 
   test('frozen controls use the original UTF-8 array bytes and LF boundaries',
       () {
@@ -62,6 +61,20 @@ void main() {
       final control = RecordingManifest.finalControl(file['opening'], chunks);
       expect(utf8.decode(authControlBytes(control)), example['final_json']);
       expect(authDigest(authControlBytes(control)), example['manifest_hash']);
+      if (kind == 'local') {
+        expect(
+            FixtureSigner.valid(file['jwk'], authControlBytes(file['opening']),
+                file['opening_signature']),
+            true);
+        expect(
+            FixtureSigner.valid(
+                file['jwk'], authControlBytes(control), file['signature']),
+            true);
+        expect(
+            FixtureSigner.valid(file['jwk'], utf8.encode(example['statement']),
+                file['binding']['signature']),
+            true);
+      }
     }
     expect(() => RecordingManifest.rows(r'[{"type":"RX","ty\u0070e":"TX"}]'),
         throwsFormatException);
@@ -71,11 +84,8 @@ void main() {
     test(
         'forced_upgrade_twice remains atomic when interrupted after commit=$after',
         () async {
-      final disk = _Disk();
       Future<OfflineSessionService> restart() async {
-        SharedPreferences.setMockInitialValues({});
-        SharedPreferencesStorePlatform.instance = disk;
-        final app = OfflineSessionService.mobile(() => null);
+        final app = mobile();
         await app.init();
         return app;
       }
@@ -99,15 +109,30 @@ void main() {
         jsonEncode({...old.toJson(), 'server': 'DEV', 'unrecognized': true}),
         '{damaged',
       ];
-      await disk.setValue('StringList', 'flutter.offline_sessions', raw);
-      disk.failBefore = !after;
-      disk.failAfter = after;
+      SharedPreferences.setMockInitialValues({'offline_sessions': raw});
+      // Force an OS write failure either before the first rename, or after
+      // the first rename but before replacing the prior backup copy.
+      final block =
+          Directory('${dir.path}/${after ? 'mirror' : 'recordings'}.next');
+      await block.create();
       await expectLater(restart(), throwsA(isA<OfflineSaveException>()));
-      final interim = (await disk.getAll())['flutter.offline_sessions'] as List;
-      if (!after) expect(interim, raw);
-      final committed = after ? jsonDecode(interim[1])['recordingV1'] : null;
-      disk.failBefore = disk.failAfter = false;
+      expect(
+          (await SharedPreferences.getInstance())
+              .getStringList('offline_sessions'),
+          raw);
+      final firstFile = File('${dir.path}/recordings');
+      expect(await firstFile.exists(), after);
+      final committed = after
+          ? jsonDecode(jsonDecode(
+                  (await firstFile.readAsString()).split('\n').last)['rows']
+              [1])['recordingV1']
+          : null;
+      await block.delete();
       final saved = await restart();
+      expect(
+          (await SharedPreferences.getInstance())
+              .getStringList('offline_sessions'),
+          ['{"offline_format":1}']);
       final first = await RecordingManifest.seal(saved.getSession('old.json')!);
       expect(first.kind, 'legacy');
       expect(first.opening['ver'], 'UNKNOWN');
@@ -125,25 +150,30 @@ void main() {
       expect(latest.sessions.single.source, second.file);
       ServerConfig.useLive();
       expect(latest.getSession('old.json')!.source, first.file);
-      final rows = (await disk.getAll())['flutter.offline_sessions'] as List;
+      final disk = RecordingDisk(dir);
+      final rows = (await disk.read())!;
       expect(rows, containsAll(raw.skip(2)));
-      await disk.setValue('StringList', 'flutter.offline_sessions', [
+      await disk.write([
         ...rows,
         jsonEncode({...old.toJson(), 'filename': 'late.json'})
       ]);
       expect((await restart()).getSession('late.json')!.source, isNull);
+      await firstFile.writeAsString('damaged', flush: true);
+      expect((await restart()).getSession('old.json')!.source, first.file);
+      expect(await firstFile.readAsString(),
+          await File('${dir.path}/mirror').readAsString());
     });
   }
 
   test('locked credentials retain an export without minting legacy evidence',
       () async {
     SharedPreferences.setMockInitialValues({});
-    final saved = OfflineSessionService.mobile(() => null);
+    final saved = mobile();
     await saved.init();
     await saved.saveSession([
       {'type': 'RX'}
     ], devicePublicKey: 'AB' * 32);
-    final restarted = OfflineSessionService.mobile(() => null);
+    final restarted = mobile();
     await restarted.init();
     expect(restarted.sessions.single.migrated, false);
     expect(restarted.sessions.single.source!['alias'], isNull);
@@ -179,17 +209,90 @@ void main() {
     expect(queue.queueSize, 0);
   });
 
-  test('process_killed_mid_chunk retains the complete source', () async {
+  test('mobile recordings reject destructive prefix edits', () async {
     SharedPreferences.setMockInitialValues({
       'offline_sessions': [jsonEncode(old.toJson())]
     });
-    final service = OfflineSessionService.mobile(() => null);
+    final service = mobile();
     await service.init();
     await expectLater(service.removeProcessedPings(old.filename, 1),
         throwsA(isA<OfflineSessionChanged>()));
-    final after = OfflineSessionService.mobile(() => null);
+    final after = mobile();
     await after.init();
     expect(after.sessions.single.data, old.data);
+  });
+
+  test('unfamiliar format fences migration without blocking old drives',
+      () async {
+    final future = jsonEncode({'offline_format': 2, 'future': true});
+    SharedPreferences.setMockInitialValues({
+      'offline_sessions': [future, jsonEncode(old.toJson())]
+    });
+    final service = mobile();
+    await service.init();
+    expect(service.sessions.single.data, old.data);
+    expect(service.sessions.single.migrated, false);
+    await service.saveSession([
+      {'type': 'RX'}
+    ]);
+    expect(service.sessionCount, 2);
+    expect(await RecordingDisk(dir).read(), contains(future));
+  });
+
+  test(
+      'a later preference file cannot replace or be erased by a committed journal',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      'offline_sessions': [jsonEncode(old.toJson())]
+    });
+    final first = mobile();
+    await first.init();
+    final later = [
+      '{"offline_format":9}',
+      jsonEncode({...old.toJson(), 'filename': 'other.json'})
+    ];
+    SharedPreferences.setMockInitialValues({'offline_sessions': later});
+    final next = mobile();
+    await next.init();
+    expect(next.sessions.single.source, first.sessions.single.source);
+    expect(
+        (await SharedPreferences.getInstance())
+            .getStringList('offline_sessions'),
+        later);
+  });
+
+  test('preferences replaced during the first flush survive cleanup', () async {
+    SharedPreferences.setMockInitialValues({
+      'offline_sessions': [jsonEncode(old.toJson())]
+    });
+    final later = [
+      jsonEncode({...old.toJson(), 'filename': 'later.json'})
+    ];
+    final disk = RecordingDisk(dir)
+      ..interruptAfter = (_) {
+        SharedPreferences.setMockInitialValues({'offline_sessions': later});
+        return false;
+      };
+    final first = OfflineSessionService.mobile(() => null, journal: disk);
+    await first.init();
+    expect(first.sessions.single.filename, old.filename);
+    expect(
+        (await SharedPreferences.getInstance())
+            .getStringList('offline_sessions'),
+        later);
+  });
+
+  test('an ambiguous escaped format marker fences legacy classification',
+      () async {
+    const opaque = r'{"offline_\u0066ormat":7,"offline_\u0066ormat":8}';
+    SharedPreferences.setMockInitialValues({
+      'offline_sessions': [opaque, jsonEncode(old.toJson())]
+    });
+    final app = mobile();
+    await app.init();
+    expect(app.sessions.single.migrated, false);
+    expect(app.sessions.single.localOnly, true);
+    expect(await RecordingDisk(dir).read(), contains(opaque));
   });
 
   test('unrelated saves preserve opaque and malformed entries verbatim',

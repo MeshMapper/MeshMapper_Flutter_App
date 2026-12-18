@@ -111,28 +111,61 @@ class RecordingUpload {
       state['binding'] = binding;
       op = binding['operation']['op_id'];
     }
+    // The server consumes a new statement only with its own operation.
+    // A saved request can have stopped either side of the network write.
+    // While its challenge is live, replay this exact first admission for
+    // this owner. A later admission presents the historic proof with fresh
+    // coordinates to look up the previously committed receipt.
+    String? retry;
+    if (!register &&
+        !rejected &&
+        binding != null &&
+        state['confirmed'] != true &&
+        old?['owner'] == _owner(grant) &&
+        old['op'] == binding['operation']['op_id'] &&
+        binding['challenge']['expires_at'] > auth.nowSeconds) {
+      retry = old['body'] as String?;
+      if (retry == null || authDigest(utf8.encode(retry)) != old['digest']) {
+        throw const FormatException();
+      }
+      register = authJsonObject(retry)['reason'] == 'register';
+    }
+    final frozen = retry == null ? null : authJsonObject(retry);
     final opening = file.opening;
     final body = <String, dynamic>{
       'reason': register ? 'register' : 'connect',
-      if (register) ...{'contact_uri': session.contactUri, 'iata': iata} else
+      if (register) ...{
+        'contact_uri': session.contactUri,
+        'iata': frozen?['iata'] ?? iata
+      } else
         'public_key': opening['public_key'],
       for (final key in ['who', 'ver', 'model', 'power', 'radio_freq'])
         if (opening.containsKey(key)) key: opening[key],
       if (opening.containsKey('power_dbm'))
         'power_dbm': int.parse("${opening['power_dbm']}"),
       'offline_mode': true,
-      'coords': coords,
-      'uploader_ver': version,
+      'coords': frozen?['coords'] ?? coords,
+      'uploader_ver': frozen?['uploader_ver'] ?? version,
       'recording_id': file.id,
       'manifest_hash': file.digest,
       'recording': file.evidence(binding)
     };
-    final hash = authDigest(utf8.encode(jsonEncode(body)));
+    final text = jsonEncode(body);
+    if (retry != null && text != retry) throw const FormatException();
+    final hash = authDigest(utf8.encode(text));
     if (old != null && old['owner'] == _owner(grant) && old['digest'] == hash) {
       op = old['op'];
       authDecodeBase64Url(op, length: 16);
     }
-    state['admission'] = {'op': op, 'owner': _owner(grant), 'digest': hash};
+    state['admission'] = {
+      'op': op,
+      'owner': _owner(grant),
+      'digest': hash,
+      if (binding != null &&
+          state['confirmed'] != true &&
+          op == binding['operation']['op_id'])
+        'body': text,
+    };
     await _save(state);
     final RecordingFields result;
     try {

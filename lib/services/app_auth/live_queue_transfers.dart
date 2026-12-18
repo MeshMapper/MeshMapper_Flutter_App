@@ -66,7 +66,9 @@ class LiveQueueTransfers {
           await Hive.openBox<ApiQueueItem>('live_$prior', crashRecovery: false);
       if (source.isEmpty) continue;
       final session = saved['session'] as String;
-      await LiveBatchJournal(prior, session, source).recover();
+      final batch = LiveBatchJournal(prior, session, source);
+      await batch.recover();
+      if (batch.conflicted) continue;
       if (!current()) throw const OfflineSaveException();
       await stage(
           prior,
@@ -314,26 +316,9 @@ class LiveQueueTransfers {
     final rows = (marker['rows'] as List).cast<Map<String, dynamic>>();
     final meta = marker['metadata'] as Map;
     destination.holdTransfer(id);
-    if (rows.isNotEmpty) {
-      await destination.saveSession(rows,
-          transferId: id,
-          transferOwner: owner,
-          reservation: marker['reservation'],
-          transferTime: DateTime.parse(marker['created']),
-          devicePublicKey: meta['devicePublicKey'],
-          deviceName: meta['deviceName'],
-          contactUri: meta['contactUri'],
-          radioConfig: meta['radioConfig'],
-          deviceModel: meta['deviceModel'],
-          powerLevel: meta['powerLevel'],
-          appVersion: meta['appVersion']);
-    }
-    checkCurrent();
-    await beforeAck?.call();
-    checkCurrent();
     final source =
         await Hive.openBox<ApiQueueItem>('live_$owner', crashRecovery: false);
-    final keys = <dynamic>[];
+    final keys = <dynamic>{};
     final untagged = <Map<String, dynamic>>[];
     for (final pair in marker['source'] as List) {
       final item = source.get(pair[0]);
@@ -348,6 +333,33 @@ class LiveQueueTransfers {
       final actual = untagged.map(jsonEncode).toList()..sort();
       final saved = rows.map(jsonEncode).toList()..sort();
       if (jsonEncode(actual) != jsonEncode(saved)) {
+        throw const OfflineSaveException();
+      }
+    }
+    if (rows.isNotEmpty) {
+      await destination.saveSession(rows,
+          transferId: id,
+          transferOwner: owner,
+          verifiedMarker: keys.length == (marker['source'] as List).length
+              ? authDigest(utf8.encode('$owner\n$contents'))
+              : null,
+          reservation: marker['reservation'],
+          transferTime: DateTime.parse(marker['created']),
+          devicePublicKey: meta['devicePublicKey'],
+          deviceName: meta['deviceName'],
+          contactUri: meta['contactUri'],
+          radioConfig: meta['radioConfig'],
+          deviceModel: meta['deviceModel'],
+          powerLevel: meta['powerLevel'],
+          appVersion: meta['appVersion']);
+    }
+    checkCurrent();
+    await beforeAck?.call();
+    checkCurrent();
+    for (final pair in marker['source'] as List) {
+      final item = source.get(pair[0]);
+      if (keys.contains(pair[0]) &&
+          (item == null || _digest(item) != pair[1])) {
         throw const OfflineSaveException();
       }
     }

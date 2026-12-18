@@ -40,6 +40,7 @@ enum UploadResult {
   unreachable,
   held,
   sessionError,
+  operationConflict,
   nonRetryable
 }
 
@@ -1737,7 +1738,10 @@ class ApiService {
       }
 
       return data;
-    } on GrantFailure {
+    } on GrantFailure catch (failure) {
+      if (failure.status == AuthStatus.operationConflict) {
+        return {'success': false, 'reason': 'operation_conflict'};
+      }
       return {'success': false, 'reason': 'upload_paused'};
     } catch (e) {
       stopwatch.stop();
@@ -2601,6 +2605,9 @@ class ApiService {
       // same field before its first await).
       final sentSessionId = _sessionId;
       final result = await submitWardriveData(pings);
+      if (installation != null && result?['reason'] == 'operation_conflict') {
+        return UploadResult.operationConflict;
+      }
       if (result?['reason'] == 'upload_paused') return UploadResult.held;
 
       if (result == null) {

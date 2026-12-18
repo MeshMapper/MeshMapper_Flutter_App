@@ -1231,6 +1231,25 @@ A signed disconnect clears saved rows only
 after upload or successful preservation. A failed save keeps the original
 records and reports the problem. See TX Wire-Tag for the send journal.
 
+A successful batch records `accepted` and the exact keys and row digests
+to remove, in memory and in the flushed journal, before deleting them. A
+failed deletion keeps that decision. The next upload, disconnect snapshot
+and transfer finish the removal first. Those rows are never sent again and
+never enter a saved recording. A signed `409 operation_conflict` marks the
+batch `conflict`. That queue stops uploading and cannot move into Offline
+Sessions, across restarts and new sessions, until the driver clears it or
+a terminal discard removes the drive.
+
+Clear Queue on a signed queue first waits for writes that began before the
+tap, including a tag row still being written and a memory fallback.
+Captures that arrive later wait for the clear and survive it. The clear
+flushes a `cancelled` decision that lists each key and row digest, deletes
+those rows, then retires the journal entry. A restart between those steps
+replays the decision at the next bind. It replaces a frozen or conflicting
+batch, so no deleted row can be selected again. A transmitted tag still
+waiting for its row is settled without one. Clear refuses during a bind, a
+transfer or a terminal discard.
+
 For a signed disconnect or offline switch, `LiveQueueTransfers` flushes an
 owner-scoped marker in `drive_transfers_v1` before saving a recording. It
 pins the source keys and row digests, original metadata, server and one
@@ -1248,6 +1267,15 @@ discard after any pending save and remove only that drive's transfer IDs.
 Keep the terminal entry until both the live and manual stores are durable.
 On startup hide transferred recordings until the active server's journal
 has been reconciled. Process terminal entries before ordinary transfers.
+
+Source rows are deleted only after both copies of the recording journal
+hold the manual copy. The first signed launch notes the digest of every
+older transfer marker that has no saved opening, in the same commit as the
+recording format fence. Only that exact marker and owner, with every source
+row still present and verified, can create its first manual copy. That copy
+is a legacy recording with `UNKNOWN` for a missing capture version, and
+saving it consumes the exception. A later marker without a signed
+reservation keeps its source rows and stays pending.
 
 A successful signed batch can include a positive `rejected` count for
 invalid tags. Subtract that count from upload credit. With no per-row
@@ -1524,13 +1552,37 @@ Session writes run in order. The list shows only committed drives. A failed peri
 
 A drive being recorded is visible in Settings > Data. Upload and delete stay disabled for that drive until its final save succeeds. Each upload edit checks the exact session it read inside the serialized write. A filename can be reused after deletion, so the filename alone cannot authorize a replacement or acknowledgement.
 
-The mobile store commits a format marker and all eligible old drives
-together in the existing `offline_sessions` list. Only recognized unsigned
+Mobile keeps saved drives in `RecordingJournal`
+(`lib/services/app_auth/recording_journal.dart`), not in preferences, whose
+writes can return before they reach storage. The journal is two files,
+`recordings` and `mirror`, in `offline-drives` under Application Support,
+which device backups include. Keys and grants never enter it. Each write
+stages one complete snapshot with its digest and generation, flushes it,
+renames it over a copy and reads it back, first `recordings`, then
+`mirror`. A write counts only when both copies verify. Until then nothing is
+dispatched, no statement is used and no live source row is deleted. An
+interruption between the two renames leaves the newer snapshot in
+`recordings` and the previous one in `mirror`. Startup takes the newest
+valid copy and repairs the other before use, so a write reported as failed
+can still be the committed state after a restart. If neither copy can be
+read, or the container format is newer, the store stays closed to writes,
+the files are left untouched and the rest of startup continues with an
+error entry. The browser keeps the `offline_sessions` preferences list.
+
+The first mobile launch imports the `offline_sessions` list once. The
+format marker, every eligible old drive and the eligible older transfer
+markers commit in one journal write. Only then is the preferences list
+replaced by the marker alone, and only while it still equals the imported
+list byte for byte. A preferences list that appears after the journal
+exists is never imported and never erased. Only recognized unsigned
 entries present during this upgrade can receive a legacy manifest. Migrate
 the remaining rows of a partial drive and keep prior placement totals.
 An absent capture version becomes `UNKNOWN`. Missing and null destinations
 mean Live, the exact Dev tag means Dev, and other destinations stay local.
-Unrelated saves retain original strings, including unreadable records.
+An entry with an unfamiliar `offline_format`, including a duplicate or
+escaped name, is kept verbatim and fences the migration. It never blocks
+the other drives or startup. Unrelated saves retain original strings,
+including unreadable records.
 
 `RecordingManifest` keeps exact array text, positions, ordered chunk
 hashes and canonical opening and final controls in `recordingV1`. The first
@@ -1544,6 +1596,21 @@ file before sending admission. Preserve it through uncertain replies,
 rotation and restore. A rejected expired challenge can need a new signature.
 Keep the drive for local export if a required statement or key is lost.
 The JSON export contains observation data only and cannot restore proofs.
+
+The server accepts a new statement only with its own operation. `deliveryV1`
+therefore keeps the exact body of a first admission that carries one. Until
+that challenge expires, another Upload from the same installation replays
+those bytes under the same operation, whatever the new time or position,
+including after a stop just before dispatch. After expiry the saved
+statement goes out with fresh coordinates to find a committed receipt, and
+a refusal allows a new signature on a later manual attempt. A 429 or 503
+on the binding challenge stores the server delay with the installation, so
+neither a second tap nor a restart can ask again early.
+
+A first enrollment can still be pending after a timeout when the driver
+chooses Record offline. That drive reserves its own local recording key and
+leaves the pending exchange untouched. The native check for a new local
+opening reads the enrolled state when it signs.
 
 `RecordingUpload` uses current authorization, a current location, the running
 uploader version and the original radio metadata. A companion need not be
@@ -1559,7 +1626,7 @@ path. See `docs/APP_API.md` in the Server repository.
 
 `OfflineSessionService` enables wardriving when the API is unavailable (no network, maintenance mode, etc.). Data accumulates locally and can be uploaded later.
 
-- **Storage**: SharedPreferences with key `offline_sessions` — JSON-encoded list of session objects
+- **Storage**: mobile uses the flushed `RecordingJournal` files described above. The browser uses SharedPreferences with key `offline_sessions`, a JSON-encoded list of session objects
 - **Session Format**: Each session has a filename (`YYYY-MM-DD.json`), creation timestamp, ping count, device info, and the wardrive data payload
 - **Upload**: Sessions can be uploaded from Settings → Data when connectivity is restored
 - **Export**: each session's download button writes its data payload as pretty JSON (`offlineSessionJson`, `lib/services/offline_session_export.dart`) to a temp file named after the session and opens the share sheet (`shareOfflineSession`); web downloads it instead. **Export all**, the last row of the Offline Sessions card (hidden when there are none), shares every session in one sheet, a file each with the same name and JSON (`shareAllOfflineSessions` through the pure `writeOfflineSessionExports`, which encodes off the UI isolate and suffixes a repeated name ` (2)` rather than overwrite it); web downloads each. The row shows a spinner and is disabled while the files are built and the sheet is open. Both pass the tapped row's rect as `sharePositionOrigin` (iPad). Exporting only reads: no session is deleted or marked uploaded, a dismissed sheet is not an error, and a failure shows `Error exporting: ...`. Logged under `[OFFLINE]`.

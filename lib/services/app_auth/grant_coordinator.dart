@@ -320,6 +320,7 @@ class GrantCoordinator extends ChangeNotifier {
   Future<Map<String, dynamic>> bindRecording(Grant grant, String alias,
           String id, String digest, String thumbprint) =>
       _exclusive((epoch) async {
+        _backoff();
         final state = _state;
         if (state == null ||
             !usable(grant) ||
@@ -334,6 +335,7 @@ class GrantCoordinator extends ChangeNotifier {
         });
         await _save(
             epoch, state.checkpoint(journal: state.journal, operation: op));
+        Duration? delay;
         try {
           final challenge = await _client.challenge(op, state.provider,
               state.installId, state.generation, () => _clock(epoch));
@@ -364,9 +366,19 @@ class GrantCoordinator extends ChangeNotifier {
             'request_key_thumbprint': key.jwk.thumbprint,
             'signature': authBase64Url(signature),
           };
+        } on GrantFailure catch (failure) {
+          // Persist the server's delay with the restored state below, so a
+          // retry or restart cannot request another challenge early.
+          if (_transient(failure.status)) delay = failure.retryAfter;
+          rethrow;
         } finally {
           if (current && _epoch == epoch && _state?.pendingOperation == op) {
             await _save(epoch, state);
+            if (delay != null) {
+              final until = _now().add(delay).millisecondsSinceEpoch;
+              await _patch(
+                  epoch, {'retry': max(until, _journal['retry'] as int? ?? 0)});
+            }
           }
         }
       });
