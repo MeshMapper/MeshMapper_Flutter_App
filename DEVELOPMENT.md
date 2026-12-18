@@ -1326,6 +1326,13 @@ signed recovery before resolving ownership. Keep both aliases through a
 changed generation or an unavailable lookup. An unsent optional upgrade
 can be dropped. Discard a tentative App Attest key after a confirmed
 rejection. Retrying invalid platform proof must use that same method.
+An optional upgrade also checks the current account and installation.
+If the server requires sign-in, suspends the account or revokes the
+installation, keep the original key and approval. Account settings can
+request fresh browser authorization from the same owner after review.
+Keep uploads, replacement and key rotation paused until the server
+accepts that proof. Read the saved refusal alongside `retryUpgrade`
+when reopening an existing checkpoint.
 
 Always call `requireGrant` for the requested scope. Heartbeat and batch sends
 share a renewal with manual retry for the same server, authority epoch and

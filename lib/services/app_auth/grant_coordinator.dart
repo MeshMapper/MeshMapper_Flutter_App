@@ -124,23 +124,34 @@ class GrantCoordinator extends ChangeNotifier {
   bool get needsRecovery =>
       _state?.pendingOperation != null && !awaitingConsent;
 
-  /// A held personal approval can outlive its portal session. Keep the
-  /// restriction visible while requesting fresh proof from the same owner.
-  /// Failed platform upgrades must continue with the original verifier.
+  // The v1 marker identifies the attempted upgrade. Its saved refusal
+  // determines whether the server needs the owner or the platform again.
+  bool get _upgradeHeld => _journal['retryUpgrade'] == 1;
+
+  bool get canManageApplication =>
+      personal &&
+      hasApplication &&
+      _state?.pendingOperation == null &&
+      !_upgradeHeld &&
+      {null, AuthStatus.approvalPending, AuthStatus.signInRequired}
+          .contains(_hold);
+
+  /// A held personal approval can outlive its portal session. An upgrade
+  /// can also fail the server's checks on the existing installation and
+  /// account. Only the same owner may present that approval again.
   bool get requiresReauthentication =>
       personal &&
       hasApplication &&
       _state?.pendingOperation == null &&
-      _journal['retryUpgrade'] != 1 &&
       switch (_hold) {
         AuthStatus.signInRequired ||
         AuthStatus.accountSuspended ||
         AuthStatus.installRevoked =>
-          true,
+          !_upgradeHeld || enrolled && _state!.approvalId != null,
         AuthStatus.updateRequired ||
         AuthStatus.buildBlocked ||
         AuthStatus.proofInvalid =>
-          !_sessionMatches,
+          !_upgradeHeld && !_sessionMatches,
         _ => false,
       };
 
@@ -410,7 +421,7 @@ class GrantCoordinator extends ChangeNotifier {
     _backoff();
     if (awaitingConsent) throw const GrantFailure(AuthStatus.signInRequired);
     final held = _hold;
-    if (manual && _journal['retryUpgrade'] == 1) rotate = true;
+    if (manual && _upgradeHeld) rotate = true;
     if (held != null) {
       // Recovery resolves an already-authorized operation. It cannot
       // substitute for a new browser decision or an administrator review.
@@ -510,11 +521,7 @@ class GrantCoordinator extends ChangeNotifier {
         final initial = purpose == AuthPurpose.portalConsent;
         final rotating = purpose == AuthPurpose.rotate;
         final returning = purpose == AuthPurpose.portalReauth;
-        final canManage = personal &&
-            hasApplication &&
-            _journal['retryUpgrade'] != 1 &&
-            {null, AuthStatus.approvalPending, AuthStatus.signInRequired}
-                .contains(_hold);
+        final canManage = canManageApplication;
         final allowed = switch (purpose) {
           AuthPurpose.portalConsent => _canApply,
           AuthPurpose.portalReauth =>
@@ -717,6 +724,9 @@ class GrantCoordinator extends ChangeNotifier {
       }
       return;
     }
+    // A refused upgrade already invalidated its grant. A later mapping
+    // status cannot turn a platform refusal into a browser sign-in.
+    if (_upgradeHeld) return;
     _grant = null;
     await _patch(epoch, {'hold': failure.status.name});
   }

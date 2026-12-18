@@ -1864,24 +1864,179 @@ void main() {
     });
   }
 
-  test('invalid platform upgrade cannot switch to browser after portal logout',
-      () async {
+  Future<Grant> refusedUpgrade(AuthPlatform target, AuthStatus refusal) async {
     personalBuild = true;
-    platform = AuthPlatform.ios;
+    platform = target;
     await restart();
     await coordinator.beginConsent(AuthPurpose.portalConsent);
     await callback();
-    respond = (_) => denial(AuthStatus.proofInvalid);
+    final original = await require();
+    respond = (_) => denial(refusal);
     await expectLater(coordinator.verifyAgain(rotate: true), failed);
     expect(exchanges.last['purpose'], 'rotate');
-    expect(coordinator.status, AuthStatus.proofInvalid);
-    await signIn(1);
+    expect(exchanges.last['provider'],
+        target == AuthPlatform.ios ? 'app_attest' : 'android_key_attestation');
+    expect(coordinator.usable(original), false);
+    expect(coordinator.status, refusal);
+    // The v1 checkpoint used the same marker for every upgrade refusal.
+    expect(store.state!.journal['retryUpgrade'], 1);
+    expect(store.state!.journal['hold'], refusal.name);
+    expect(coordinator.needsRecovery, false);
+    expect(store.state!.proposedRequestKeyAlias, isNull);
+    expect(store.state!.appleKeyId, isNull);
+    return original;
+  }
+
+  Future<void> expectNoUpgradeBypass() async {
+    expect(coordinator.canConsent, false);
+    await expectLater(require(), failed);
+    await expectLater(
+        coordinator.beginConsent(AuthPurpose.portalConsent), failed);
+    await expectLater(
+        coordinator.beginConsent(AuthPurpose.portalReplace,
+            confirmedReplacement: true),
+        failed);
+    await expectLater(coordinator.beginConsent(AuthPurpose.rotate), failed);
+    await expectLater(coordinator.startFreshInstallation(), failed);
+  }
+
+  for (final target in [AuthPlatform.ios, AuthPlatform.android]) {
+    for (final refusal in [
+      AuthStatus.signInRequired,
+      AuthStatus.installRevoked,
+      AuthStatus.accountSuspended,
+    ]) {
+      test(
+          'optional upgrade on ${target.name} requires same-owner proof after ${refusal.reason}',
+          () async {
+        final original = await refusedUpgrade(target, refusal);
+        await restart();
+        expect(coordinator.status, refusal);
+        await expectNoUpgradeBypass();
+        await expectLater(coordinator.verifyAgain(), failed);
+        await expectLater(coordinator.verifyAgain(rotate: true), failed);
+        expect(exchanges.length, 2);
+        expect(starts.length, 1);
+        expect(coordinator.requiresReauthentication, true);
+        await coordinator.beginConsent(AuthPurpose.portalReauth);
+        expect(starts.last['purpose'], 'portal_reauth');
+        expect(starts.last['approval_id'], approval);
+        expect(starts.last['install_id_or_empty'], original.installId);
+        expect(starts.last['thumbprint'], starts.first['thumbprint']);
+        await expectLater(require(), failed);
+        await callback();
+        expect(exchanges.last['purpose'], 'portal_reauth');
+        expect(coordinator.status, refusal);
+        expect(store.state!.generation, original.generation);
+        await signIn(2);
+        await expectLater(
+            coordinator.beginConsent(AuthPurpose.portalReauth), failed);
+        await expectNoUpgradeBypass();
+        expect(starts.length, 2);
+        await signIn(1);
+        await restart();
+        await expectLater(require(), failed);
+        expect(store.state!.approvalId, approval);
+        expect(store.state!.requestKeyAlias, original.keyAlias);
+        if (refusal == AuthStatus.installRevoked) generation += 2;
+        respond = null;
+        await coordinator.beginConsent(AuthPurpose.portalReauth);
+        await callback();
+        final fresh = await require();
+        expect(exchanges.last['operation']['approval_id'], approval);
+        expect(exchanges.last['jwk'], exchanges.first['jwk']);
+        expect(fresh.keyAlias, original.keyAlias);
+        expect(fresh.installId, original.installId);
+        expect(fresh.credentials.approvalId, approval);
+        expect(fresh.generation, generation);
+        expect(coordinator.status, isNull);
+        expect(exchanges.map((e) => e['purpose']),
+            ['portal_consent', 'rotate', 'portal_reauth', 'portal_reauth']);
+      });
+    }
+
+    for (final refusal in [
+      AuthStatus.proofInvalid,
+      AuthStatus.buildBlocked,
+      AuthStatus.updateRequired,
+    ]) {
+      test(
+          'invalid platform upgrade on ${target.name} cannot switch to browser after ${refusal.reason} and portal logout',
+          () async {
+        await refusedUpgrade(target, refusal);
+        await signIn(1);
+        await restart();
+        expect(coordinator.requiresReauthentication, false);
+        await expectNoUpgradeBypass();
+        await expectLater(
+            coordinator.beginConsent(AuthPurpose.portalReauth), failed);
+        expect(starts.length, 1);
+        expect(exchanges.length, 2);
+        respond = null;
+        final fresh = await coordinator.verifyAgain();
+        expect(
+            fresh.provider,
+            target == AuthPlatform.ios
+                ? AuthProvider.apple
+                : AuthProvider.android);
+        expect(exchanges.last['purpose'], 'rotate');
+      });
+    }
+  }
+
+  test('invalid platform upgrade cannot be reclassified by a later status',
+      () async {
+    await refusedUpgrade(AuthPlatform.ios, AuthStatus.proofInvalid);
+    await coordinator.handleStatus(AuthStatus.signInRequired);
     await restart();
+    expect(coordinator.status, AuthStatus.proofInvalid);
+    await expectNoUpgradeBypass();
     await expectLater(
         coordinator.beginConsent(AuthPurpose.portalReauth), failed);
-    expect(coordinator.canConsent, false);
     expect(starts.length, 1);
   });
+
+  for (final owner in [true, false]) {
+    testWidgets('optional upgrade stored sign-in refusal, same owner=$owner',
+        (tester) async {
+      final app = (await tester.runAsync(() async {
+        await refusedUpgrade(AuthPlatform.ios, AuthStatus.signInRequired);
+        await signIn(owner ? 1 : 2);
+        await restart();
+        return provider((_, __, ___, ____) async => fail('no drive'));
+      }))!;
+      await tester.pumpWidget(ChangeNotifierProvider.value(
+          value: app, child: const MaterialApp(home: AccountSettingsPage())));
+      await tester.pumpAndSettle();
+      final action = find.text('Sign back in for uploads');
+      expect(find.textContaining('Change upload account'), findsNothing);
+      if (!owner) {
+        expect(action, findsNothing);
+        return;
+      }
+      expect(action, findsOneWidget);
+      expect(find.text('Request personal uploads'), findsNothing);
+      expect(find.text('Try again'), findsNothing);
+      await tester.ensureVisible(action);
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      expect(starts.length, 1);
+      await tester.tap(find.text('Continue in browser'));
+      await tester.pumpAndSettle();
+      await tester.runAsync(() => pumpEventQueue());
+      await tester.pumpAndSettle();
+      expect(starts.last['purpose'], 'portal_reauth');
+      expect(starts.last['approval_id'], approval);
+      await tester.runAsync(() async {
+        respond = null;
+        await callback();
+        expect((await require()).credentials.approvalId, approval);
+      });
+      await tester.pumpAndSettle();
+      expect(action, findsNothing);
+      expect(api.sessionId, isNull);
+    });
+  }
 
   test(
       'restoration cannot discard an uncertain replacement or transfer ownership',

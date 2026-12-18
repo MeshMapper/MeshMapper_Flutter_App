@@ -467,8 +467,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
         if (canReturn && appState.isPortalLoggedIn)
           TextButton(onPressed: mayChange ? () => confirm(AuthPurpose.portalReauth) : null,
               child: const Text('Sign back in for uploads')),
-        if (personal && active && !access.needsRecovery && appState.isPortalLoggedIn &&
-            (status == null || status == AuthStatus.signInRequired || status == AuthStatus.approvalPending) &&
+        if (access.canManageApplication && appState.isPortalLoggedIn &&
             access.sameAccount != true)
           TextButton(onPressed: mayChange ? () => confirm(AuthPurpose.portalReplace) : null,
               child: Text(user == null ? 'Change upload account' : 'Change upload account to @$user')),
