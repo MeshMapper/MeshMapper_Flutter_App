@@ -1280,7 +1280,12 @@ TCP, USB and serial connections check access before an online start. Switching
 online and manually uploading a saved drive check it separately. Offline Mode
 can start without the enrollment service. Dismissing a verification prompt
 stops that attempt. A late answer can update credentials but cannot start a
-drive, change modes, drain a queue or submit a recording.
+drive, change modes, drain a queue or submit a recording. The same outage
+and installer actions apply during admission, including registration. Only
+an explicit choice on a new connection can continue as a local recording.
+Go Online stays offline after a refusal. A saved upload keeps its snapshot
+and never starts a new recording. Recheck the connection generation and
+grant authority before publishing Connected and enabling the heartbeat.
 
 `EnrollmentClient` exchanges challenges only with the selected main origin.
 A supported installation proves its key silently. Portal sign-in and linking
@@ -1299,7 +1304,11 @@ reference through logout. A personal sign-out immediately invalidates permission
 to submit. A password change or restoration requires a fresh same-account
 browser flow. Changing accounts requires explicit replacement confirmation.
 A pending application can be checked with the same key. No sign-in or approval
-automatically submits a saved drive.
+automatically submits a saved drive. A rejected browser code leaves the
+confirmed account intact. The saved numeric owner ID guides the account
+controls, while the server checks ownership. A suspended owner can retry
+the same-account authorization after review. A different account can only
+request a replacement through a separate confirmation.
 
 The v1 record's optional `journal` saves the in-flight challenge, bounded exact
 exchange envelope, retry deadline and application metadata alongside both key
@@ -1309,14 +1318,23 @@ an uncommitted exchange can retry its original envelope within the challenge
 lifetime. Keep the confirmed generation until the result commits. Both platforms
 support read-only `readRequestKey`. A confirmed missing registered key requires
 fresh enrollment. Locking the device or losing a network response cannot
-replace a key.
+replace a key. An exact replay can race a commit and receive a refusal
+because the first request consumed its challenge. Probe again with a fresh
+signed recovery before resolving ownership. Keep both aliases through a
+changed generation or an unavailable lookup. An unsent optional upgrade
+can be dropped. Discard a tentative App Attest key after a confirmed
+rejection. Retrying invalid platform proof must use that same method.
 
 Always call `requireGrant` for the requested scope. Heartbeat and batch sends
-share a renewal, bounded by both grant and evidence expiry. Renewal leaves
+share a renewal with manual retry for the same server, authority epoch and
+credential generation. Check each requested scope separately. Both grant
+expiry and evidence expiry bound the result. Renewal leaves
 the live session, counter and transmit expiry unchanged. Pass the exact grant
 to `handleStatus` so a late refusal cannot evict its successor. Respect retry
 delays. A revoked installation stays paused until explicit retry after review.
-Keep radio denials specific to the affected drive.
+Hard denials invalidate the authority epoch immediately. A radio refusal
+carries only the affected session for the duration of its notification. A
+separate saved upload cannot stop the live heartbeat.
 
 `MappingAuthorization` receives the mobile signed POST transport separately.
 It checks session ownership and retries an expired grant once with the same
@@ -1360,6 +1378,11 @@ key without generating one. Keep both aliases through an uncertain result.
 Use the proposed key to recover a committed rotation, even if the previous
 key was lost. Only a lost unsupported decision can be recovered with the
 previous key. A platform or network error never authorizes portal fallback.
+When an advanced generation and stale trust context prevent recovery of
+that decision, honor the retry delay. After challenge expiry an explicit
+retry can sign fresh evidence with the retained current key and a new
+proposal. Keep the prior operation, alias and native signing witness until
+the outcome is known, including across repeated attempts.
 
 Commit the new current alias and generation only after server confirmation.
 Retired aliases may resume a saved opening and finalize that recording.

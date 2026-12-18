@@ -103,7 +103,8 @@ class MappingAuthorization {
           ? verificationBackoff(
               response.statusCode, response.headers['retry-after'])
           : null;
-      await auth.handleStatus(status, forGrant: grant, retryAfter: delay);
+      await auth.handleStatus(status,
+          forGrant: grant, retryAfter: delay, sessionId: session);
       throw GrantFailure(status, retryAfter: delay);
     }
     throw unavailable;

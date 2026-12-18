@@ -65,6 +65,9 @@ class GrantCoordinator extends ChangeNotifier {
   final _revision = ServerConfig.revision.value;
   Future<void> _tail = Future.value();
   Future<Grant>? _renewal;
+  (int, String?, int?, AuthProvider?)? _renewing;
+  String? _radioSession;
+  String? get radioSession => _radioSession;
   Future<void>? _pendingWrite;
   bool _missing = false;
   Grant? _grant;
@@ -92,6 +95,12 @@ class GrantCoordinator extends ChangeNotifier {
       _journal['code'] == null &&
       _journal['envelope'] == null;
   String? get accountName => _journal['account'] as String?;
+  bool get sameAccount {
+    final owner = _journal['ownerId'];
+    final signedIn = portal.account;
+    return owner == null || signedIn == null || owner == signedIn.id;
+  }
+
   bool get hasApplication =>
       _state?.approvalId != null || _state?.requestId != null;
   bool get enrolled => _state?.installId != null;
@@ -107,7 +116,8 @@ class GrantCoordinator extends ChangeNotifier {
       _state?.proposedRequestKeyAlias == null &&
       {null, AuthStatus.signInRequired, AuthStatus.approvalPending}
           .contains(_hold);
-  bool get _uncertain => _journal['envelope'] != null;
+  bool get _uncertain =>
+      _journal['envelope'] != null || _journal['recoveryOnly'] == 1;
 
   AuthStatus? get _hold {
     final status = _journal['hold'];
@@ -179,8 +189,9 @@ class GrantCoordinator extends ChangeNotifier {
         _event = unavailable.status;
         throw unavailable;
       } on GrantFailure catch (failure) {
-        _check(epoch);
-        _event = failure.status;
+        // A synchronous refusal invalidates this epoch before persisting its
+        // hold. Preserve the typed refusal for the initiating UI.
+        if (current && epoch == _epoch) _event = failure.status;
         rethrow;
       } catch (_) {
         if (current && _epoch == epoch) _event = unavailable.status;
@@ -234,6 +245,8 @@ class GrantCoordinator extends ChangeNotifier {
         for (final key in [
           'session',
           'account',
+          'ownerId',
+          'retryUpgrade',
           'hold',
           'due',
           'build',
@@ -248,15 +261,37 @@ class GrantCoordinator extends ChangeNotifier {
     }
   }
 
-  Future<Grant> requireGrant(AuthScope scope) async {
+  Future<Grant> requireGrant(AuthScope scope) => _refresh(scope, manual: false);
+
+  Future<Grant> _refresh(AuthScope scope, {required bool manual}) async {
     if (scope == AuthScope.regionRead) throw invalidProof;
     _backoff();
-    final active = _grant;
-    if (active != null && usable(active) && active.scopes.contains(scope)) {
-      return active;
+    if (!current) throw unavailable;
+    final held = _hold;
+    if (!manual && held != null) throw GrantFailure(held);
+    Grant? cached() {
+      final active = _grant;
+      return active != null && usable(active) && active.scopes.contains(scope)
+          ? active
+          : null;
     }
-    final grant = await (_renewal ??= _exclusive((epoch) => _require(epoch))
-        .whenComplete(() => _renewal = null));
+
+    final existing = cached();
+    if (existing != null && !needsRecovery) return existing;
+    final identity =
+        (_epoch, _state?.installId, _state?.generation, _state?.provider);
+    if (_renewing != identity || _renewal == null) {
+      _renewing = identity;
+      final pending = _exclusive((epoch) async {
+        final active = cached();
+        if (active != null && !needsRecovery) return active;
+        return _require(epoch, manual: manual);
+      });
+      _renewal = pending.whenComplete(() {
+        if (_renewing == identity) _renewal = null;
+      });
+    }
+    final grant = await _renewal!;
     if (!usable(grant) || !grant.scopes.contains(scope)) throw invalidProof;
     return grant;
   }
@@ -280,8 +315,9 @@ class GrantCoordinator extends ChangeNotifier {
       });
 
   /// Explicit retry after review or restoration. It never resumes a drive.
-  Future<Grant> verifyAgain({bool rotate = false}) =>
-      _exclusive((epoch) => _require(epoch, manual: true, rotate: rotate));
+  Future<Grant> verifyAgain({bool rotate = false}) => rotate
+      ? _exclusive((epoch) => _require(epoch, manual: true, rotate: true))
+      : _refresh(AuthScope.mapping, manual: true);
 
   Future<StartChoice?> authorizeStart({
     required VerificationPrompt prompt,
@@ -332,6 +368,7 @@ class GrantCoordinator extends ChangeNotifier {
     _backoff();
     if (awaitingConsent) throw const GrantFailure(AuthStatus.signInRequired);
     final held = _hold;
+    if (manual && _journal['retryUpgrade'] == 1) rotate = true;
     if (held != null) {
       // Recovery resolves an already-authorized operation. It cannot
       // substitute for a new browser decision or an administrator review.
@@ -341,11 +378,16 @@ class GrantCoordinator extends ChangeNotifier {
       if (!manual ||
           interactive && !needsRecovery ||
           held == AuthStatus.approvalDeclined ||
-          held == AuthStatus.accountSuspended) {
+          held == AuthStatus.accountSuspended && !needsRecovery) {
         throw GrantFailure(held);
       }
     }
     if (_state?.pendingOperation != null) {
+      if (manual &&
+          _journal['staleDenial'] == 1 &&
+          _original!.expiresAt <= _seconds) {
+        return _reverifyAndroid(epoch);
+      }
       if (_state!.pendingOperation!.purpose == AuthPurpose.firstBinding) {
         throw unavailable;
       }
@@ -439,12 +481,16 @@ class GrantCoordinator extends ChangeNotifier {
                       null,
                       AuthStatus.approvalPending,
                       AuthStatus.signInRequired,
-                      AuthStatus.installRevoked
+                      AuthStatus.installRevoked,
+                      AuthStatus.accountSuspended
                     }.contains(_hold) ||
                     !(returning ||
                         replacing && confirmedReplacement ||
                         rotating && state!.approvalId != null) ||
-                    _hold == AuthStatus.installRevoked && !returning)) {
+                    (_hold == AuthStatus.installRevoked ||
+                            _hold == AuthStatus.accountSuspended) &&
+                        !returning ||
+                    (returning || rotating) && !sameAccount)) {
           throw invalidProof;
         }
         final fresh = initial && !enrolled && !personal;
@@ -498,8 +544,10 @@ class GrantCoordinator extends ChangeNotifier {
               'method': AuthProvider.portal.wire,
               'pair': jsonEncode(pair.toJson()),
               'pendingSession': session,
-              if (portal.account case final account?)
+              if (portal.account case final account?) ...{
                 'applicant': account.username,
+                'applicantId': account.id,
+              },
               if (started.proposal != null) 'proposal': started.proposal!,
             }));
         if (!await portal.openUploadConsent(pair.state)) {
@@ -569,15 +617,20 @@ class GrantCoordinator extends ChangeNotifier {
   /// Pass the exact grant used by the request. A late 401 must not
   /// invalidate the successor shared by a concurrent sender.
   Future<void> handleStatus(AuthStatus status,
-      {Grant? forGrant, Duration? retryAfter}) async {
+      {Grant? forGrant, Duration? retryAfter, String? sessionId}) async {
     if (!current || forGrant != null && !owns(forGrant)) return;
     if (status == AuthStatus.grantExpired) {
       _grant = null;
       return;
     }
     if (status == AuthStatus.radioRevoked) {
+      if (sessionId == null) return;
+      final previous = _event;
+      _radioSession = sessionId;
       _event = status;
       notifyListeners();
+      _radioSession = null;
+      if (_event == status) _event = previous;
       return;
     }
     if (status == AuthStatus.sessionExpired ||
@@ -598,13 +651,21 @@ class GrantCoordinator extends ChangeNotifier {
       status = AuthStatus.proofInvalid;
     }
     final failure = GrantFailure(status, retryAfter: retryAfter);
-    if (!_transient(status)) {
-      _epoch++;
-      _grant = null;
+    if (_transient(status)) {
+      _event = status;
+      notifyListeners();
+    } else {
+      _invalidate(status);
     }
+    await _exclusive((epoch) => _remember(epoch, failure));
+  }
+
+  int _invalidate(AuthStatus status) {
+    _epoch++;
+    _grant = null;
     _event = status;
     notifyListeners();
-    await _exclusive((epoch) => _remember(epoch, failure));
+    return _epoch;
   }
 
   bool _transient(AuthStatus status) =>
@@ -648,13 +709,17 @@ class GrantCoordinator extends ChangeNotifier {
     final state = _state!;
     final method = _method;
     final op = state.pendingOperation!;
+    final optional = personal && method != AuthProvider.portal;
+    final recovering = _uncertain;
     final (AuthGrant, AuthChallenge, DateTime) issued;
     try {
       issued =
-          _uncertain ? await _recover(epoch, op) : await _prepare(epoch, op);
+          recovering ? await _recover(epoch, op) : await _prepare(epoch, op);
     } on GrantFailure catch (failure) {
+      if (current && _epoch != epoch && _event == failure.status) rethrow;
       _check(epoch);
       if (_transient(failure.status)) {
+        if (optional && !_uncertain) await _discardExpired(epoch);
         await _remember(epoch, failure);
       } else if (failure.status == AuthStatus.approvalPending) {
         if (method != AuthProvider.portal || failure.requestId != _reference) {
@@ -680,19 +745,48 @@ class GrantCoordinator extends ChangeNotifier {
                 (op.purpose == AuthPurpose.enroll ||
                     op.purpose == AuthPurpose.rotate);
         final hold = allowed ? failure.status : AuthStatus.proofInvalid;
+        final browserAttempt = method == AuthProvider.portal &&
+            op.toJson().containsKey('consent_id');
         final journal = _confirmed(state);
-        if (unsupported && personal && method != AuthProvider.portal ||
-            method == AuthProvider.portal &&
-                failure.status == AuthStatus.signInRequired &&
-                op.purpose == AuthPurpose.portalConsent) {
+        if (recovering && !unsupported) {
+          // A review or update can prevent lookup of a committed operation.
+          // Keep the original aliases and ownership until lookup succeeds.
+          final nextEpoch = _invalidate(hold);
+          await _patch(nextEpoch, {'hold': hold.name});
+        } else if (optional && unsupported) {
+          // A trusted unsupported decision leaves the existing approval intact.
+          journal.remove('retryUpgrade');
+          journal.remove('hold');
           await _save(epoch, state.checkpoint(journal: journal));
+        } else if (browserAttempt &&
+            (failure.status == AuthStatus.proofInvalid ||
+                failure.status == AuthStatus.signInRequired &&
+                    op.purpose == AuthPurpose.portalConsent)) {
+          // PHP rejects expired codes and a wrong browser owner with 403.
+          // Keep the confirmed owner and original eligibility, never the
+          // tentative account or an installation-wide proof failure.
+          await _save(epoch, state.checkpoint(journal: journal));
+        } else if (_journal['retainedRotation'] != null) {
+          final nextEpoch = _invalidate(hold);
+          await _restoreRotation(nextEpoch, hold: hold);
         } else {
-          _grant = null;
-          await _save(epoch,
-              state.checkpoint(journal: {...journal, 'hold': hold.name}));
+          final nextEpoch = _invalidate(hold);
+          await _save(
+              nextEpoch,
+              state.checkpoint(journal: {
+                ...journal,
+                'hold': hold.name,
+                if (optional) 'retryUpgrade': 1
+              }));
         }
         if (!allowed) throw invalidProof;
       }
+      rethrow;
+    } catch (_) {
+      _check(epoch);
+      // Before the first send an optional upgrade has made no server
+      // changes. An unavailable local verifier must not trap the prior K.
+      if (optional && !_uncertain) await _discardExpired(epoch);
       rethrow;
     }
     // Local acceptance can retain a committed reference while rejecting a
@@ -713,6 +807,7 @@ class GrantCoordinator extends ChangeNotifier {
     final state = _state!;
     final session = state.journal['pendingSession'] ?? state.journal['session'];
     final account = state.journal['applicant'] ?? state.journal['account'];
+    final owner = state.journal['applicantId'] ?? state.journal['ownerId'];
     final signedOut =
         reauth || session == null || portal.uploadSession != session;
     await _save(
@@ -729,6 +824,7 @@ class GrantCoordinator extends ChangeNotifier {
           appleKeyId: state.appleKeyId,
           journal: {
             if (account != null) 'account': account,
+            if (owner != null) 'ownerId': owner,
             if (!signedOut) 'session': session,
             if (signedOut)
               'hold': AuthStatus.signInRequired.name
@@ -849,21 +945,12 @@ class GrantCoordinator extends ChangeNotifier {
   }
 
   Future<void> _discardExpired(int epoch) async {
+    if (_journal['retainedRotation'] != null) {
+      await _restoreRotation(epoch);
+      return;
+    }
     final state = _state!;
-    final firstApple =
-        state.pendingOperation!.toJson()['apple_attestation'] == 'initial';
-    await _save(
-        epoch,
-        InstallationState(
-            requestKeyAlias: state.requestKeyAlias,
-            provider: state.provider,
-            installId: state.installId,
-            generation: state.generation,
-            requestId: state.requestId,
-            approvalId: state.approvalId,
-            appleKeyAlias: firstApple ? null : state.appleKeyAlias,
-            appleKeyId: firstApple ? null : state.appleKeyId,
-            journal: _confirmed(state)));
+    await _save(epoch, state.checkpoint(journal: _confirmed(state)));
   }
 
   Future<(AuthGrant, AuthChallenge, DateTime)> _send(
@@ -876,9 +963,64 @@ class GrantCoordinator extends ChangeNotifier {
     return (response, c, started);
   }
 
+  /// The server may no longer be able to reproduce a previously signed
+  /// unsupported decision after the trust snapshot changes. Once the
+  /// original challenge expires, a user can present new evidence under K1.
+  /// Keep the old operation and K2 until a signed result confirms the owner.
+  Future<Grant> _reverifyAndroid(int epoch) async {
+    final state = _state!;
+    if (state.provider != AuthProvider.android ||
+        state.pendingOperation?.purpose != AuthPurpose.rotate ||
+        state.proposedRequestKeyAlias == null) {
+      throw invalidProof;
+    }
+    final old =
+        await _keys.readRequestKey(store.audience, state.requestKeyAlias);
+    final op = _operation(
+        AuthPurpose.rotate, {'old_key_thumbprint': old.jwk.thumbprint});
+    final retained = jsonEncode({
+      'operation': state.pendingOperation!.toJson(),
+      'alias': state.proposedRequestKeyAlias,
+      'challenge': _journal['challenge'],
+      'build': _journal['signedBuild']
+    });
+    await _save(
+        epoch,
+        state.checkpoint(operation: op, proposed: _alias(), journal: {
+          ..._confirmed(state),
+          'method': AuthProvider.android.wire,
+          'signedBuild': build,
+          'retainedRotation': retained
+        }));
+    return _run(epoch);
+  }
+
+  Future<void> _restoreRotation(int epoch, {AuthStatus? hold}) async {
+    final retained = authJsonObject(_journal['retainedRotation'] as String);
+    final op = AuthOperation.fromJson(
+        (retained['operation'] as Map).cast<String, Object?>());
+    await _save(
+        epoch,
+        _state!.checkpoint(
+            operation: op,
+            proposed: retained['alias'] as String,
+            journal: {
+              ..._confirmed(_state!),
+              'challenge': retained['challenge']!,
+              'method': AuthProvider.android.wire,
+              'signedBuild': retained['build']!,
+              'attempts': 5,
+              'recoveryOnly': 1,
+              if (hold != null) 'hold': hold.name
+            }));
+  }
+
   Future<(AuthGrant, AuthChallenge, DateTime)> _recover(
-      int epoch, AuthOperation original) async {
+      int epoch, AuthOperation original,
+      {bool replayRefused = false}) async {
     final saved = _original!;
+    final expiredBeforeLookup = _seconds >= saved.expiresAt;
+    var advanced = false;
     final old = original.toJson();
     final prior = old['approval_id'] ?? old['request_id'];
     Future<(AuthGrant, AuthChallenge, DateTime)> attempt(
@@ -888,7 +1030,14 @@ class GrantCoordinator extends ChangeNotifier {
         if (prior != null) 'prior_approval_id': prior,
       });
       await _patch(epoch, {}, recovery: op);
-      final c = await _challenge(epoch, op);
+      final AuthChallenge c;
+      try {
+        c = await _challenge(epoch, op);
+      } on GrantFailure catch (failure) {
+        // A refused challenge is not a negative authenticated lookup.
+        if (failure.status == AuthStatus.proofInvalid) throw unavailable;
+        rethrow;
+      }
       final changes = {
         AuthPurpose.rotate,
         AuthPurpose.portalConsent,
@@ -898,12 +1047,24 @@ class GrantCoordinator extends ChangeNotifier {
           !(changes &&
               saved.generation > 0 &&
               c.generation == saved.generation + 1)) {
-        throw invalidProof;
+        // A generation outside this operation's possible outcomes cannot
+        // certify failure. Do not discard either key or replay stale consent.
+        throw unavailable;
       }
+      if (c.generation > saved.generation) advanced = true;
       final envelope = await _envelope(epoch, c, op, denialOnly: denialOnly);
-      final result = await _send(epoch, c, envelope);
-      if (denialOnly) throw invalidProof;
-      return result;
+      try {
+        final result = await _send(epoch, c, envelope);
+        if (denialOnly) throw unavailable;
+        return result;
+      } on GrantFailure catch (failure) {
+        if (denialOnly &&
+            failure.status == AuthStatus.verificationUnavailable &&
+            c.generation == saved.generation + 1) {
+          await _patch(epoch, {'staleDenial': 1});
+        }
+        rethrow;
+      }
     }
 
     try {
@@ -920,11 +1081,18 @@ class GrantCoordinator extends ChangeNotifier {
         if (failure.status != AuthStatus.proofInvalid) rethrow;
       }
     }
+    // A changed generation cannot prove which key or account now owns
+    // this installation. Never drop the proposal on negative probes alone.
+    if (advanced) throw unavailable;
     final attempts = _journal['attempts'] as int;
     final sameLogin = !_personalExchange ||
         portal.uploadSession != null &&
             portal.uploadSession ==
                 (_journal['pendingSession'] ?? _journal['session']);
+    if ((replayRefused || _journal['refused'] == 1) &&
+        _seconds < saved.expiresAt) {
+      throw unavailable;
+    }
     if (sameLogin &&
         _seconds < saved.expiresAt &&
         attempts < 5 &&
@@ -933,7 +1101,33 @@ class GrantCoordinator extends ChangeNotifier {
       // A refusal of this exact replay is not evidence of a committed
       // replacement. Only a successful lookup can resolve the proposal.
       await _patch(epoch, {'attempts': attempts + 1}, clearRecovery: true);
-      return _send(epoch, saved, _journal['envelope'] as String);
+      try {
+        return await _send(epoch, saved, _journal['envelope'] as String);
+      } on GrantFailure catch (failure) {
+        if (failure.status != AuthStatus.proofInvalid &&
+            failure.status != AuthStatus.operationConflict) {
+          rethrow;
+        }
+        // The first send may have committed between the negative lookup
+        // and the exact retry. A consumed challenge cannot settle ownership.
+        await _patch(epoch, {'refused': 1});
+        return _recover(epoch, original, replayRefused: true);
+      }
+    }
+    // The earlier request may still commit after a probe, even if the
+    // driver signed out, the code expired or the envelope retry cap was hit.
+    if (!expiredBeforeLookup) throw unavailable;
+    if (personal && !_personalExchange) {
+      final next = _invalidate(AuthStatus.proofInvalid);
+      final state = _state!;
+      await _save(
+          next,
+          state.checkpoint(journal: {
+            ..._confirmed(state),
+            'hold': AuthStatus.proofInvalid.name,
+            'retryUpgrade': 1,
+          }));
+      throw invalidProof;
     }
     await _discardExpired(epoch);
     throw unavailable;

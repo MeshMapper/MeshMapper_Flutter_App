@@ -1153,6 +1153,7 @@ class ApiService {
       return data;
     } catch (e) {
       stopwatch.stop();
+      if (e is GrantFailure && (reason == 'connect' || reason == 'register')) rethrow;
       // Never interpolate a FormatException here. Its toString quotes a
       // window of the source around the parse offset, which is the tail of
       // the very body this lane redacts above, and that tail can hold a full

@@ -61,13 +61,22 @@ class InstallationState {
         installId: installId,
         requestId: requestId,
         approvalId: approvalId,
-        appleKeyAlias: apple?.alias ?? appleKeyAlias,
-        appleKeyId: apple?.keyId ?? appleKeyId,
+        appleKeyAlias: operation == null && _tentativeApple
+            ? null
+            : apple?.alias ?? appleKeyAlias,
+        appleKeyId: operation == null && _tentativeApple
+            ? null
+            : apple?.keyId ?? appleKeyId,
         pendingOperation: operation,
         recoveryOperation: recovery,
         proposedRequestKeyAlias: proposed,
         journal: Map.unmodifiable(journal),
       );
+
+  // Native verification needs this A before a signed upgrade. It becomes
+  // confirmed only if the coordinator commits a verified installation.
+  bool get _tentativeApple =>
+      pendingOperation?.toJson()['apple_attestation'] == 'initial';
 
   Map<String, Object> _toJson() => {
         if (journal.isNotEmpty) 'journal': jsonEncode(journal),
@@ -139,6 +148,12 @@ class InstallationState {
         'due' ||
         'retry' ||
         'attempts' ||
+        'ownerId' ||
+        'applicantId' ||
+        'staleDenial' ||
+        'recoveryOnly' ||
+        'refused' ||
+        'retryUpgrade' ||
         'codeUntil' =>
           field.value is int && (field.value as int) >= 0,
         'hold' => AuthStatus.values.any((status) => status.name == field.value),
@@ -155,6 +170,7 @@ class InstallationState {
         'pendingSession' ||
         'signedBuild' ||
         'proposal' ||
+        'retainedRotation' ||
         'challenge' ||
         'envelope' ||
         'code' ||

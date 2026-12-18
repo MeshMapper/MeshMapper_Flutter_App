@@ -464,6 +464,42 @@ class InstallationKeysTest {
         assertTrue(pairs.isEmpty())
     }
 
+    @Test fun recoveryWitnessSurvivesASecondAttestationAfterStaleDenial() {
+        val k1 = enroll()
+        val original = op("rotate", 13) + ("old_key_thumbprint" to k1.thumbprint)
+        val oldContext = challenge("rotate", original, 1)
+        replace(state(gen = 1, op = original))
+        val k2 = create(next, oldContext)
+        val e = control(oldContext + ("request_key_thumbprint" to k2.thumbprint))
+        sign(next, "enrollment", e)
+        sign(old, "rotation_previous", e)
+
+        val retry = op("rotate", 14) + ("old_key_thumbprint" to k1.thumbprint)
+        val third = old.dropLast(22) + id(15)
+        replace(state(gen = 1, op = retry).replace(next, third))
+        val c = challenge("rotate", retry, 2)
+        val k3 = create(third, c)
+        val fresh = control(c + ("request_key_thumbprint" to k3.thumbprint))
+        sign(third, "enrollment", fresh)
+        sign(old, "rotation_previous", fresh)
+        // A refused retry needs another new challenge, still at generation 2.
+        val again = op("rotate", 17) + ("old_key_thumbprint" to k1.thumbprint)
+        val fourth = old.dropLast(22) + id(18)
+        replace(state(gen = 1, op = again).replace(next, fourth))
+        val c4 = challenge("rotate", again, 2)
+        val k4 = create(fourth, c4)
+        val newProof = control(c4 + ("request_key_thumbprint" to k4.thumbprint))
+        sign(fourth, "enrollment", newProof)
+        sign(old, "rotation_previous", newProof)
+        keys = restart()
+        val recover = op("recover", 16) + ("original_op_id" to id(13))
+        replace(state(gen = 1, op = original, recovery = recover))
+        val check = challenge("recover", recover, 2) + ("request_key_thumbprint" to k2.thumbprint)
+        deny { sign(next, "enrollment", control(check + ("generation" to 3))) }
+        deny { sign(third, "enrollment", control(check + ("request_key_thumbprint" to k3.thumbprint))) }
+        sign(next, "enrollment", control(check))
+    }
+
     @Test fun personalKeyCannotRenewHardwareEvidence() {
         val k = create(old)
         val refresh = op("refresh", 10)

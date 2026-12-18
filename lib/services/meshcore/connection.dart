@@ -904,16 +904,18 @@ class MeshCoreConnection {
       if (onRequestAuth != null) {
         debugLog('[CONN] Requesting API session via geo-auth');
         final authResult = await onRequestAuth!();
-        if (authResult == null || authResult['success'] != true) {
+        if (onRequestAuth == null && authResult?['reason'] == 'record_offline') {
+          debugLog('[CONN] Driver selected offline recording');
+        } else if (authResult == null || authResult['success'] != true) {
           final reason = authResult?['reason'] ?? 'unknown';
           final message = authResult?['message'] ?? 'Authentication failed';
           debugError(
               '[CONN] API session acquisition failed: $reason - $message');
           // Throw with reason code prefix for proper error handling
           throw Exception('AUTH_FAILED:$reason:$message');
+        } else {
+          debugLog('[CONN] API session acquired successfully');
         }
-        debugLog(
-            '[CONN] API session acquired successfully (session_id: ${authResult['session_id']})');
       } else {
         debugLog(
             '[CONN] No auth callback set, skipping API session acquisition');

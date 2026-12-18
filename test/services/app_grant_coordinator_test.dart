@@ -2,7 +2,17 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:mesh_mapper/models/connection_state.dart' show ConnectionStep;
+import 'package:mesh_mapper/providers/app_state_provider.dart';
+import 'package:mesh_mapper/screens/settings/account_settings_page.dart';
+import 'package:mesh_mapper/services/bluetooth/bluetooth_service.dart';
+import 'package:mesh_mapper/services/meshcore/connection.dart';
+import 'package:mesh_mapper/services/offline_session_service.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -17,6 +27,7 @@ import 'package:mesh_mapper/services/portal_account_service.dart';
 import 'package:mesh_mapper/services/portal_token_store.dart';
 import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/utils/pkce.dart';
+import 'package:mesh_mapper/utils/store_links.dart';
 
 String b(int seed, [int count = 16]) => authBase64Url(List.filled(count, seed));
 http.Response reply(Object body, [int status = 200]) =>
@@ -44,18 +55,18 @@ void main() {
   late int time, generation, due;
   late String build;
   late bool personalBuild;
-  late int manualUploads;
   AuthPlatform platform = AuthPlatform.android;
   FutureOr<http.Response> Function(Map<String, dynamic>)? respond;
   late String approval;
   http.Response? challengeReply;
   http.Response? consentReply;
+  bool appleOffline = false;
 
   Future<http.Response> serve(http.Request request) async {
-    if (request.url.path.contains('wardrive')) manualUploads++;
     expect(request.followRedirects, isFalse);
     if (request.url.path == '/portal_app_api.php') {
       expect(request.url.host, ServerConfig.portalHost);
+      if (request.url.query == 'action=me') return reply({'ok': false});
       if (request.url.query == 'action=logout') return reply({'ok': true});
       expect(request.url.query, 'action=upload_start');
       expect(request.headers['authorization'], 'Bearer ${tokens.token}');
@@ -166,6 +177,7 @@ void main() {
     methods.clear();
     challengeReply = null;
     consentReply = null;
+    appleOffline = false;
     exchanges.clear();
     starts.clear();
     browser.clear();
@@ -174,7 +186,6 @@ void main() {
     time = 1797206400;
     due = time + 86400;
     build = 'one';
-    manualUploads = 0;
     personalBuild = false;
     approval = b(11);
     platform = AuthPlatform.android;
@@ -187,6 +198,8 @@ void main() {
           return true;
         });
     await portal.init();
+    portal.hydrateAccount(
+        const PortalAccount(id: 1, username: 'first', displayName: 'First'));
     messenger.setMockMethodCallHandler(channel, (call) async {
       final args = call.arguments as Map;
       final site = args['audience'];
@@ -224,6 +237,7 @@ void main() {
           expect(keys.containsKey(alias), true);
           return Uint8List(64);
         case 'createAppleKey':
+          if (appleOffline) throw PlatformException(code: 'unsupported');
           return {'alias': alias, 'apple_key_id': base64.encode(Uint8List(32))};
         case 'appleEvidence':
           expect(args['apple_key_id'], store.state!.appleKeyId);
@@ -252,32 +266,6 @@ void main() {
     await coordinator.handleStatus(AuthStatus.grantExpired, forGrant: first);
     expect(await require(), same(renewed.first));
   });
-  for (final offline in [false, true]) {
-    test(offline ? 'record_offline_then_late_success' : 'timeout_dismissed',
-        () async {
-      final late = Completer<http.Response>();
-      respond = (_) => late.future;
-      var startedDrives = 0;
-      final result = await coordinator.authorizeStart(
-          timeout: const Duration(milliseconds: 100),
-          prompt: (failure) async => offline ? StartChoice.offline : null,
-          current: () => true);
-      if (result == StartChoice.online) startedDrives++;
-      expect(result, offline ? StartChoice.offline : null);
-      late.complete(reply({
-        'install_id': b(7),
-        'generation': 1,
-        'access_token': b(1, 32),
-        'expires_in': 3600,
-        'scopes': exchanges.single['requested_scope'],
-        'evidence_due_at': due
-      }));
-      await pumpEventQueue();
-      expect(startedDrives, 0);
-      expect(manualUploads, 0);
-      expect(exchanges.length, 1);
-    });
-  }
   test('verified_portal_logout', () async {
     final grant = await require();
     await portal.logout();
@@ -332,6 +320,14 @@ void main() {
         'state': nonce ?? starts.last['state']!,
         if (cancel) 'error': 'access_denied' else 'consent_code': b(14, 32),
       }));
+  Future<void> signIn(int id) async {
+    await portal.logout();
+    tokens.token = b(id + 20, 32);
+    await portal.init();
+    portal.hydrateAccount(PortalAccount(
+        id: id, username: id == 1 ? 'first' : 'second', displayName: 'Driver'));
+  }
+
   Future<void> personal() async {
     await unsupported();
     await coordinator.beginConsent(AuthPurpose.portalConsent);
@@ -415,14 +411,16 @@ void main() {
       () async {
     await personal();
     final a = approval;
-    final previous = await require();
+    await signIn(2);
     approval = b(12);
     await expectLater(
         coordinator.beginConsent(AuthPurpose.portalReplace), failed);
     await coordinator.beginConsent(AuthPurpose.portalReplace,
         confirmedReplacement: true);
     await callback(cancel: true);
-    expect(await require(), same(previous));
+    expect(store.state!.approvalId, a);
+    expect(coordinator.accountName, 'first');
+    await expectLater(require(), failed);
     await coordinator.beginConsent(AuthPurpose.portalReplace,
         confirmedReplacement: true);
     expect(starts.last['approval_id'], a);
@@ -432,7 +430,7 @@ void main() {
     generation++;
     await restart();
     respond = (_) => denial(AuthStatus.signInRequired);
-    await expectLater(require(), failed);
+    await expectLater(coordinator.verifyAgain(), failed);
     expect(exchanges.last['operation']['prior_approval_id'], a);
     expect(coordinator.status, AuthStatus.signInRequired);
     respond = null;
@@ -651,10 +649,13 @@ void main() {
     respond = (_) => throw TimeoutException('lost');
     await callback();
     await restart();
-    respond = (input) => denial(input['purpose'] == 'recover'
-        ? AuthStatus.proofInvalid
-        : AuthStatus.signInRequired);
+    respond = (_) => denial(AuthStatus.proofInvalid);
     await expectLater(require(), failed);
+    expect(store.state!.approvalId, a);
+    expect(coordinator.needsRecovery, true);
+    time += 125;
+    await expectLater(coordinator.verifyAgain(), failed);
+    expect(coordinator.needsRecovery, false);
     expect(store.state!.approvalId, a);
     await coordinator.beginConsent(AuthPurpose.portalReauth);
     expect(starts.last['approval_id'], a);
@@ -663,7 +664,7 @@ void main() {
   test('expired personal response needs new explicit permission', () async {
     await unsupported();
     await coordinator.beginConsent(AuthPurpose.portalConsent);
-    respond = (_) => denial(AuthStatus.signInRequired);
+    respond = (_) => denial(AuthStatus.proofInvalid);
     await callback();
     expect(coordinator.canConsent, true);
     expect(coordinator.hasApplication, false);
@@ -931,4 +932,718 @@ void main() {
     expect(client.fields(op, AuthProvider.apple, b(7))['requested_scope'],
         'mapping');
   });
+
+  for (final replacing in [true, false]) {
+    test(
+        'commit after negative recovery, refused replay keeps ${replacing ? "new owner" : "new key"}',
+        () async {
+      if (replacing) {
+        await personal();
+        await signIn(2);
+        approval = b(22);
+        await coordinator.beginConsent(AuthPurpose.portalReplace,
+            confirmedReplacement: true);
+      } else {
+        await require();
+      }
+      final original = store.state!.requestKeyAlias;
+      respond = (_) => throw TimeoutException('lost');
+      if (replacing) {
+        await callback();
+      } else {
+        await expectLater(coordinator.verifyAgain(rotate: true), failed);
+      }
+      final proposal = store.state!.proposedRequestKeyAlias;
+      await restart();
+      final observed = <String>[];
+      respond = (input) {
+        observed.add(input['purpose']);
+        if (input['purpose'] != 'recover') {
+          generation++;
+          respond = null;
+          if (!replacing) keys.remove(original);
+        }
+        return denial(AuthStatus.proofInvalid);
+      };
+      final recovered = await coordinator.verifyAgain();
+      expect(observed, [
+        'recover',
+        if (!replacing) 'recover',
+        replacing ? 'portal_replace' : 'rotate'
+      ]);
+      expect(exchanges.last['purpose'], 'recover');
+      expect(recovered.keyAlias, proposal ?? original);
+      if (replacing) expect(recovered.credentials.approvalId, approval);
+    });
+  }
+
+  test(
+      'expired consent code returns proof_invalid then allows fresh personal consent only',
+      () async {
+    await unsupported();
+    await coordinator.beginConsent(AuthPurpose.portalConsent);
+    respond = (_) => denial(AuthStatus.proofInvalid);
+    await callback();
+    expect(coordinator.canConsent, true);
+    expect(coordinator.hasApplication, false);
+    respond = null;
+    await coordinator.beginConsent(AuthPurpose.portalConsent);
+    await callback();
+    expect((await require()).provider, AuthProvider.portal);
+  });
+
+  test('wrong account proof leaves A eligible for same-owner reauth', () async {
+    await personal();
+    await signIn(2);
+    portal.hydrateAccount(const PortalAccount(
+        id: 1, username: 'first', displayName: 'Stale cache'));
+    await coordinator.beginConsent(AuthPurpose.portalReauth);
+    respond = (_) => denial(AuthStatus.proofInvalid);
+    await callback();
+    expect(store.state!.approvalId, approval);
+    await signIn(1);
+    respond = null;
+    await coordinator.beginConsent(AuthPurpose.portalReauth);
+    await callback();
+    expect((await require()).credentials.approvalId, approval);
+  });
+
+  test('cleared suspension permits explicit same-owner reauth only', () async {
+    await personal();
+    await coordinator.handleStatus(AuthStatus.accountSuspended);
+    await restart();
+    await expectLater(require(), failed);
+    await expectLater(
+        coordinator.beginConsent(AuthPurpose.portalReplace,
+            confirmedReplacement: true),
+        failed);
+    await coordinator.beginConsent(AuthPurpose.portalReauth);
+    await callback();
+    expect((await require()).credentials.approvalId, approval);
+  });
+
+  test(
+      'stale denial requires new Android evidence and retains the uncertain proposal',
+      () async {
+    due = time + 1;
+    final k1 = await require();
+    time += 2;
+    respond = (_) => throw TimeoutException('lost');
+    await expectLater(require(), failed);
+    final k2 = store.state!.proposedRequestKeyAlias!;
+    generation++;
+    respond = (input) => input['jwk']['x'] == exchanges.first['jwk']['x']
+        ? http.Response('', 503, headers: {'retry-after': '40'})
+        : denial(AuthStatus.proofInvalid);
+    await expectLater(require(), failed);
+    expect(coordinator.canConsent, false);
+    expect(store.state!.proposedRequestKeyAlias, k2);
+    await restart();
+    time += 130;
+    due = time + 86400;
+    respond = (input) {
+      if (input['purpose'] == 'recover') {
+        return input['jwk']['x'] == exchanges.first['jwk']['x']
+            ? http.Response('', 503)
+            : denial(AuthStatus.proofInvalid);
+      }
+      expect(input['purpose'], 'rotate');
+      expect(records.values.single, contains(k2));
+      expect(records.values.single, contains(k1.keyAlias));
+      generation++;
+      return reply({
+        'install_id': b(7),
+        'generation': generation,
+        'access_token': b(21, 32),
+        'expires_in': 3600,
+        'scopes': input['requested_scope'],
+        'evidence_due_at': due
+      });
+    };
+    final refreshed = await coordinator.verifyAgain();
+    expect(refreshed.generation, 3);
+    expect(refreshed.keyAlias, isNot(k2));
+    expect(refreshed.keyAlias, isNot(k1.keyAlias));
+    expect(exchanges.last['evidence'], isNotNull);
+  });
+
+  test('hard denial while admission is in flight invalidates the late 200',
+      () async {
+    final sent = Completer<void>(), answer = Completer<http.Response>();
+    final api = ApiService(
+        client: MockClient(serve),
+        installation: MappingAuthorization(() => coordinator,
+            send: (_, __, ___, ____) async {
+          sent.complete();
+          return answer.future;
+        }));
+    addTearDown(api.dispose);
+    final pending = api.requestAuth(
+        reason: 'connect', publicKey: 'ab' * 32, lat: 0, lon: 0);
+    await sent.future;
+    time += 3600;
+    final epoch = coordinator.authorityEpoch;
+    respond = (_) => denial(AuthStatus.installRevoked);
+    await expectLater(require(), failed);
+    answer.complete(reply(
+        {'success': true, 'session_id': 'late', 'expires_at': time + 300}));
+    await expectLater(pending, failed);
+    expect(api.sessionId, isNull);
+    expect(coordinator.authorityEpoch, greaterThan(epoch));
+  });
+
+  test('manual and background grant renewal share a generation across scopes',
+      () async {
+    await require();
+    time += 3600;
+    final grants = await Future.wait([
+      coordinator.verifyAgain(),
+      require(),
+      coordinator.requireGrant(AuthScope.deviceReport)
+    ]);
+    expect(exchanges.length, 2);
+    expect(grants.toSet().length, 1);
+  });
+
+  test('a post-logout caller cannot join a previous unresolved renewal',
+      () async {
+    await personal();
+    final late = Completer<http.Response>(), sent = Completer<void>();
+    time += 3600;
+    respond = (_) {
+      sent.complete();
+      return late.future;
+    };
+    final older = require();
+    await sent.future;
+    await portal.logout();
+    final next = require();
+    final status = await next
+        .then<AuthStatus?>((_) => null,
+            onError: (Object error) => (error as GrantFailure).status)
+        .timeout(const Duration(milliseconds: 80), onTimeout: () => null);
+    late.complete(denial(AuthStatus.signInRequired));
+    await expectLater(older, failed);
+    await expectLater(next, failed);
+    expect(status, AuthStatus.signInRequired);
+  });
+
+  for (final local in [true, false]) {
+    test(
+        'optional Apple upgrade rolls back tentative A on ${local ? "local" : "server"} refusal',
+        () async {
+      personalBuild = true;
+      platform = AuthPlatform.ios;
+      await restart();
+      await coordinator.beginConsent(AuthPurpose.portalConsent);
+      await callback();
+      final personalKey = (await require()).keyAlias;
+      appleOffline = local;
+      respond = (_) => denial(AuthStatus.proofInvalid);
+      await expectLater(coordinator.verifyAgain(rotate: true), failed);
+      expect(store.state!.appleKeyId, isNull);
+      expect(store.state!.requestKeyAlias, personalKey);
+      expect(store.state!.pendingOperation, isNull);
+      await restart();
+      respond = null;
+      appleOffline = false;
+      if (local) {
+        expect((await require()).provider, AuthProvider.portal);
+      } else {
+        await expectLater(require(), failed);
+      }
+      expect((await coordinator.verifyAgain(rotate: local)).provider,
+          AuthProvider.apple);
+      expect(exchanges.last['operation']['apple_attestation'], 'initial');
+    });
+  }
+
+  for (final status in [
+    AuthStatus.updateRequired,
+    AuthStatus.verificationUnavailable,
+    AuthStatus.rateLimited
+  ]) {
+    test('admission delivers typed ${status.reason} to callers', () async {
+      final api = ApiService(
+          client: MockClient(serve),
+          installation: MappingAuthorization(() => coordinator,
+              send: (_, __, ___, ____) async => denial(status)));
+      addTearDown(api.dispose);
+      await expectLater(
+          api.requestAuth(
+              reason: 'connect', publicKey: 'ab' * 32, lat: 0, lon: 0),
+          throwsA(isA<GrantFailure>()
+              .having((failure) => failure.status, 'status', status)));
+      expect(api.sessionId, isNull);
+    });
+  }
+  test('lost Apple upgrade refused after restart discards tentative A',
+      () async {
+    personalBuild = true;
+    platform = AuthPlatform.ios;
+    await restart();
+    await coordinator.beginConsent(AuthPurpose.portalConsent);
+    await callback();
+    respond = (_) => throw TimeoutException('lost');
+    await expectLater(coordinator.verifyAgain(rotate: true), failed);
+    await restart();
+    respond = (_) => denial(AuthStatus.proofInvalid);
+    await expectLater(coordinator.verifyAgain(), failed);
+    time += 140;
+    await expectLater(coordinator.verifyAgain(), failed);
+    expect(store.state!.appleKeyAlias, isNull);
+    expect(store.state!.appleKeyId, isNull);
+  });
+
+  test('an advanced generation cannot discard a proposal on negative probes',
+      () async {
+    await require();
+    respond = (_) => throw TimeoutException('late');
+    await expectLater(coordinator.verifyAgain(rotate: true), failed);
+    generation++;
+    time += 125;
+    final k2 = store.state!.proposedRequestKeyAlias;
+    respond = (_) => denial(AuthStatus.proofInvalid);
+    await expectLater(coordinator.verifyAgain(), failed);
+    expect(store.state!.proposedRequestKeyAlias, k2);
+    expect(coordinator.canConsent, false);
+    respond = null;
+    expect((await coordinator.verifyAgain()).keyAlias, k2);
+  });
+
+  test('a fresh hard denial during recovery retains the uncertain proposal',
+      () async {
+    await require();
+    respond = (_) => throw TimeoutException('late');
+    await expectLater(coordinator.verifyAgain(rotate: true), failed);
+    generation++;
+    final k2 = store.state!.proposedRequestKeyAlias;
+    respond = (_) => denial(AuthStatus.buildBlocked);
+    await expectLater(coordinator.verifyAgain(), failed);
+    expect(store.state!.proposedRequestKeyAlias, k2);
+    expect(coordinator.canConsent, false);
+    respond = null;
+    expect((await coordinator.verifyAgain()).keyAlias, k2);
+  });
+
+  test(
+      'parallel renewal at a generation change rechecks scope in serialized work',
+      () async {
+    due = time + 1;
+    await require();
+    time += 2;
+    due = time + 86400;
+    final entered = Completer<void>();
+    final complete = Completer<http.Response>();
+    respond = (input) {
+      entered.complete();
+      return complete.future;
+    };
+    final first = require();
+    await entered.future;
+    final second = coordinator.verifyAgain();
+    final third = coordinator.requireGrant(AuthScope.deviceReport);
+    complete.complete(reply({
+      'install_id': b(7),
+      'generation': ++generation,
+      'access_token': b(35, 32),
+      'expires_in': 3600,
+      'scopes': exchanges.last['requested_scope'],
+      'evidence_due_at': due
+    }));
+    final grants = await Future.wait([first, second, third]);
+    expect(grants.toSet().length, 1);
+    expect(grants.first.generation, 2);
+    expect(exchanges.length, 2);
+    expect(await coordinator.verifyAgain(), same(grants.first));
+  });
+
+  late _SyntheticApi api;
+  late OfflineSessionService offline;
+  Future<AppStateProvider> provider(SignedMappingPost send,
+      {bool connected = false, bool recording = false}) async {
+    SharedPreferences.setMockInitialValues({});
+    offline = OfflineSessionService();
+    await offline.init();
+    api = _SyntheticApi(MappingAuthorization(() => coordinator, send: send));
+    final app = _SyntheticProvider(
+        recording: recording,
+        bluetooth: _Radio(),
+        connection: _Connection(),
+        sessions: offline,
+        auth: coordinator,
+        api: api,
+        connected: connected,
+        timeout: const Duration(milliseconds: 100),
+        position: Position(
+            latitude: 0,
+            longitude: 0,
+            timestamp: DateTime.now(),
+            accuracy: 1,
+            altitude: 0,
+            altitudeAccuracy: 0,
+            heading: 0,
+            headingAccuracy: 0,
+            speed: 0,
+            speedAccuracy: 0));
+    app.installerStoreReader = () async => 'com.android.vending';
+    addTearDown(app.dispose);
+    return app;
+  }
+
+  for (final record in [true, false]) {
+    test(record ? 'record_offline_then_late_success' : 'timeout_dismissed',
+        () async {
+      var sends = 0;
+      final app = await provider((_, __, ___, ____) async {
+        sends++;
+        return reply({});
+      });
+      final answer = Completer<http.Response>();
+      respond = (_) => answer.future;
+      app.verificationPrompt = (failure, allowOffline, link) async {
+        expect(allowOffline, true);
+        return record ? StartChoice.offline : null;
+      };
+      final proceed =
+          await app.authorizeConnection(ServerConfig.revision.value);
+      expect(proceed, record);
+      expect(app.offlineMode, record);
+      answer.complete(reply({
+        'install_id': b(7),
+        'generation': 1,
+        'access_token': b(41, 32),
+        'expires_in': 3600,
+        'scopes': exchanges.single['requested_scope'],
+        'evidence_due_at': due
+      }));
+      await pumpEventQueue();
+      expect(app.isConnected, false);
+      expect(api.sessionId, isNull);
+      expect(sends, 0);
+      expect(app.offlineMode, record);
+      expect(offline.sessionCount, 0);
+    });
+  }
+
+  test('provider logout after admission prevents connection completion',
+      () async {
+    await personal();
+    final app = await provider((_, __, ___, ____) async => reply(
+        {'success': true, 'session_id': 'live', 'expires_at': time + 300}));
+    expect(await app.authorizeConnection(ServerConfig.revision.value), true);
+    final result = await app.createAuthCallback()();
+    expect(result?['success'], true);
+    expect(app.canCompleteConnection, true);
+    expect(app.acceptConnectionStep(ConnectionStep.channelSetup), true);
+    await portal.logout();
+    expect(app.acceptConnectionStep(ConnectionStep.connected), false);
+    expect(app.isConnected, false);
+  });
+
+  for (final status in [
+    AuthStatus.updateRequired,
+    AuthStatus.verificationUnavailable,
+    AuthStatus.rateLimited
+  ]) {
+    for (final manual in [true, false]) {
+      test(
+          'provider ${manual ? "saved" : "live"} admission presents ${status.reason} once',
+          () async {
+        var sends = 0;
+        final app = await provider((_, __, ___, ____) async {
+          sends++;
+          return denial(status);
+        });
+        final prompts = <GrantFailure>[];
+        app.verificationPrompt = (failure, allowOffline, link) async {
+          prompts.add(failure);
+          expect(allowOffline, !manual);
+          expect(link != null, status == AuthStatus.updateRequired);
+          return null;
+        };
+        if (manual) {
+          await offline.saveSession([
+            {'type': 'RX'}
+          ], deviceName: 'Radio', devicePublicKey: 'aa' * 32);
+          final original = offline.sessions.single;
+          final result =
+              await app.uploadOfflineSessionWithAuth(original.filename);
+          expect(
+              result,
+              status == AuthStatus.updateRequired
+                  ? OfflineUploadResult.updateRequired
+                  : OfflineUploadResult.authFailed);
+          expect(offline.sessions.single, same(original));
+        } else {
+          expect(
+              await app.authorizeConnection(ServerConfig.revision.value), true);
+          final result = await app.createAuthCallback()();
+          expect(result?['success'], false);
+        }
+        expect(prompts.single.status, status);
+        if (status != AuthStatus.updateRequired) {
+          expect(prompts.single.retryAfter, isNotNull);
+        }
+        expect(sends, 1);
+        expect(app.offlineMode, false);
+        expect(api.sessionId, isNull);
+      });
+    }
+  }
+
+  for (final status in [
+    AuthStatus.updateRequired,
+    AuthStatus.verificationUnavailable
+  ]) {
+    test('go online offers ${status.reason} and remains offline if dismissed',
+        () async {
+      var sends = 0;
+      final app = await provider((_, __, ___, ____) async {
+        sends++;
+        return denial(status);
+      }, connected: true, recording: true);
+      final prompts = <AuthStatus>[];
+      app.verificationPrompt = (failure, allowOffline, link) async {
+        prompts.add(failure.status);
+        expect(allowOffline, false);
+        expect(link,
+            status == AuthStatus.updateRequired ? StoreLinks.playStore : null);
+        return null;
+      };
+      final result = await app.retryOnlineMode();
+      expect(result.success, false);
+      expect(prompts, [status], reason: result.error);
+      expect(sends, 1);
+      expect(app.offlineMode, true);
+      expect(api.sessionId, isNull);
+    });
+  }
+
+  test(
+      'manual upload retries only on driver action then sends exactly one batch',
+      () async {
+    final actions = <String>[];
+    final app = await provider((grant, route, body, id) async {
+      actions.add(body['reason'] ?? route);
+      if (actions.length == 1) {
+        return http.Response('', 503, headers: {'retry-after': '5'});
+      }
+      if (body['reason'] == 'connect') {
+        expect(body['offline_mode'], true);
+        return reply({
+          'success': true,
+          'session_id': 'isolated',
+          'expires_at': time + 300
+        });
+      }
+      expect(body['session_id'], 'isolated');
+      return reply({'success': true});
+    });
+    await offline.saveSession([
+      {'type': 'RX'}
+    ], deviceName: 'Radio', devicePublicKey: 'aa' * 32);
+    final original = offline.sessions.single;
+    app.verificationPrompt = (failure, allowOffline, link) async {
+      expect(allowOffline, false);
+      expect(
+          failure.retryAfter, greaterThanOrEqualTo(const Duration(seconds: 5)));
+      expect(offline.sessions.single, same(original));
+      expect(actions, ['connect']);
+      time += 6;
+      return StartChoice.retry;
+    };
+    expect(await app.uploadOfflineSession(original.filename), true);
+    expect(actions, ['connect', 'connect', 'wardrive', 'disconnect']);
+    expect(offline.sessions.single.uploaded, true);
+    expect(api.sessionId, isNull);
+  });
+
+  test('a saved update takes the channel route exactly once', () async {
+    final app = await provider(
+        (_, __, ___, ____) async => denial(AuthStatus.updateRequired));
+    await offline.saveSession([
+      {'type': 'RX'}
+    ], deviceName: 'Radio', devicePublicKey: 'aa' * 32);
+    final original = offline.sessions.single;
+    final updates = <AppUpdateRequirement>[];
+    app.verificationPrompt = (_, __, ___) async => fail('duplicate prompt');
+    final result = await app.uploadOfflineSessionWithAuth(original.filename,
+        onUpdateRequired: updates.add);
+    expect(result, OfflineUploadResult.updateRequired);
+    expect(updates.single.link, StoreLinks.playStore);
+    expect(offline.sessions.single, same(original));
+  });
+
+  for (final cancel in [false, true]) {
+    test('late admission offline choice after cancel=$cancel', () async {
+      final app = await provider((_, __, ___, ____) async =>
+          denial(AuthStatus.verificationUnavailable));
+      final presented = Completer<void>(), choice = Completer<StartChoice>();
+      app.verificationPrompt = (_, allowOffline, __) async {
+        expect(allowOffline, true);
+        presented.complete();
+        return choice.future;
+      };
+      expect(await app.authorizeConnection(ServerConfig.revision.value), true);
+      final result = app.createAuthCallback()();
+      await presented.future;
+      if (cancel) app.cancelVerification();
+      choice.complete(StartChoice.offline);
+      expect((await result)?['reason'],
+          cancel ? 'upload_paused' : 'record_offline');
+      expect(app.offlineMode, !cancel);
+      expect(api.sessionId, isNull);
+      expect(offline.sessionCount, 0);
+    });
+  }
+
+  test('account change during delayed admission cannot resume the drive',
+      () async {
+    await personal();
+    final app = await provider(
+        (_, __, ___, ____) async => denial(AuthStatus.rateLimited));
+    app.verificationPrompt = (_, __, ___) async {
+      await signIn(2);
+      time += 61;
+      return StartChoice.retry;
+    };
+    expect(await app.authorizeConnection(ServerConfig.revision.value), true);
+    final result = await app.createAuthCallback()();
+    expect(result?['reason'], 'upload_paused');
+    expect(app.canCompleteConnection, false);
+    expect(api.sessionId, isNull);
+  });
+
+  test('saved upload cannot stop another radio heartbeat', () async {
+    final app = await provider((grant, leg, payload, id) async {
+      if (leg == 'auth') {
+        return reply({
+          'success': true,
+          'session_id': payload['offline_mode'] == true ? 'saved' : 'live',
+          'expires_at': time + 300
+        });
+      }
+      return denial(AuthStatus.radioRevoked);
+    }, connected: true);
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'aa' * 32, lat: 0, lon: 0);
+    await api.requestAuth(
+        reason: 'connect',
+        publicKey: 'bb' * 32,
+        lat: 0,
+        lon: 0,
+        skipSessionStore: true,
+        offlineMode: true);
+    final before = api.disabled;
+    await api.uploadBatchWithSessionId([
+      {'type': 'RX'}
+    ], 'saved');
+    expect(api.disabled, before);
+    await api.uploadBatch([
+      {'type': 'RX'}
+    ]);
+    expect(api.disabled, greaterThan(before));
+    expect(app.isConnected, true);
+  });
+
+  testWidgets('a suspended owner can explicitly reauthenticate after review',
+      (tester) async {
+    final app = (await tester.runAsync(() async {
+      await personal();
+      await coordinator.handleStatus(AuthStatus.accountSuspended);
+      return provider((_, __, ___, ____) async => reply({}));
+    }))!;
+    await tester.pumpWidget(ChangeNotifierProvider.value(
+        value: app, child: const MaterialApp(home: AccountSettingsPage())));
+    await tester.pumpAndSettle();
+    final button = find.text('Sign back in for uploads');
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(find.text('Continue in browser'), findsOneWidget);
+    expect(starts.length, 1);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(coordinator.status, AuthStatus.accountSuspended);
+  });
+
+  testWidgets('account B can replace owner A only after confirmation',
+      (tester) async {
+    final app = (await tester.runAsync(() async {
+      await personal();
+      await signIn(2);
+      return provider((_, __, ___, ____) async => reply({}));
+    }))!;
+    await tester.pumpWidget(ChangeNotifierProvider.value(
+        value: app, child: const MaterialApp(home: AccountSettingsPage())));
+    await tester.pumpAndSettle();
+    expect(find.text('Sign back in for uploads'), findsNothing);
+    final change = find.text('Change upload account to @second');
+    expect(change, findsOneWidget);
+    await tester.ensureVisible(change);
+    await tester.tap(change);
+    await tester.pumpAndSettle();
+    expect(starts.length, 1);
+    expect(find.text('Replace and continue'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(starts.length, 1);
+    expect(coordinator.accountName, 'first');
+  });
+}
+
+class _SyntheticProvider extends AppStateProvider {
+  _SyntheticProvider(
+      {required super.bluetooth,
+      required super.connection,
+      required super.sessions,
+      required super.auth,
+      required super.api,
+      required super.position,
+      required super.connected,
+      required super.timeout,
+      required super.recording})
+      : super.forAuthorizationTests();
+
+  @override
+  String get zoneCode => 'TEST';
+  @override
+  Future<void> checkZoneStatus() async {}
+}
+
+class _SyntheticApi extends ApiService {
+  @override
+  Future<Map<String, dynamic>?> checkZoneStatus(
+          {required double lat,
+          required double lon,
+          required double accuracyMeters,
+          required String appVersion,
+          String? radioFreq}) async =>
+      {'success': true, 'in_zone': true};
+
+  _SyntheticApi(MappingAuthorization auth)
+      : super(
+            installation: auth,
+            client: MockClient(
+                (_) async => throw StateError('unexpected transport')));
+  int disabled = 0;
+  @override
+  void disableHeartbeat() {
+    disabled++;
+    super.disableHeartbeat();
+  }
+}
+
+class _Radio extends Fake implements BluetoothService {
+  @override
+  DiscoveredDevice? get connectedDevice =>
+      const DiscoveredDevice(id: 'fixture', name: 'Fixture');
+}
+
+class _Connection extends Fake implements MeshCoreConnection {
+  @override
+  String get devicePublicKey => 'ab' * 32;
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
 }

@@ -277,23 +277,32 @@ internal class InstallationKeys(
         val hash = control(mapOf("operation" to control(op).sha().b64(), "current" to current,
             "proposed" to proposed, "provider" to value["provider"], "scopes" to value["requested_scope"],
             "install" to value["install_id_or_empty"])).sha()
-        // There is one pending exchange per site. Overwrite the resolved
-        // checkpoint on the next operation instead of retaining every grant.
+        // A stale unsupported verdict may require new evidence under K1.
+        // Retain one previous witness until the replacement is resolved.
+        // It is usable only with that exact operation, aliases and generation.
         val id = op.text("op_id")
         val generation = value.number("generation")
         val prefix = "$id:${hash.b64()}:"
-        val prior = vault.read(name)?.utf8()
+        val prior = vault.read(name)?.utf8()?.lines().orEmpty()
+        val hardwareRotation = android && rotate && state["provider"] == ANDROID_PROVIDER
         if (recovering) {
-            require(prior != null && prior.startsWith(prefix))
-            val signed = prior.removePrefix(prefix).toLong()
+            val candidates = if (hardwareRotation) prior else prior.take(1)
+            val witness = requireNotNull(candidates.singleOrNull { it.startsWith(prefix) })
+            val signed = witness.removePrefix(prefix).toLong()
             // Rotation or consent may advance the server generation once.
             // Reauthentication and renewal keep the signed generation.
             val advance = signed > 0 && op["action"] in listOf("rotate", "authorize", "replace")
             require(generation == signed || (advance && generation == signed + 1))
-        } else if (prior?.substringBefore(':') == id) {
-            require(prior == prefix + generation)
+        } else if (prior.any { it.substringBefore(':') == id }) {
+            require(prior.first() == prefix + generation)
         } else {
-            vault.save(name, (prefix + generation).toByteArray())
+            // Multiple refused fresh proofs can share a generation. Keep
+            // the pre-advance witness through each of those attempts.
+            val previous = if (hardwareRotation) prior.firstOrNull {
+                it.substringAfterLast(':').toLong() == generation - 1
+            } else null
+            val retained = previous?.let { "\n$it" }.orEmpty()
+            vault.save(name, (prefix + generation + retained).toByteArray())
         }
     }
 }
