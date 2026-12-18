@@ -61,6 +61,19 @@ target type-checks here and still fails to build in Xcode, as do embed-phase,
 entitlement and signing mistakes. Those still need a real build, and the
 delivery races still need a wrist.
 
+**The app verification walk.** `integration_test/app_verification_test.dart` is an
+on-device script for the project owner. It starts the real app on a phone and watches it
+while the owner and a server operator go through enrollment, portal sign-out, account
+approval, revoke and restore, a second phone on the same radio, offline upload, an
+in-place update and a late retry. It presses nothing and sends nothing itself. It is off
+by default: without `--dart-define=MM_VERIFICATION_DEV_SERVER=` set to the dev server's
+domain (`ServerConfig.devDomain`) it registers one notice and does nothing, any other
+value is refused, and the app is started only when the phone is already set to the dev
+server. The header of the file lists the stages and the optional defines.
+`test/app_verification_walk_test.dart` checks those rules on the host and never runs the
+walk, so a pass there says nothing about a phone. The `integration_test` SDK package is
+a dev dependency for this file only.
+
 ### Building for Release
 ```bash
 # Build.sh regenerates the Hive adapters (build_runner) with the Flutter SDK on PATH
