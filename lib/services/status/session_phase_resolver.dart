@@ -60,6 +60,7 @@ ResolvedPhase resolveSessionPhase({
   required bool isPendingDisable,
   required GpsStatus gpsStatus,
   required AutoMode autoMode,
+  bool listeningOnly = false,
   required bool txAllowed,
   required bool isOfflineMode,
   required bool isManualSession,
@@ -88,6 +89,7 @@ ResolvedPhase resolveSessionPhase({
       : (endsAt: endsAt, durationMs: null, remainingSec: 0);
 
   final status = resolveSessionStatus(
+    listeningOnly: listeningOnly,
     isInZoneGracePeriod: isInZoneGracePeriod,
     zoneGraceEndsAt: zoneGraceEndsAt,
     isZoneTransferInProgress: isZoneTransferInProgress,
@@ -149,8 +151,11 @@ ResolvedPhase resolveSessionPhase({
         'Waiting for GPS',
         gpsPhaseLabel(gpsStatus)
       ),
-    // Discovery is a zero-hop TX and stays allowed here, so the state is Passive,
-    // not "listen only". The cause of the block picks the detail.
+    SessionActivity.listeningOnly => (
+        'Listening only',
+        'Waiting for permission to transmit'
+      ),
+    // Intentional Passive still permits zero-hop discovery.
     SessionActivity.txBlocked => (
         'Passive only',
         isOfflineMode

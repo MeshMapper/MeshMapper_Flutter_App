@@ -15,6 +15,7 @@ StatusDeadline _d(DateTime t, [int sec = 4]) =>
     (endsAt: t, durationMs: 5000, remainingSec: sec);
 
 SessionStatus status({
+  bool listeningOnly = false,
   bool isInZoneGracePeriod = false,
   bool isZoneTransferInProgress = false,
   bool isAutoReconnecting = false,
@@ -42,6 +43,7 @@ SessionStatus status({
   bool isSessionActive = true,
 }) =>
     resolveSessionStatus(
+      listeningOnly: listeningOnly,
       isInZoneGracePeriod: isInZoneGracePeriod,
       zoneGraceEndsAt: isInZoneGracePeriod ? _t1 : null,
       isZoneTransferInProgress: isZoneTransferInProgress,
@@ -72,6 +74,16 @@ SessionStatus status({
     );
 
 void main() {
+  test('listening only holds every lane, including Passive discovery', () {
+    final view = status(listeningOnly: true, autoMode: AutoMode.passive);
+    expect(view.activity, SessionActivity.listeningOnly);
+    expect(view.discovery.isBlocked, true);
+    expect(view.targeted.isBlocked, true);
+    expect(view.txAuto.isBlocked, true);
+    expect(view.manual.isBlocked, true);
+    expect(status(txAllowed: false, autoMode: AutoMode.passive).activity,
+        isNot(SessionActivity.listeningOnly));
+  });
   group('a session-wide hold reaches every lane', () {
     test('nothing owns a disconnected session', () {
       final s = status(connectionStep: ConnectionStep.disconnected);

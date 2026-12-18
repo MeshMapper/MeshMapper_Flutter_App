@@ -2,32 +2,39 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:hive/hive.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:mesh_mapper/models/connection_state.dart' show ConnectionStep;
 import 'package:mesh_mapper/providers/app_state_provider.dart';
 import 'package:mesh_mapper/screens/settings/account_settings_page.dart';
-import 'package:mesh_mapper/services/bluetooth/bluetooth_service.dart';
-import 'package:mesh_mapper/services/meshcore/connection.dart';
-import 'package:mesh_mapper/services/offline_session_service.dart';
-import 'package:provider/provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
+import 'package:mesh_mapper/services/api_queue_service.dart';
 import 'package:mesh_mapper/services/api_service.dart';
-import 'package:mesh_mapper/services/app_auth/mapping_authorization.dart';
 import 'package:mesh_mapper/services/app_auth/auth_store.dart';
 import 'package:mesh_mapper/services/app_auth/enrollment_client.dart';
 import 'package:mesh_mapper/services/app_auth/grant_coordinator.dart';
+import 'package:mesh_mapper/services/app_auth/mapping_authorization.dart';
 import 'package:mesh_mapper/services/app_auth/models.dart';
 import 'package:mesh_mapper/services/app_auth/native_keys.dart';
+import 'package:mesh_mapper/services/app_auth/tag_reservations.dart';
+import 'package:mesh_mapper/services/bluetooth/bluetooth_service.dart';
+import 'package:mesh_mapper/services/external_commands/external_command_models.dart';
+import 'package:mesh_mapper/services/meshcore/connection.dart';
+import 'package:mesh_mapper/services/offline_session_service.dart';
 import 'package:mesh_mapper/services/portal_account_service.dart';
 import 'package:mesh_mapper/services/portal_token_store.dart';
 import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/utils/pkce.dart';
 import 'package:mesh_mapper/utils/store_links.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'drive_fixtures.dart';
 
 String b(int seed, [int count = 16]) => authBase64Url(List.filled(count, seed));
 http.Response reply(Object body, [int status = 200]) =>
@@ -593,6 +600,405 @@ void main() {
     await callback();
     expect((await require()).credentials.approvalId, approval);
   });
+  test('restart recovers the committed TX, only for this radio and session',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('drive-journal-');
+    Hive.init(dir.path);
+    addTearDown(() async {
+      await Hive.close();
+      await dir.delete(recursive: true);
+    });
+    var id = 'ZZZ-20261217-0001';
+    var resumed = false;
+    final posts = <List>[];
+    final gateway =
+        MappingAuthorization(() => coordinator, send: (_, leg, body, op) async {
+      if (leg == 'wardrive') {
+        posts.add(body['data']);
+      }
+      return http.Response(
+          jsonEncode({
+            'success': true,
+            'tx_allowed': true,
+            'expires_at': time + 300,
+            if (leg == 'auth') ...{
+              'session_id': id,
+              'zone': {'code': 'ZZZ'},
+              'rx_allowed': true,
+              if (!resumed)
+                ...block(1)
+              else ...{'resume_counter': 0, 'issued_through': 64},
+            }
+          }),
+          200,
+          headers: {
+            'date': HttpDate.format(
+                DateTime.fromMillisecondsSinceEpoch(time * 1000, isUtc: true))
+          });
+    });
+    Future<(ApiService, ApiQueueService)> open(String key) async {
+      final api = ApiService(installation: gateway, elapsed: () => 1000);
+      final queue = ApiQueueService(apiService: api);
+      await queue.init();
+      await api.requestAuth(reason: 'connect', publicKey: key, lat: 0, lon: 0);
+      expect(api.sessionId, id);
+      return (api, queue);
+    }
+
+    final a = 'a' * 64, b = 'a' * 63 + 'b';
+    var (api, queue) = await open(a);
+    expect((await api.reserveTag(id, capture))?.counter, 1);
+    expect(api.reservations.pending?.wireTag, token(1));
+    await queue.forceUpload();
+    expect(posts, isEmpty, reason: 'window not complete');
+    api.dispose();
+    queue.dispose();
+    await Hive.close();
+    Hive.init(dir.path);
+    resumed = true;
+    (api, queue) = await open(b);
+    expect(queue.queueSize, 0);
+    expect(api.pingCounter, 64,
+        reason: 'lost consumption state skips all supply');
+    api.dispose();
+    queue.dispose();
+    (api, queue) = await open(a);
+    expect(api.pingCounter, 1);
+    expect(queue.queueSize, 1);
+    await queue.forceUpload();
+    expect(posts.single.single['wire_tag'], token(1));
+    expect(posts.single.single['ping_counter'], 1);
+    expect((await api.reserveTag(id, capture))?.counter, 2);
+    await queue.finishTag(id, 2, 'FF(5.25)');
+    expect(queue.testBox!.values.single.heardRepeats, 'FF(5.25)');
+    await queue.enqueueRx(
+        latitude: 0,
+        longitude: 0,
+        heardRepeats: 'FF(5.25)',
+        timestamp: 2,
+        repeaterId: 'FF',
+        externalAntenna: false);
+    id = 'ZZZ-20261217-0002';
+    resumed = false;
+    time += 1;
+    await api.requestAuth(reason: 'connect', publicKey: a, lat: 0, lon: 0);
+    expect(api.sessionId, id);
+    await queue.flushQueue();
+    expect(posts.last.single['type'], 'RX');
+    expect(posts.last.single.containsKey('wire_tag'), false);
+    api.dispose();
+    queue.dispose();
+  });
+
+  test('late heartbeat cannot revive an expired or replaced grant', () async {
+    var ms = 0;
+    final pending = Completer<http.Response>();
+    final sent = Completer<void>();
+    const id = 'ZZZ-20261217-0003';
+    http.Response accepted(bool tx, int now) => http.Response(
+            jsonEncode({
+              'success': true,
+              'tx_allowed': tx,
+              'rx_allowed': true,
+              'expires_at': now + 300,
+              'session_id': id,
+              'zone': {'code': 'ZZZ'},
+              if (tx) ...block(1),
+            }),
+            200,
+            headers: {
+              'date': HttpDate.format(
+                  DateTime.fromMillisecondsSinceEpoch(now * 1000, isUtc: true))
+            });
+    final gateway =
+        MappingAuthorization(() => coordinator, send: (_, leg, body, op) async {
+      if (leg == 'auth') return accepted(true, time);
+      if (body['heartbeat'] == true) {
+        sent.complete();
+        return pending.future;
+      }
+      return accepted(false, time + 60);
+    });
+    final api = ApiService(
+        installation: gateway,
+        elapsed: () => ms,
+        reservations:
+            TagReservations(load: (_) async => null, save: (_, __) async {}));
+    addTearDown(api.dispose);
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'fe' * 32, lat: 0, lon: 0);
+    final original = api.permit('fe' * 32);
+    expect(original.allowed(), true);
+    expect(api.permit('ff' * 32).allowed(), false);
+    ms = 2000;
+    final heartbeat = api.sendHeartbeat(lat: 0, lon: 0);
+    await sent.future;
+    ms = 60000;
+    await api.uploadBatch([
+      {'type': 'RX'}
+    ]);
+    expect(api.listeningOnly, true);
+    pending.complete(accepted(true, time + 62));
+    await heartbeat;
+    expect(api.listeningOnly, true);
+    expect(original.allowed(), false);
+    await expectLater(
+        api.requestAuth(
+            reason: 'connect', publicKey: 'ff' * 32, lat: 0, lon: 0),
+        failed);
+  });
+
+  test(
+      'late commands cannot borrow a later deadline and 30min waits for admission',
+      () async {
+    var ms = 0;
+    var posts = 0;
+    var recovered = 0;
+    final gateway = MappingAuthorization(() => coordinator,
+        send: (_, route, body, op) async {
+      if (route == 'wardrive') posts++;
+      final now = time + ms ~/ 1000;
+      return http.Response(
+          jsonEncode({
+            'success': true,
+            'tx_allowed': true,
+            'rx_allowed': true,
+            'expires_at': now + 300,
+            if (route == 'auth') ...{
+              'session_id': 'ZZZ-20261217-0001',
+              'zone': {'code': 'ZZZ'},
+              ...block(1)
+            }
+          }),
+          200,
+          headers: {
+            'date': HttpDate.format(
+                DateTime.fromMillisecondsSinceEpoch(now * 1000, isUtc: true))
+          });
+    });
+    final api = ApiService(
+        installation: gateway,
+        elapsed: () => ms,
+        reservations:
+            TagReservations(load: (_) async => null, save: (_, __) async {}));
+    addTearDown(api.dispose);
+    api.onSessionExpiredRecovery = () async {
+      recovered++;
+      return SessionRecoveryResult.failed;
+    };
+    final radio = 'ae' * 32;
+    await api.requestAuth(reason: 'connect', publicKey: radio, lat: 0, lon: 0);
+    final command = api.permit(radio);
+    ms = 200000;
+    await api.sendHeartbeat(lat: 0, lon: 0);
+    ms = 300000;
+    expect(api.permit(radio).allowed(), true);
+    expect(command.allowed(), false);
+    ms = 2000000;
+    api.onWake();
+    expect(
+        await api.uploadBatch([
+          {'type': 'RX'}
+        ]),
+        UploadResult.held);
+    expect(posts, 1);
+    expect(recovered, 1);
+    expect(api.listeningOnly, true);
+  });
+
+  test(
+      'expired queue survives failed admission and a new confirmed session retries',
+      () async {
+    final api = ApiService(
+        installation: MappingAuthorization(() => coordinator,
+            send: (_, leg, body, op) async {
+          if (leg == 'auth') {
+            return reply({
+              'success': true,
+              'session_id': 'ZZZ-20261217-0001',
+              'rx_allowed': true,
+              'tx_allowed': false,
+              'expires_at': time + 300,
+              'zone': {'code': 'ZZZ'}
+            });
+          }
+          return reply({'success': false, 'reason': 'session_expired'}, 401);
+        }),
+        reservations:
+            TagReservations(load: (_) async => null, save: (_, __) async {}));
+    addTearDown(api.dispose);
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'cd' * 32, lat: 0, lon: 0);
+    api.onSessionExpiredRecovery = () async => SessionRecoveryResult.failed;
+    expect(
+        await api.uploadBatch([
+          {'type': 'RX'}
+        ]),
+        UploadResult.held);
+    expect(api.hasSession, true);
+    expect(api.listeningOnly, true);
+    api.onSessionExpiredRecovery = () async => SessionRecoveryResult.recovered;
+    expect(
+        await api.uploadBatch([
+          {'type': 'RX'}
+        ]),
+        UploadResult.held);
+  });
+
+  test(
+      'active uploads refill without heartbeat and standalone retry never extends time',
+      () async {
+    var ms = 0;
+    const id = 'ZZZ-20261217-0001';
+    final radio = 'fa' * 32;
+    final refs = <String>[];
+    Map? record;
+    final journal = TagReservations(
+        load: (_) async => record,
+        save: (_, v) async {
+          record = v;
+        });
+    var allowed = true;
+    var standalone = 0;
+    var server = time;
+    final gateway = MappingAuthorization(() => coordinator,
+        send: (grant, leg, body, op) async {
+      final data = <String, dynamic>{
+        'success': true,
+        'tx_allowed': allowed,
+        'expires_at': server + 300
+      };
+      if (leg == 'auth') {
+        data.addAll({
+          'session_id': id,
+          'rx_allowed': true,
+          'zone': {'code': 'ZZZ'}
+        });
+        if (record == null) {
+          data.addAll(block(1));
+        } else if (allowed) {
+          data.addAll({'resume_counter': 0, 'issued_through': 128});
+        }
+      } else if (body['action'] == 'batch') {
+        expect(body['batch_id'], op);
+        refs.add(body['refill']['op_id']);
+        throw TimeoutException('reply lost');
+      } else if (body['action'] == 'refill') {
+        refs.add(op);
+        standalone++;
+        expect(body['previous'], 64);
+        data.addAll(block(65));
+      } else {
+        expect(body['action'], 'heartbeat');
+      }
+      return http.Response(jsonEncode(data), 200, headers: {
+        'date': HttpDate.format(
+            DateTime.fromMillisecondsSinceEpoch(server * 1000, isUtc: true))
+      });
+    });
+    final api = ApiService(
+        installation: gateway, reservations: journal, elapsed: () => ms);
+    addTearDown(api.dispose);
+    Future<void> connect() async {
+      await api.requestAuth(
+          reason: 'connect', publicKey: radio, lat: 0, lon: 0);
+    }
+
+    await connect();
+    expect(api.listeningOnly, false);
+    for (var i = 1; i <= 56; i++) {
+      expect((await api.reserveTag(id, capture))?.counter, i);
+      await journal.finish(id, i, (_, __) async {});
+    }
+    expect(
+        await api.uploadBatch([
+          {'type': 'RX'}
+        ]),
+        UploadResult.held);
+    expect(refs, hasLength(1));
+    server += 5;
+    ms += 5000;
+    await Future.wait([api.fallbackRefill(), api.fallbackRefill()]);
+    expect(standalone, 1);
+    expect(refs[1], refs.first);
+    expect(journal.issued, 128);
+    ms = 299000;
+    withClock(Clock.fixed(DateTime.utc(2038)), () {
+      expect(api.listeningOnly, false);
+    });
+    ms = 300000;
+    withClock(Clock.fixed(DateTime.utc(2000)), () {
+      api.onWake();
+      expect(api.listeningOnly, true);
+    });
+    ms = 720000;
+    server = time + 720;
+    allowed = false;
+    await connect();
+    expect(api.listeningOnly, true, reason: 'resume_at_12min_without_capacity');
+    expect(await api.reserveTag(id, capture), isNull);
+    expect(journal.consumed, 56);
+    allowed = true;
+    server += 1;
+    await connect();
+    expect(api.listeningOnly, false);
+    expect((await api.reserveTag(id, capture))?.counter, 57);
+    await coordinator.handleStatus(AuthStatus.installRevoked);
+    expect(api.listeningOnly, true);
+  });
+
+  test('heartbeat recovers the lost standalone operation exactly once',
+      () async {
+    const id = 'ZZZ-20261217-0004';
+    final operations = <String>[];
+    final gateway = MappingAuthorization(() => coordinator,
+        send: (grant, route, payload, op) async {
+      final data = <String, dynamic>{
+        'success': true,
+        'tx_allowed': true,
+        'expires_at': time + 300,
+      };
+      if (route == 'auth') {
+        data.addAll({
+          'session_id': id,
+          'rx_allowed': true,
+          'zone': {'code': 'ZZZ'},
+          'resume_counter': 8,
+          'issued_through': 64,
+        });
+      } else if (payload['action'] == 'refill') {
+        operations.add(op);
+        throw TimeoutException('reply lost');
+      } else {
+        expect(payload['action'], 'heartbeat');
+        expect(payload['coords'], isA<Map>());
+        expect(payload['refill']['previous'], 64);
+        operations.add(payload['refill']['op_id']);
+        data.addAll(block(65));
+      }
+      return http.Response(jsonEncode(data), 200, headers: {
+        'date': HttpDate.format(
+            DateTime.fromMillisecondsSinceEpoch(time * 1000, isUtc: true))
+      });
+    });
+    final api = ApiService(
+        installation: gateway,
+        elapsed: () => 1000,
+        reservations:
+            TagReservations(load: (_) async => null, save: (_, __) async {}));
+    addTearDown(api.dispose);
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'bb' * 32, lat: 0, lon: 0);
+    expect(await api.reserveTag(id, capture), isNull);
+    await api.fallbackRefill();
+    await api.fallbackRefill();
+    expect(operations, hasLength(1));
+    await api.sendHeartbeat(lat: 0, lon: 0);
+    expect(operations, hasLength(2));
+    expect(operations.toSet(), hasLength(1));
+    expect((await api.reserveTag(id, capture))?.counter, 65);
+  });
+
   test('heartbeat and queue share a renewal and preserve the drive clock',
       () async {
     final sends = <String>[];
@@ -603,18 +1009,21 @@ void main() {
       if (leg == 'auth') {
         return reply({
           'success': true,
-          'session_id': 'TEST-1',
+          'session_id': 'ZZZ-20261217-0001',
           'expires_at': time + 300,
           'tx_allowed': true,
           'rx_allowed': true,
+          'zone': {'code': 'ZZZ'},
           'resume_counter': 42
         });
       }
-      expect(payload['session_id'], 'TEST-1');
+      expect(payload['session_id'], 'ZZZ-20261217-0001');
       return reply({'success': true});
     });
     final api = ApiService(
         installation: gateway,
+        reservations:
+            TagReservations(load: (_) async => null, save: (_, __) async {}),
         client: MockClient((_) async => throw StateError('legacy')));
     addTearDown(api.dispose);
     await api.requestAuth(
@@ -623,14 +1032,14 @@ void main() {
     final previous = await require();
     await coordinator.handleStatus(AuthStatus.grantExpired, forGrant: previous);
     await Future.wait<Object?>([
-      api.sendHeartbeat(),
+      api.sendHeartbeat(lat: 0, lon: 0),
       api.uploadBatch([
         {'type': 'RX'}
       ])
     ]);
     expect(sends.length, 3);
     expect(exchanges.length, 2);
-    expect(api.sessionId, 'TEST-1');
+    expect(api.sessionId, 'ZZZ-20261217-0001');
     expect(api.pingCounter, 42);
     expect(api.sessionExpiresAt, expiry);
     await coordinator.handleStatus(AuthStatus.installRevoked);
@@ -640,7 +1049,7 @@ void main() {
         ]),
         UploadResult.held);
     expect(sends.length, 3);
-    expect(api.sessionId, 'TEST-1');
+    expect(api.sessionId, 'ZZZ-20261217-0001');
   });
 
   test('logout cannot erase a withdrawal or restore a declined approval',
@@ -1305,6 +1714,39 @@ void main() {
     return app;
   }
 
+  test('watch and Siri refuse manual and Passive starts while listening only',
+      () async {
+    final app = await provider(
+        (_, __, ___, ____) async => reply({
+              'success': true,
+              'session_id': 'ZZZ-20261217-0001',
+              'zone': {'code': 'ZZZ'},
+              'rx_allowed': true,
+              'tx_allowed': false,
+              'expires_at': time + 300
+            }),
+        connected: true);
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'ab' * 32, lat: 0, lon: 0);
+    expect(app.listeningOnly, true);
+    for (final source in ExternalCommandSource.values) {
+      for (final kind in [
+        ExternalSessionCommandKind.startSession,
+        ExternalSessionCommandKind.manualPing
+      ]) {
+        final admission = app.admitExternalSessionCommand(
+            ExternalSessionCommand(
+                id: 'fixture',
+                source: source,
+                kind: kind,
+                issuedAt: DateTime.now(),
+                mode: 'passive'));
+        expect(admission.disposition, ExternalCommandDisposition.refused);
+        expect(admission.reason?.rawText, 'Listening only');
+      }
+    }
+  });
+
   for (final record in [true, false]) {
     test(record ? 'record_offline_then_late_success' : 'timeout_dismissed',
         () async {
@@ -1343,8 +1785,14 @@ void main() {
   test('provider logout after admission prevents connection completion',
       () async {
     await personal();
-    final app = await provider((_, __, ___, ____) async => reply(
-        {'success': true, 'session_id': 'live', 'expires_at': time + 300}));
+    final app = await provider((_, __, ___, ____) async => reply({
+          'success': true,
+          'session_id': 'ZZZ-20261217-0001',
+          'zone': {'code': 'ZZZ'},
+          'tx_allowed': true,
+          'rx_allowed': true,
+          'expires_at': time + 300
+        }));
     expect(await app.authorizeConnection(ServerConfig.revision.value), true);
     final result = await app.createAuthCallback()();
     expect(result?['success'], true);
@@ -1534,7 +1982,11 @@ void main() {
       if (leg == 'auth') {
         return reply({
           'success': true,
-          'session_id': payload['offline_mode'] == true ? 'saved' : 'live',
+          'session_id':
+              payload['offline_mode'] == true ? 'saved' : 'ZZZ-20261217-0001',
+          'zone': {'code': 'ZZZ'},
+          'tx_allowed': true,
+          'rx_allowed': true,
           'expires_at': time + 300
         });
       }
@@ -1672,8 +2124,14 @@ void main() {
         };
         return denial(AuthStatus.grantExpired);
       }
-      return reply(
-          {'success': true, 'session_id': 'live', 'expires_at': time + 300});
+      return reply({
+        'success': true,
+        'session_id': 'ZZZ-20261217-0001',
+        'zone': {'code': 'ZZZ'},
+        'tx_allowed': true,
+        'rx_allowed': true,
+        'expires_at': time + 300
+      });
     });
     expect(await app.authorizeConnection(ServerConfig.revision.value), true);
     var prompts = 0;
@@ -1705,7 +2163,7 @@ void main() {
     expect(prompts, 2);
     expect(admissions, 2);
     expect(store.state!.generation, 3);
-    expect(api.sessionId, 'live');
+    expect(api.sessionId, 'ZZZ-20261217-0001');
   });
 
   for (final target in [AuthPlatform.ios, AuthPlatform.android]) {
@@ -2219,6 +2677,8 @@ class _SyntheticApi extends ApiService {
   _SyntheticApi(MappingAuthorization auth)
       : super(
             installation: auth,
+            reservations: TagReservations(
+                load: (_) async => null, save: (_, __) async {}),
             client: MockClient(
                 (_) async => throw StateError('unexpected transport')));
   int disabled = 0;

@@ -10,6 +10,7 @@ import 'package:mesh_mapper/services/api_queue_service.dart';
 import 'package:mesh_mapper/services/countdown_timer_service.dart';
 import 'package:mesh_mapper/services/fix_altitude.dart';
 import 'package:mesh_mapper/services/gps_service.dart';
+import 'package:mesh_mapper/services/app_auth/drive_deadline.dart';
 import 'package:mesh_mapper/services/meshcore/connection.dart';
 import 'package:mesh_mapper/services/ping_service.dart';
 import 'package:mesh_mapper/services/wakelock_service.dart';
@@ -139,6 +140,7 @@ Position _pos(double lat, double lon) => Position(
     );
 
 PingService _buildService(_FakeGps gps, _FakeConnection conn) => PingService(
+      radioPermit: (_) => RadioPermit(() => true),
       gpsService: gps,
       connection: conn,
       apiQueue: _FakeApiQueue(),

@@ -24,6 +24,7 @@ SessionStatus resolveSessionStatus({
   required bool isPendingDisable,
   required bool isGpsLocked,
   required AutoMode autoMode,
+  bool listeningOnly = false,
   required bool txAllowed,
   required bool isManualSession,
   required bool isPingSending,
@@ -46,6 +47,7 @@ SessionStatus resolveSessionStatus({
   // Ranks 1 to 7: the session as a whole is unavailable, so no lane is acting
   // and every button is held for the same reason.
   final sessionWide = _sessionWide(
+    listeningOnly: listeningOnly,
     isInZoneGracePeriod: isInZoneGracePeriod,
     zoneGraceEndsAt: zoneGraceEndsAt,
     isZoneTransferInProgress: isZoneTransferInProgress,
@@ -333,6 +335,7 @@ StatusLane _autoLane(AutoMode mode) => switch (mode) {
   required bool isPendingDisable,
   required bool isGpsLocked,
   required AutoMode autoMode,
+  bool listeningOnly = false,
   required bool txAllowed,
 }) {
   if (isInZoneGracePeriod) {
@@ -358,6 +361,9 @@ StatusLane _autoLane(AutoMode mode) => switch (mode) {
   // (see the caller), so it still outranks GPS and a blocked zone, both skipped
   // here while it is set, without flattening every lane onto one deadline.
   if (isPendingDisable) return null;
+  if (listeningOnly) {
+    return (activity: SessionActivity.listeningOnly, deadline: null);
+  }
   if (!isGpsLocked) {
     return (activity: SessionActivity.waitingForGps, deadline: null);
   }

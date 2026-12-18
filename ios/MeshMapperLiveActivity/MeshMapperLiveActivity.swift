@@ -973,6 +973,7 @@ extension MeshMapperActivityAttributes.ContentState {
     case "disconnected": return "Offline"
     // Discovery is a zero-hop TX that stays allowed here, so the wrist says
     // Passive, not "Blocked", matching the phone and the glance.
+    case "listening_only": return "Listening only"
     case "tx_blocked": return "Passive"
     case "stopping", "stopped": return "Stopped"
     case "starting": return "Starting"
@@ -1008,7 +1009,7 @@ extension MeshMapperActivityAttributes.ContentState {
     case "disconnected": return "wifi.slash"
     // Passive only: channel TX is blocked but discovery still works, so this
     // reads as listen-only (the Passive mode's own ear), not a prohibition sign.
-    case "tx_blocked": return "ear"
+    case "listening_only", "tx_blocked": return "ear"
     case "starting": return "hourglass"
     default: return "antenna.radiowaves.left.and.right"
     }
@@ -1029,7 +1030,7 @@ extension MeshMapperActivityAttributes.ContentState {
     case "listening", "listening_discovery", "listening_trace": return .teal
     case "waiting", "waiting_discovery", "waiting_trace", "cooldown": return .cyan
     case "skipped", "deferred", "waiting_for_gps", "paused_outside_zone",
-      "tx_blocked":
+      "listening_only", "tx_blocked":
       return .orange
     case "disconnected": return .red
     case "stopped": return .gray

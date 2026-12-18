@@ -5,6 +5,7 @@ import 'package:fake_async/fake_async.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/services/meshcore/buffer_utils.dart';
+import 'package:mesh_mapper/services/app_auth/drive_deadline.dart';
 import 'package:mesh_mapper/services/meshcore/connection.dart';
 import 'package:mesh_mapper/services/meshcore/protocol_constants.dart';
 import 'package:mesh_mapper/services/meshcore/scope_lease.dart';
@@ -134,7 +135,7 @@ void onScopeClock<T extends FakeCompanionTransport>(T Function() makeRadio,
   fakeAsync((async) {
     final radio = makeRadio();
     final conn = MeshCoreConnection(transport: radio);
-    body(async, radio, conn);
+    RadioPermit(() => true).dispatch(() => body(async, radio, conn));
     conn.dispose();
     radio.dispose();
     async.flushMicrotasks();

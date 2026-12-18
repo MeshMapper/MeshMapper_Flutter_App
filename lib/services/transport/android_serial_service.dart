@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
+import '../app_auth/drive_deadline.dart';
 import '../../utils/debug_logger_io.dart';
 import '../bluetooth/bluetooth_service.dart';
 import 'stream_transport_base.dart';
@@ -78,7 +79,12 @@ class AndroidSerialService extends StreamTransportBase {
 
   @override
   Future<void> writeRawBytes(Uint8List data) async {
-    await _methodChannel.invokeMethod('write', {'data': data});
+    final permit = RadioPermit.current;
+    permit?.check();
+    await _methodChannel.invokeMethod('write', {
+      'data': data,
+      if (permit?.until != null) 'deadline': permit!.until,
+    });
   }
 
   @override

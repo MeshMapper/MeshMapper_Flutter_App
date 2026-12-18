@@ -1209,7 +1209,13 @@ fit a 375 pt phone at normal text without any shrinking; it skips the width case
 
 ### API Queue System
 
-Ping observations and repeater adverts share one persistent upload queue.
+Ping observations and repeater adverts share one persistent upload queue per owner.
+Signed mobile sessions open `live_<digest>` after admission. The digest covers
+the server audience, installation, provider, approval and complete companion
+public key. An account change or server switch cannot redirect the old box.
+The legacy queue stays separate. A signed disconnect clears saved rows only
+after upload or successful preservation. A failed save keeps the original
+records and reports the problem. See TX Wire-Tag for the send journal.
 
 - **Storage**: Hive-based persistent queue survives app restarts
 - **Batch Size**: Max 50 messages per batch. A periodic batch timer uploads every 15 seconds (60 seconds on a constrained link), and a ping flush runs 5 seconds after a ping is enqueued (60 seconds constrained)
@@ -1603,19 +1609,50 @@ Sound notifications for TX pings and RX observations, configurable on/off.
 
 ### Session Heartbeat
 
-Prevents session timeout during long wardriving sessions by periodically refreshing the session expiry.
+The mobile session clock starts with a successful live admission. Only a
+successful current batch or heartbeat can move it forward. Each signed
+heartbeat includes `action=heartbeat`, `heartbeat=true` and the current fix.
+A standalone refill, credential renewal, evidence check or network event
+cannot refresh the drive.
 
-- **Trigger**: Enabled when the API session is acquired at connect (`enableHeartbeat()`), and again on every auto-ping start, zone re-entry and zone transfer. Disabled on disconnect, on entering zone grace or a zone transfer, and by the Offline Mode hot switch. Stopping an auto mode does NOT disable it, on either stop path: the session stays valid while the radio is connected and idle, and the 15 minute idle disconnect is what ends it. (The pending-disable drain used to disable it, so a stop tapped during an echo window let the session lapse and the next Start came back `session_expired`.)
-- **Timing**: Heartbeat fires **1 minute before** session `expires_at`. If already expired, sends immediately, but never more than one send per 30s (`minHeartbeatSpacing`). The floor matters because `expires_at` is server-clock while the delay math runs on the device clock: a device clock 4+ minutes fast (server TTL is 300s) makes every fresh expiry read as already due, and without the floor the "send immediately" path re-fired one POST per network round trip (the 2026-08-29 storm: 361k POSTs in 64 minutes from one device). An in-flight guard keeps re-entrant `scheduleHeartbeat` callers (upload success, per-ping session check) from stacking concurrent send chains, and a circuit breaker (`maxHeartbeatsPerMinute` = 6) pauses the lane for 60s as a backstop. Regression tests: `test/services/api_service_heartbeat_test.dart`.
-- **Storm brake (429)**: a `rate_limited` answer from `/wardrive` carries `Retry-After` (75s by default) and keeps the session valid (server contract: `docs/APP_API.md` Appendix C item 9, "a 429 is not a sign-out"). `ApiService` parses it into one per-session hold, `wardriveBackoff`, that every sender on that door respects: `uploadBatch` returns `UploadResult.held` (no retry spent), `checkSessionValid` skips the post and reports the last known verdict so the ping itself proceeds, and the keepalive reschedules after the hold instead of going quiet. The brake re-arms its penalty on every blocked hit, so one lane knocking through it would keep all of them locked out. Without the keepalive reschedule, a braked session lapsed while the car was stopped (no ping or upload restarted the lane), the next post got a 401 and the app re-minted a fresh session id, which is exactly what the brake must not cause (VLC-20260903-0002). A new session id drops the hold. The hold honours `Retry-After` in full, up to the one hour ceiling `maxWardriveRetryAfter`: the server derives the value from its penalty and re-arms the lockout on every blocked hit, so a client that retries before the penalty has run is braked for the rest of the session, which is why the app never shortens it. The 429 path on the server answers before any session work and does not refresh `expires_at`, so a hold that outlasts the 300 s session TTL lets the session lapse, and the TX pings queued behind wire tags minted under it are dropped when the next `/auth` returns a new session id. The app cannot close that gap without knocking into the open window; it is a server matter (refresh the expiry on a 429, or keep the penalty under the TTL). In practice the brake only trips above 300 posts per 60 s from one session, so a healthy app never sees it. Tests: `test/services/api_service_rate_limit_test.dart`.
-- **Mechanism**: POST to `/wardrive-api.php/wardrive` with `heartbeat: true` flag and optional GPS coordinates
-- **Response**: Returns updated `expires_at`, which schedules the next heartbeat
-- **Expiry recovery**: A live online companion treats only `session_expired` as recoverable. It serializes one replacement `/auth` (a second caller joins the in-flight attempt; while a group handoff holds that slot every caller is instead answered `superseded` at once, `resolveSessionRecoveryJoin`, see Multi-region groups), preserves the BLE connection and current auto mode, and through `_mintAndApplyReplacementSession` (the back half a group handoff shares with it; a success
-  answer with no usable session id while ownership held is a failure, not a superseded request)
-  for `_sessionZoneCode`, the zone the session belongs to (else the current zone, so a recovery
-  that ran while a handoff was deferred behind it never mints in a member the session is not in) refreshes the region channels, validator, flood scope, capacity, Smart Pinging settings and path widths, then lets the recovered heartbeat lane own its next schedule. A recovered path policy applies the enforced regional width when present and otherwise restores the device firmware width, while retaining the user's trace-width preference. A recovery captures the exact connection and lifecycle generation, blocks new TX, and waits for an on-air TX window to finish its queued old wire tag before cleanup and session swap. Disconnect, zone transfer, Offline Mode, reconnect and disposal invalidate that ownership and wait for the recovery before releasing the current session. A superseded request is distinct from a failed recovery: stale preflights stop without a disconnect, stale heartbeats end quietly, and stale uploads stay held. If replacement configuration cannot be applied, the replacement session is explicitly released before the ordinary fatal path. Stale wire-tagged TX rows are removed before the new session ID is installed; untagged passive observations stay queued. Recovery is refused during disconnect, zone transfer, connection setup and Offline Mode. Other session and auth errors still follow the normal fatal-session path. A scheduled keepalive that comes back `session_expired` while the app is idle does NOT recover: no auto mode running, starting or stopping, no ping in flight, no Manage session open and nothing queued for upload (`sessionIsIdle` in `lib/services/idle_session.dart`, wired as `ApiService.isSessionIdle`). It stops the keepalive timers, leaves the lapsed session in place and logs under `[HEARTBEAT]`. This is the Android case where a stopped mode lets the backgrounded process freeze, the keepalive never fires, and the overdue one comes back expired on resume; recovering there minted a session that never saw a ping (empty sessions on the admin dashboard). The next Start or manual ping recovers it through `checkSessionValid`, which always posts its own heartbeat rather than trusting the stored expiry, and the heartbeat's enabled flag is kept so the recovered session reschedules its keepalive. The Manage sheet's `/repeater` actions (claim, unclaim, neighbour upload) run the same check first, since that door reports an expired session but never recovers one. A keepalive answer is only acted on while its session is still the current one: a failed answer for a session a manual action has since replaced is ignored, so it cannot cancel or retry the replacement's keepalive. The idle disconnect timer is untouched. Upload and preflight recovery are not gated, and a busy app recovers exactly as before.
-- **Bounding the recovery wait**: ownership is one predicate, `_ownsSessionRecovery(generation, connection, publicKey)`, re-read after every await: not disposed, still the current generation, not in Offline Mode, not connecting, reconnecting or transferring, still at `ConnectionStep.connected`, the same `MeshCoreConnection` instance and the same device public key. The teardown paths bump that generation (`_invalidateLiveSessionRecovery`) and then wait, but only for `sessionRecoveryWaitTimeout` (15 s, through `awaitSessionRecoveryBounded`), after which they carry on and log under `[SESSION]`. Giving up is safe precisely because of the ownership re-read: the recovery finishes on its own and finds it has been superseded. A recovery is two network legs (an `/auth` POST, then the channel and validator work it applies), and an unbounded wait held `disconnect()` and `_startAutoReconnect()` for as long as it liked with the UI already reading Disconnecting and the radio still up. `disconnect()` releases the sign gate and the repeater-admin slot (`abortPendingSign()`, `abortPendingAdmin()`) BEFORE that wait, not after it: a live sign holding the gate through all 15 seconds is exactly what aborting first exists to prevent. A superseded recovery releases the replacement session it already minted through `_releaseRecoveredSession` without being awaited, because that release is a second `/auth` POST that can sit for 30 s, nothing on this path depends on its answer, and the caller that superseded it is blocked on this recovery settling. A recovery that fails for its own reasons still awaits its release before returning `failed`.
-- **Flow**: Auth response sets initial `expires_at` → each wardrive POST or heartbeat updates it → timer reschedules automatically
+`DriveDeadline` uses the trusted HTTP Date and the session's `expires_at`.
+The elapsed anchor is the original request start, charging the whole round
+trip and rounding the server's second conservatively. Darwin uses
+`CLOCK_MONOTONIC_RAW` and Android uses `CLOCK_BOOTTIME`. Both include sleep.
+No wall-clock comparison or persisted anchor grants transmission permission.
+An unavailable or regressing clock needs fresh confirmation. A duplicate or
+older expiry cannot move the deadline.
+
+- Schedule the next heartbeat about one minute before expiry. Enforce the
+  30-second spacing floor, one in-flight request, the six-per-minute circuit
+  breaker and the shared `wardriveBackoff` hold. Upload success can postpone
+  heartbeats indefinitely. The browser retains its legacy heartbeat schedule.
+- At five minutes without accepted activity, or on loss of permission, show
+  **Listening only**. Keep the companion, receive processing, existing echo
+  windows, requested mode and unsent observations. Do not start mapping radio
+  commands. Intentional Offline Mode still permits Passive discovery.
+- Refresh status on wake. Recheck capacity while driving or use Retry while
+  idle. A temporarily unavailable admission keeps the queue. After 30 minutes
+  from the same activity require admission before submitting further data.
+  Expiry alone creates no offline file. A stationary revoke remains final.
+- `_recoverExpiredLiveSession` serializes replacement with the group handoff,
+  waits for the TX window and rechecks the connection, installation authority,
+  zone and full radio identity before installing settings. Respect Stop, the
+  current mode, the new slot decision and the tag supply. Superseded replies
+  cannot close or restart a newer drive.
+- `RadioPermit` follows each mapping command through asynchronous waits and
+  enforces its original deadline even across a newer heartbeat. The companion
+  command gate requires it for channel, discovery, trace and scope writes.
+  BLE checks it on each write attempt, stream transports at dispatch and
+  Android USB again in the native executor using elapsed realtime. Contact
+  restoration and reception remain available.
+
+The signed transport is still injected. Mobile network operations remain
+closed without it. Deployment requires both radio readers, durable request
+receipts and proof handling. Exercise the independent timers and queue with
+`app_transmit_deadline_test.dart`, `app_grant_coordinator_test.dart`,
+`api_service_heartbeat_test.dart`, `api_service_session_recovery_test.dart`
+and `api_service_rate_limit_test.dart`.
 
 ### External Antenna Flag
 
@@ -2443,67 +2480,35 @@ fan-out logic (`MeshMapper_Server/dev/index.php`):
 
 ### TX Wire-Tag (Location Privacy)
 
-By default a TX ping does not broadcast GPS on the air. It sends a short keyed token, and the
-coordinates travel only through the API. Anyone holding the community channel key can still
-decrypt the channel message, but sees the token, not a location.
+The session server supplies the complete 14-character radio tag,
+`MM:2` followed by ten canonical base64url characters. The app sends it
+unchanged on `#wardriving` and tracks that same payload for echoes. Broadcast
+My Coordinates optionally appends `:lat,lon` to the radio payload only.
+The queue retains the bare `wire_tag` and `ping_counter` in Hive fields
+17 and 16. Without both an issued tag and permission, skip the tagged send.
+Never synthesize a tag or switch to coordinates. The legacy codec lives
+only in tests for the historical vectors.
 
-- **On-air body** (the decrypted `#wardriving` message, composed once in `ping_service.dart` and
-  reused for both the transmit and the `TxTracker.startTracking(payload:)` echo match):
-  - **Default (privacy):** `MM:<10 base64url>` (for example `MM:YVNPAr5OIw`), the keyed wire tag.
-    13 characters, two 16-byte AES blocks.
-  - **Broadcast My Coordinates** (Settings > Wardriving > Privacy, `preferences.broadcastCoords`,
-    default off): `MM:<tag>:lat,lon`. The keyed tag is kept so cross-region spillover can still be
-    attributed by region, and the plaintext coordinates are appended. Only the on-air body carries
-    the suffix; the API still receives the bare `MM:<tag>` as `wire_tag`. With no session yet the
-    body is `MM:lat,lon`.
-  - **Server contract for the combined form:** observers report the full on-air body, so the
-    server strips the `:lat,lon` suffix (`wireTagBare` in `MeshMapper_Server/wire_tag_codec.php`)
-    before the coverage observer join and the spillover decode. Coverage gaps for the combined
-    form are fixed server-side, never by dropping the tag in the app.
-- **Codec** (`lib/services/meshcore/wire_tag_codec.dart`): packs region (15 bits, base-26 of the
-  3-letter IATA), date (15 bits, `(year-2020)*512 + month*32 + day`), session number (14 bits) and
-  counter (11 bits) into 55 bits, then runs a 4-round keyed Feistel over two 28-bit halves (round
-  function: first 4 bytes of `SHA-256(key || round || half)`), base64url without padding. The
-  date is encoded so `decode` rebuilds the full `region-YYYYMMDD-NNNN` session id and a recycled
-  daily session number cannot collide across days. 55 bits exceeds the JavaScript exact-integer
-  range, so the codec only ever works on the two halves with arithmetic (`*`, `~/`, `%`), never
-  bitwise operators, which dart2js truncates to 32 bits. It must stay byte-identical to PHP
-  `wireTagEncode`; canonical vectors live in `test/services/wire_tag_codec_test.dart` (key
-  `TESTKEY`, `PAR-20260611-0013` ping 1 = `MM:YVNPAr5OIw`).
-- **Key** (`wire_key`): delivered by `/auth` and held in `ApiService`. With no key the app falls
-  back to an un-keyed tag (still coordinate-free). Never log the raw key; only its length.
-- **Counter**: per session, incremented on each token-mode TX, untouched by the heartbeat. A fresh
-  `/auth` that reuses the session resumes from the response's `resume_counter`; a brand-new
-  session starts at 0. Resetting on a reused session would re-mint tags identical to earlier
-  pings, which the server's dedupe silently drops. The server is the counter's source of truth.
-  At the 11-bit cap (2047) the app flushes the queue under the still-valid session, then
-  disconnects through `handleSessionError('session_limit', ...)`.
-- **API payload**: token-mode TX items add `ping_counter` and `wire_tag` (`ApiQueueItem` Hive
-  fields 16 and 17, sent only when set). Coordinate-mode items omit them and take the server's
-  coordinate path.
-- **A tag never outlives the session that minted it, and such a ping is dropped.** The server
-  recomputes the tag from the session id a batch is posted under and skips a mismatched entry
-  while still answering success, so the ping would vanish with no error anywhere. Two paths could
-  carry a tag across a session boundary, and both drop the tagged item:
-  1. **Offline preservation.** `extractAllAsJson()` (the pre-disconnect snapshot taken by
-     `handleSessionError`) leaves tagged TX pings out, because that snapshot is uploaded later
-     under a new `offline-YYYYMMDD-NNNN` session. Untagged RX, DISC and TRACE rows are kept.
-  2. **A new session id under a kept queue.** `ApiService` fires `onSessionIdChanged` when `/auth`
-     returns a different id, and the provider runs `ApiQueueService.dropStaleTaggedItems()`. This
-     matters for auto-reconnect, which keeps the queue. Zone grace and zone transfer clear the
-     queue before re-auth, and a group handoff runs the same drop itself after its release (see
-     Multi-region groups).
-  Every item queued when the session changes was minted under the old session, so a blanket drop
-  is exact and needs no per-item bookkeeping.
-- **Why drop rather than re-tag or strip.** Mismatches are rare (about 0.2% of TX pings).
-  Re-minting under the new session would claim a tag that never went out on the air, breaking the
-  observer join and spillover attribution. Stripping the tag sends the ping down the coordinate
-  path, where with no observer row left to join it inserts as DEAD and paints a grey cell for a
-  ping that was actually heard. A ping that cannot earn credit either way is better lost quietly.
-- **`onSessionError` must be awaited.** Its handler snapshots the queue to offline storage while
-  the `uploadBatch` call site returns `nonRetryable` and discards that same batch. Fired without
-  `await`, the discard could land first and the preserved pings came back short. Every call site
-  in `api_service.dart` awaits it.
+1. `TagReservations` serializes the owner record in `drive_reservations_v1`.
+   Accept consecutive blocks of 64 through the final 63 counters ending at
+   2,047. With eight or fewer tags remaining, attach `refill` to the next
+   batch or heartbeat. Retain the same `op_id` and `previous` through loss
+   and restart. Allow one standalone attempt after ten seconds using that
+   same operation. A repeated answer cannot allocate twice.
+2. Before the first radio write, flush the consumed counter, remaining
+   tags and original pending TX together. A write refusal spends that
+   counter. After listening, copy the TX and heard repeaters to the owner
+   queue under the session ID and counter. Flush before clearing the
+   pending entry. If interrupted, reopening can complete the same transfer.
+3. On the same session, resume above the greater of the saved consumption
+   and the server's validated `resume_counter`. Without consumption history
+   skip through `issued_through`. Never wrap. The final listening window
+   drains before a session-limit disconnect.
+4. Replacing the session removes only stale tagged TX rows. Eligible
+   untagged rows under the same owner retain their original capture data.
+   An ordinary disconnect excludes tagged rows from manual recordings and
+   leaves the exclusion count in diagnostics. Preserve the saved-session
+   notice for nonempty recordings and surface any save failure.
 
 ### The One Session Status Model
 
@@ -2926,12 +2931,10 @@ than two, and it is rechecked at three points:
 1. Admission refuses an already-expired command outright.
 2. `toggleAutoPing`/`sendPing` recheck after the awaited session check, before
    any existing mode is torn down.
-3. `PingService` rechecks in `sendTxPing` and `_sendDiscoveryRequest` after
-   **both** of the unbounded waits that precede a transmission, and before any
-   of the early returns that follow, not just before the BLE call. Nothing
-   between that check and the wire awaits, so it is the send instant in
-   wall-clock terms while leaving no `TxPing`/`DiscLogEntry` record and no
-   consumed wire-tag counter behind for a transmission never made.
+3. `PingService` rechecks the command deadline after GPS and radio waits,
+   including the asynchronous journal write. A cancellation before the
+   durable reservation spends no tag. A cancellation after it leaves the
+   counter spent and cancels the pending observation before dispatch.
 
    Both details are load-bearing, and each was got wrong once:
 
@@ -3443,12 +3446,12 @@ All API endpoints may return maintenance mode:
 
 4. **Disconnect cleanup has 3 different flows**:
    - **Unconfirmed uploads**: On manual disconnect, Close App or an ordinary failed reconnect, the online queue has up to five seconds to finish. Remaining eligible records go to Settings > Data > Offline Sessions for manual retry on the original server. A timeout can mean the server accepted the request but its reply was lost. Check the map before retrying. Session-bound TX tags cannot be replayed. Forced drops, including stationary revocation, do not use this fallback.
-   - **User disconnect**: Full cleanup — stop auto-ping → end noise floor session → stop the iOS per-mode background service → flush RX logger → clear API queue → release session (`/auth` with `reason: disconnect`) → delete wardriving channel (while BLE still connected) → close BLE → dispose all services → reset state; Android's session service stops last, after the queue upload and the session release
+   - **User disconnect** stops auto-ping, the noise floor session and the iOS per-mode service. Flush the RX logger, drain and preserve the queue, then release the session. Delete the wardriving channel while BLE is connected. Close the radio, dispose services and reset state. Android stops its session service after upload and release.
    - **Unexpected BLE disconnect**: Partial cleanup: preserves API session, API queue, and noise floor session for reconnection. Stops timers, disposes BLE-dependent objects (Android's session service and iOS's per-mode service keep running, so the process stays alive through the reconnect window), then starts auto-reconnect with exponential backoff (max 30s timeout; a connect still in flight when it runs out gets one 15 s grace). On reconnect success, restores auto-ping if it was active. The provider disposes the `PingService` here without a force disable, so `PingService.dispose()` itself bumps the send epoch and clears the modes, and no parked send can re-arm a lane. Three drops in a row each within 30 s of a reconnect success give up (`ReconnectFlapGuard`, error-log entry naming the radio's power and battery).
    - **Lost iOS pairing** (Apple error 14) stops retries and shows how to forget the companion in Bluetooth settings and pair it again. Auto-reconnect releases the session through normal disconnect cleanup. An encryption timeout (error 15) can still retry without removing the pairing.
-   - **Reconnect failure / abandoned**: Falls back to full disconnect cleanup: flushes and clears API queue, releases session, resets antenna preference (user must re-select). An abandon that catches a connect in flight bumps `_connectGeneration` and cancels the BLE connect, so the stale attempt touches nothing a newer connection owns: a disposed `MeshCoreConnection` writes no frame and leaves the transport alone when its workflow fails. The abandon disposes the stale attempt's connection at once, not at the end of the cleanup's awaits, and that attempt's auth callback answers `superseded` without calling the API (an answer already on its way is not stored as the app's session). A connect the user starts during the cleanup moves the generation, and the cleanup's end then disposes only the connection, ping service and transport it started with, leaving the new ones alone. `connectViaTcp` checks the generation as `connectToDevice` does: a superseded TCP attempt moves no step, shows no error card and closes only the socket it opened. A user Cancel plays no disconnect alert.
+   - **Reconnect failure or abandonment** runs the same queue preservation, releases the session and resets the antenna preference. An abandon that catches a connect in flight bumps `_connectGeneration` and cancels the BLE connect, so the stale attempt touches nothing a newer connection owns: a disposed `MeshCoreConnection` writes no frame and leaves the transport alone when its workflow fails. The abandon disposes the stale attempt's connection at once, not at the end of the cleanup's awaits, and that attempt's auth callback answers `superseded` without calling the API (an answer already on its way is not stored as the app's session). A connect the user starts during the cleanup moves the generation, and the cleanup's end then disposes only the connection, ping service and transport it started with, leaving the new ones alone. `connectViaTcp` checks the generation as `connectToDevice` does: a superseded TCP attempt moves no step, shows no error card and closes only the socket it opened. A user Cancel plays no disconnect alert.
 
-   Critical: Channel deletion MUST happen while BLE is still connected to avoid GATT errors. API queue is cleared on user disconnect (pings won't have valid session) but preserved during auto-reconnect.
+   Delete the channel while BLE is still connected to avoid GATT errors. Auto-reconnect retains the queue. A signed disconnect leaves unsaved observations in their original owner box.
 
 5. **Platform-specific Bluetooth classes** - `lib/main.dart` is the one place that picks `MobileBluetoothService` (`mobile_bluetooth.dart`) or `WebBluetoothService` (`web_bluetooth.dart`) by `kIsWeb`. Everywhere else depend on the abstract `BluetoothService` / `CompanionTransport` and never construct or import a platform class.
 
@@ -3466,7 +3469,7 @@ All API endpoints may return maintenance mode:
 - `lib/services/meshcore/unified_rx_handler.dart` - Packet routing (TX vs RX)
 - `lib/services/meshcore/tx_tracker.dart` - Repeater echo detection (5s window)
 - `lib/services/meshcore/disc_tracker.dart` - Discovery response tracking (7s window)
-- `lib/services/meshcore/wire_tag_codec.dart` - TX wire-tag codec (keyed Feistel, byte-identical to PHP `wireTagEncode`)
+- `lib/services/app_auth/tag_reservations.dart` and `drive_deadline.dart` manage issued tags, pending TX and transmit permits.
 - `lib/services/scope_discovery/scope_regions_codec.dart` - Repeater scope reply codec: builds the regions request, parses the byte-faithful reply, the server's token rule
 - `lib/services/meshcore/scope_lease.dart` - The short radio lease a scope request borrows: admission, the write gate, the hold cap, the request/restore frames
 - `lib/services/scope_discovery/scope_discovery_rules.dart` - The due rule, the phone-side answer cache (including the no-answer hold), the per-device-hour upload budget

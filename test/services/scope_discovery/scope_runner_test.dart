@@ -1,3 +1,4 @@
+import 'package:mesh_mapper/services/app_auth/drive_deadline.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -238,8 +239,10 @@ class _Harness {
 
   int nowSec() => clock.now().millisecondsSinceEpoch ~/ 1000;
 
-  ScopeRunner build({DateTime? hardStop, ScopeCancelToken? token}) {
+  ScopeRunner build(
+      {RadioPermit? permit, DateTime? hardStop, ScopeCancelToken? token}) {
     return ScopeRunner(
+      permit: permit,
       radio: radio,
       cancel: token ?? cancel,
       hardStop: hardStop ?? clock.now().add(const Duration(seconds: 30)),
@@ -315,6 +318,21 @@ bool Function() _start(FakeAsync async, ScopeRunner runner,
 }
 
 void main() {
+  test('deadline reached while waiting for a lease stops the scope request',
+      () {
+    _run((async, h) {
+      var allowed = true;
+      h.radio.admissionDelay = const Duration(milliseconds: 250);
+      _start(async, h.build(permit: RadioPermit(() => allowed)), [_cand(0x11)]);
+      async.elapse(const Duration(milliseconds: 100));
+      expect(h.radio.acquires, 1);
+      allowed = false;
+      async.elapse(const Duration(seconds: 3));
+      expect(h.radio.asks, isEmpty);
+      expect(h.radio.busy, false);
+    });
+  });
+
   group('choosing', () {
     test('at most 3 asks, one at a time, strongest RSSI first', () {
       _run((async, h) {

@@ -1,3 +1,4 @@
+import 'package:mesh_mapper/services/app_auth/tag_reservations.dart';
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -9,6 +10,7 @@ import 'package:mesh_mapper/services/api_queue_service.dart';
 import 'package:mesh_mapper/services/countdown_timer_service.dart';
 import 'package:mesh_mapper/services/fix_altitude.dart';
 import 'package:mesh_mapper/services/gps_service.dart';
+import 'package:mesh_mapper/services/app_auth/drive_deadline.dart';
 import 'package:mesh_mapper/services/meshcore/connection.dart';
 import 'package:mesh_mapper/services/ping_service.dart';
 import 'package:mesh_mapper/services/recent_coverage_service.dart';
@@ -196,6 +198,7 @@ PingService _buildWith(
   MeshCoreConnection? connection,
 }) =>
     PingService(
+      radioPermit: (_) => RadioPermit(() => true),
       gpsService: gps,
       connection: connection ?? _FakeConnection(),
       apiQueue: _FakeApiQueue(),
@@ -935,7 +938,7 @@ void main() {
           cooldownTimer: cooldown,
           connection: conn);
       ping.getSessionId = () => 'YOW-20261012-0001';
-      ping.getNextPingCounter = () => 1;
+      ping.reserveTag = (_, __) async => const IssuedTag(1, 'MM:2YVNPAr5OIw');
       final scheduled = <int>[];
       ping.onAutoPingScheduled = (intervalMs, _) => scheduled.add(intervalMs);
 
@@ -1012,7 +1015,7 @@ void main() {
         cooldownTimer: cooldown,
         connection: conn);
     ping.getSessionId = () => 'YOW-20261012-0001';
-    ping.getNextPingCounter = () => 1;
+    ping.reserveTag = (_, __) async => const IssuedTag(1, 'MM:2YVNPAr5OIw');
 
     // Discovery defers, then the TX leg defers and takes the slot.
     await ping.enableAutoPing(hybridMode: true);
@@ -1050,7 +1053,7 @@ void main() {
         cooldownTimer: cooldown,
         connection: conn);
     ping.getSessionId = () => 'YOW-20261012-0001';
-    ping.getNextPingCounter = () => 1;
+    ping.reserveTag = (_, __) async => const IssuedTag(1, 'MM:2YVNPAr5OIw');
 
     await ping.enableAutoPing(hybridMode: true);
     await tester.pump(const Duration(seconds: 24));

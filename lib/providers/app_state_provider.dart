@@ -33,6 +33,7 @@ import '../services/app_auth/auth_store.dart';
 import '../services/app_auth/enrollment_client.dart';
 import '../services/app_auth/grant_coordinator.dart';
 import '../services/app_auth/mapping_authorization.dart';
+import '../services/app_auth/drive_deadline.dart';
 import '../services/app_auth/models.dart';
 import '../services/airborne_release.dart';
 import '../services/api_queue_service.dart';
@@ -138,7 +139,7 @@ enum AutoMode {
   /// Active Mode: Sends pings on movement, listens for RX responses
   active,
 
-  /// Passive Mode: Listening only (no transmit)
+  /// Passive mode includes periodic discovery transmissions.
   passive,
 
   /// Hybrid Mode: Alternates Discovery + Active pings each interval
@@ -1657,8 +1658,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// runs for the whole radio session, so it reads the mode's stats while one
   /// runs and the connection's state between modes.
   ({String title, String body}) _serviceNotificationNow() {
-    if (_autoPingEnabled) {
+    if (_autoPingEnabled || listeningOnly) {
       return androidNotificationContent(
+        listeningOnly: listeningOnly,
         mode: _autoMode,
         txCount: _pingStats.txCount,
         rxCount: _pingStats.rxCount,
@@ -1803,6 +1805,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _syncGpsWithPolicy('app ${state.name}');
     if (state == AppLifecycleState.resumed) {
       debugLog('[APP] App resumed from background');
+      if (isConnected && !offlineMode) _apiService.onWake();
       if (BackgroundServiceManager.followsConnection) {
         // Back on screen: a start that failed earlier gets one more try.
         _clearConnectionServiceStartFailure();
@@ -2718,6 +2721,48 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   bool get canPing => isConnected && hasGpsLock;
 
   // API session permissions (from geo-auth)
+  bool get listeningOnly =>
+      isConnected && !offlineMode && _apiService.listeningOnly;
+
+  RadioPermit _radioPermit(bool discovery) {
+    final service = _pingService;
+    final connection = _meshCoreConnection;
+    final generation = _sessionRecoveryGeneration;
+    final offline = offlineMode;
+    final permit = offline
+        ? RadioPermit(() => discovery)
+        : _apiService.permit(_devicePublicKey);
+    return permit.requiring(() =>
+        !_isDisposed &&
+        isConnected &&
+        !_isAutoReconnecting &&
+        !_isZoneTransferInProgress &&
+        !_isInZoneGracePeriod &&
+        !_userRequestedDisconnect &&
+        !_isSwitchingMode &&
+        !_isConnecting &&
+        !isPendingDisable &&
+        identical(_pingService, service) &&
+        identical(_meshCoreConnection, connection) &&
+        generation == _sessionRecoveryGeneration &&
+        offline == offlineMode &&
+        (offline ||
+            _apiService.installation == null ||
+            _hasUploadAccess &&
+                connection?.devicePublicKey?.toLowerCase() ==
+                    _apiService.driveRadio));
+  }
+
+  Future<void> checkTransmitCapacity() async {
+    if (!listeningOnly ||
+        !_hasUploadAccess ||
+        !_apiService.driveCurrent ||
+        _apiService.wardriveBackoff != null) {
+      return;
+    }
+    await _recoverExpiredLiveSession();
+  }
+
   bool get txAllowed => _apiService.txAllowed;
   bool get rxAllowed => _apiService.rxAllowed;
   bool get hasApiSession => _apiService.hasSession;
@@ -3270,6 +3315,12 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   ({bool allowed, ExternalCommandReason? reason}) get _manualPingAvailability {
+    if (listeningOnly) {
+      return (
+        allowed: false,
+        reason: const ExternalCommandReason.other('Listening only')
+      );
+    }
     // This must remain the sole copy of the app button's gate. One caller says
     // what the wrist may offer while the other decides whether the radio may
     // transmit; letting those answers drift makes a stale watch payload unsafe.
@@ -3384,7 +3435,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       // same reason `txAllowed` does: it is a stable configuration fact, not a
       // transient one. Leaving it out would hand the map toolbar's one corner
       // to a Ping that can never fire — and that corner is where Stop lives.
-      manualPingApplicable: isConnected &&
+      manualPingApplicable: !listeningOnly &&
+          isConnected &&
           txAllowed &&
           floodTrafficEnabled &&
           !isTxModeRunning &&
@@ -3567,6 +3619,12 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// separate copies let a stale or racing wrist action enter a state the phone
   /// button itself would never offer.
   SessionStartAvailability sessionStartAvailability(AutoMode mode) {
+    if (listeningOnly) {
+      return (
+        allowed: false,
+        reason: const ExternalCommandReason.other('Listening only')
+      );
+    }
     final isTransmitMode = mode != AutoMode.passive;
     final validation =
         isTransmitMode ? autoModeValidation : PingValidation.valid;
@@ -4235,6 +4293,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// flattened to a running flag plus an absolute deadline, so the resolver
   /// never touches a live object or a clock.
   ResolvedPhase _resolveLiveActivityPhase() => resolveSessionPhase(
+        listeningOnly: listeningOnly,
         isInZoneGracePeriod: _isInZoneGracePeriod,
         zoneGraceEndsAt: _zoneGraceEndsAt,
         isZoneTransferInProgress: _isZoneTransferInProgress,
@@ -4280,6 +4339,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// countdown reports. Called once per layout inside the ping controls'
   /// `ListenableBuilder`, which is the only place it ticks.
   SessionStatus get sessionStatus => resolveSessionStatus(
+        listeningOnly: listeningOnly,
         isInZoneGracePeriod: _isInZoneGracePeriod,
         zoneGraceEndsAt: _zoneGraceEndsAt,
         isZoneTransferInProgress: _isZoneTransferInProgress,
@@ -4470,6 +4530,14 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     };
 
     _apiService.onSessionExpiredRecovery = _recoverExpiredLiveSession;
+    _apiService.onTransmitChanged = () {
+      if (!_isDisposed) notifyListeners();
+    };
+    _apiService.onDriveStorageError = () {
+      if (!_isDisposed) {
+        logError('Unable to save drive data. Check storage before retrying.');
+      }
+    };
 
     // A keepalive that finds the session expired while nothing is running
     // lets it lapse instead of minting one that would never see a ping. The
@@ -4568,6 +4636,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       // Update background service notification with queue size
       if (_autoPingEnabled) {
         final n = androidNotificationContent(
+          listeningOnly: listeningOnly,
           mode: _autoMode,
           txCount: _pingStats.txCount,
           rxCount: _pingStats.rxCount,
@@ -5389,6 +5458,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       final registerResult = await _admit(
         () => _apiService.requestAuth(
           reason: 'register',
+          publicKey: publicKey,
           shouldStoreSession: () => !superseded(),
           contactUri: contactUri,
           who: deviceName,
@@ -6594,6 +6664,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     await _configurePathHashMode();
 
     _pingService = PingService(
+      radioPermit: _radioPermit,
       gpsService: _gpsService,
       connection: _meshCoreConnection!,
       apiQueue: _apiQueueService,
@@ -6640,8 +6711,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     // Wire-tag composition (privacy-preserving TX body by default).
     _pingService!.getSessionId = () => _apiService.sessionId;
-    _pingService!.getWireKey = () => _apiService.wireKey;
-    _pingService!.getNextPingCounter = () => _apiService.nextPingCounter();
+    _pingService!.reserveTag = _apiService.reserveTag;
+    _pingService!.finishTag = _apiQueueService.finishTag;
     _pingService!.getBroadcastCoords = () => _preferences.broadcastCoords;
     _pingService!.getPingCounter = () => _apiService.pingCounter;
     _pingService!.onSessionLimitReached =
@@ -6695,6 +6766,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
       if (_autoPingEnabled) {
         final n = androidNotificationContent(
+          listeningOnly: listeningOnly,
           mode: _autoMode,
           txCount: _pingStats.txCount,
           rxCount: _pingStats.rxCount,
@@ -8336,7 +8408,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         if (!_autoPingEnabled) {
           _cooldownTimer.stop();
           _pingService!.clearCooldown();
-          toggleAutoPing(previousMode);
+          toggleAutoPing(previousMode, restore: true);
           debugLog(
               '[CONN] Auto-ping restored after reconnect (mode=$previousMode)');
         }
@@ -8387,6 +8459,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     bool owns() =>
         !_isDisposed &&
         _isAutoReconnecting &&
+        _hasUploadAccess &&
         !_userRequestedDisconnect &&
         !_preferences.offlineMode &&
         _connectionStep == ConnectionStep.connected &&
@@ -8704,8 +8777,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         await _finishOnlineUploads();
       }
 
-      // ALWAYS START FRESH - clear any queued data on disconnect
-      // Pings without a valid session cannot be uploaded later
+      // Stop uploads. Failed signed saves retain the owner-specific queue.
       await _apiQueueService.clearOnDisconnect();
 
       // Release API session (best effort - always cleanup locally)
@@ -8903,7 +8975,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Send a manual TX ping
   Future<bool> sendPing({bool Function()? shouldAbortBeforeTransmit}) async {
+    final service = _pingService;
+    final connection = _meshCoreConnection;
     _siriGpsStart.cancel();
+    if (offlineMode || listeningOnly) return false;
     if (_pingService == null) return false;
     if (_isAutoReconnecting) {
       debugLog('[PING] Ignoring ping during auto-reconnect');
@@ -8944,6 +9019,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         return false;
       }
 
+      if (!identical(service, _pingService) ||
+          !identical(connection, _meshCoreConnection) ||
+          !_radioPermit(false).allowed()) {
+        return false;
+      }
       // Reset idle disconnect timer (user is actively pinging)
       _startIdleDisconnectTimer();
 
@@ -9029,6 +9109,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   ) =>
       !_isDisposed &&
       generation == _sessionRecoveryGeneration &&
+      _hasUploadAccess &&
       !_preferences.offlineMode &&
       !_isConnecting &&
       !_isAutoReconnecting &&
@@ -9180,6 +9261,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         return SessionRecoveryResult.superseded;
       }
       if (!applied) {
+        _apiService.pauseTransmissions();
         await _releaseRecoveredSession(publicKey, replacementSessionId);
         if (!owns()) return SessionRecoveryResult.superseded;
         return SessionRecoveryResult.failed;
@@ -9190,6 +9272,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         return SessionRecoveryResult.superseded;
       }
       debugError('$tag Failed to apply replacement session: $e');
+      _apiService.pauseTransmissions();
       await _releaseRecoveredSession(publicKey, replacementSessionId);
       if (!owns()) return SessionRecoveryResult.superseded;
       return SessionRecoveryResult.failed;
@@ -9200,6 +9283,12 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _releaseRecoveredSession(
       String publicKey, String? sessionId) async {
     if (sessionId == null || sessionId.isEmpty) return;
+    // A newer admission can reuse this same ID. A superseded attempt must
+    // never close its successor's session. The current owner handles teardown.
+    if (_apiService.installation != null &&
+        _apiService.sessionId == sessionId) {
+      return;
+    }
     debugWarn('[SESSION] Releasing replacement session that was not applied');
     try {
       await _apiService.requestAuth(
@@ -9370,7 +9459,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// says why. Runs once the handoff has settled, so the TX hold is released
   /// and the recovery slot is free for the session check a start makes.
   Future<void> _remapAutoModeAfterHandoff(String newZoneCode) async {
-    if (_apiService.txAllowed || !_autoPingEnabled || _pingService == null) {
+    if (listeningOnly ||
+        _apiService.txAllowed ||
+        !_autoPingEnabled ||
+        _pingService == null) {
       return;
     }
     final current = _autoMode;
@@ -10221,6 +10313,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<bool> toggleAutoPing(
     AutoMode mode, {
     bool Function()? shouldAbortBeforeTransmit,
+    bool restore = false,
   }) async {
     // A phone or watch action supersedes a pending Siri start. A deferred
     // start clears its own wait before entering the normal start path.
@@ -10274,7 +10367,24 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     } else {
       // Ignore re-taps while a start is already in flight (prevents the
       // double-tap / concurrent-heartbeat storm during the session check)
-      if (_autoPingStarting) return false;
+      if (_autoPingStarting ||
+          offlineMode && !isPassive ||
+          listeningOnly && !restore) {
+        return false;
+      }
+      final service = _pingService;
+      final connection = _meshCoreConnection;
+      final offline = offlineMode;
+      bool current() =>
+          identical(service, _pingService) &&
+          isConnected &&
+          identical(connection, _meshCoreConnection) &&
+          offline == offlineMode &&
+          !_userRequestedDisconnect &&
+          !_isDisposed &&
+          !_isAutoReconnecting &&
+          (offline || _hasUploadAccess && _apiService.driveCurrent) &&
+          (!listeningOnly || restore);
 
       if (_repeaterAdminSession != null) {
         debugLog('[${mode.name.toUpperCase()} MODE] Start blocked by an open '
@@ -10310,7 +10420,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         _cancelIdleDisconnectTimer();
 
         // Check session validity before starting (skip in offline mode)
-        if (!_preferences.offlineMode) {
+        if (!_preferences.offlineMode && !restore) {
           final sessionCheck = await _checkSessionBeforeAction();
           if (!sessionCheck) return false;
         }
@@ -10324,6 +10434,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           return false;
         }
 
+        if (!current()) return false;
         // Stop any existing mode first
         if (_autoPingEnabled) {
           await _pingService!.forceDisableAutoPing();
@@ -10351,6 +10462,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           await _endNoiseFloorSession();
         }
 
+        if (!current()) return false;
         // Start new mode
         debugLog('[PING] Starting auto mode: ${mode.name}');
         _autoMode = mode;
@@ -10384,6 +10496,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           } else {
             debugLog('[PING] Auto mode start blocked');
           }
+          return false;
+        }
+        if (!current()) {
+          await service?.forceDisableAutoPing();
           return false;
         }
         // Start RX wardriving for all modes
@@ -10422,6 +10538,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         // _syncConnectionService starts it), so it only takes the mode's
         // notification and wake lock.
         final n = androidNotificationContent(
+          listeningOnly: listeningOnly,
           mode: mode,
           txCount: _pingStats.txCount,
           rxCount: _pingStats.rxCount,
@@ -10999,6 +11116,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         final registerResult = await _admit(
           () => _apiService.requestAuth(
             reason: 'register',
+            publicKey: _devicePublicKey,
             shouldStoreSession: stillAuthorized,
             contactUri: contactUri,
             who: deviceName,
@@ -11174,10 +11292,20 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       final saved = await active;
       if (saved || switching) return saved;
     }
+    final generation = _apiQueueService.generation;
+    final id = _apiService.sessionId;
     final saving = _preserveOnlineUploads(switching: switching);
     _finishingUploads = saving;
     try {
-      return await saving;
+      final saved = await saving;
+      if (saved &&
+          !switching &&
+          _apiService.installation != null &&
+          generation == _apiQueueService.generation &&
+          id == _apiService.sessionId) {
+        await _apiQueueService.clear();
+      }
+      return saved;
     } finally {
       if (identical(_finishingUploads, saving)) _finishingUploads = null;
     }
@@ -11193,11 +11321,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     try {
       final result = await drainForDisconnect(_apiQueueService, _apiService);
       if (result.tagged > 0) {
-        logError(
-          'Upload unconfirmed for ${result.tagged} tagged TX ping(s). '
-          'They cannot be retried offline. Check the map.',
-          severity: ErrorSeverity.warning,
-        );
+        debugLog(
+            '[SESSION] Excluded ${result.tagged} tagged pings from offline storage');
       }
       final remaining = result.pending;
       if (remaining.isEmpty) return true;
@@ -11216,6 +11341,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         'Upload unconfirmed. Saved ${remaining.length} pending records in '
         'Settings > Data > Offline Sessions. Check the map before retrying.',
         severity: ErrorSeverity.warning,
+        autoSwitch: false,
       );
       return true;
     } catch (e) {
@@ -12255,11 +12381,18 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     if ((_isConnecting || _isSwitchingMode) && !canCompleteConnection) {
       _apiService.clearSession();
     }
+    if (_apiService.hasSession && !_apiService.driveCurrent) {
+      _apiService.pauseTransmissions();
+      _cancelPendingAutoPingRestore();
+    }
     _lastUploadStatus = status;
     if (changed && isConnected && !offlineMode && !_stoppingUploads &&
         status != null && status != AuthStatus.verificationUnavailable &&
         status != AuthStatus.rateLimited && status != AuthStatus.grantExpired) {
       _stoppingUploads = true;
+      _cancelPendingAutoPingRestore();
+      _autoPingWasEnabled = false;
+      _autoPingWasEnabledBeforeGrace = false;
       _apiService.disableHeartbeat();
       unawaited(_stopAutoPingGracefully().catchError((Object _) {
         debugWarn('[AUTH] Could not finish pausing the radio');
@@ -12835,6 +12968,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       // which is exactly what the guard exists to stop. disconnect() below
       // clears the queue, so skipping the snapshot is the drop.
       if (isStationaryRevoke) {
+        if (_apiService.installation != null) await _apiQueueService.clear();
         debugLog(
             '[SESSION] Stationary revoke: dropping ${_apiQueueService.queueSize} queued pings instead of preserving them');
       } else if (sessionErrors.contains(reason)) {
@@ -12856,12 +12990,22 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
               contactUri: _offlineContactUri,
               radioConfig: _meshCoreConnection?.selfInfo?.radioConfigApi,
             );
+            if (_apiService.installation != null) {
+              await _apiQueueService.clear();
+            }
+            logError(
+                'Saved ${queuedPings.length} pending records in '
+                'Settings > Data > Offline Sessions.',
+                severity: ErrorSeverity.warning,
+                autoSwitch: false);
             debugLog(
                 '[APP] Preserved ${queuedPings.length} queued pings to offline storage on session expiry');
           }
         } catch (e) {
           debugError('[APP] Failed to preserve queue to offline storage: $e');
-          if (hasUnsavedSessions) logError(_saveWarning);
+          logError(hasUnsavedSessions
+              ? _saveWarning
+              : 'Could not save pending uploads.');
         }
       }
 
@@ -13654,7 +13798,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           _pingService!.clearCooldown();
           final resolvedMode = _resolveAutoModeForZone(previousMode);
           debugLog('[ZONE GRACE] Mode resolved: $previousMode → $resolvedMode');
-          toggleAutoPing(resolvedMode);
+          toggleAutoPing(resolvedMode, restore: true);
         }
       });
     } else {
@@ -13697,7 +13841,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     final hybrid = _apiService.enforceHybrid;
 
     // No TX allowed → passive only
-    if (!txOk && rxOk) return AutoMode.passive;
+    if (!txOk && rxOk && !listeningOnly) return AutoMode.passive;
 
     // TX allowed but zone enforces hybrid → map active to hybrid
     if (txOk && hybrid && desired == AutoMode.active) return AutoMode.hybrid;
@@ -13726,6 +13870,23 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
 
+    final authority = grants;
+    final epoch = authority?.authorityEpoch;
+    final connection = _meshCoreConnection;
+    final radio = _devicePublicKey;
+    final generation = _connectGeneration;
+    bool sameDrive() =>
+        !_isDisposed &&
+        isConnected &&
+        _hasUploadAccess &&
+        !_userRequestedDisconnect &&
+        !offlineMode &&
+        identical(grants, authority) &&
+        epoch == authority?.authorityEpoch &&
+        identical(connection, _meshCoreConnection) &&
+        radio == _devicePublicKey &&
+        generation == _connectGeneration;
+    bool owns() => _isZoneTransferInProgress && sameDrive();
     final oldZoneCode = _sessionZoneCode ?? 'unknown';
     _isZoneTransferInProgress = true;
     _scopeLifecycle.onEvent(ScopeStopEvent.zoneTransfer);
@@ -13737,6 +13898,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
 
     try {
+      if (!owns()) return;
       // 1. Save auto-ping state for restoration
       // Prefer overrides from grace period (where provider state was already cleared)
       final wasAutoPing = wasAutoPingOverride ?? _autoPingEnabled;
@@ -13750,6 +13912,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         _autoPingEnabled = false;
         _resetIdleAutoStop();
         await _pingService?.forceDisableAutoPing();
+        if (!owns()) return;
         debugLog('[ZONE] Auto-ping paused for zone transfer');
       }
 
@@ -13767,6 +13930,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
       // 7. Clear API queue (items were created for old zone's session)
       await _apiQueueService.clearOnDisconnect();
+      if (!owns()) return;
 
       // 8. Release old session (best effort)
       if (_devicePublicKey != null && _apiService.hasSession) {
@@ -13783,6 +13947,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         }
       }
 
+      if (!owns()) return;
       // 9. Acquire new session for target zone
       final deviceName = _isAnonymousRenamed
           ? 'Anonymous'
@@ -13803,6 +13968,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           'Unknown';
       var result = await _apiService.requestAuth(
         reason: 'connect',
+        shouldStoreSession: owns,
         publicKey: _devicePublicKey!,
         who: deviceName,
         appVersion: _appVersion,
@@ -13815,6 +13981,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         accuracyMeters: _currentPosition!.accuracy,
       );
 
+      if (!owns()) return;
       // 10. Check auth result
       if (result == null) {
         debugError('[ZONE] Auth failed for zone $newZoneCode: network error');
@@ -13848,8 +14015,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           String? contactUri;
           try {
             contactUri = await _meshCoreConnection!.exportContact();
-            debugLog(
-                '[ZONE] Received contact URI: ${contactUri.substring(0, contactUri.length < 50 ? contactUri.length : 50)}...');
+            if (!owns()) return;
+            debugLog('[ZONE] Received registration contact');
           } catch (e) {
             debugError('[ZONE] Stage 2 failed: could not export contact: $e');
             logError('Zone transfer failed: $message',
@@ -13860,6 +14027,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
           final registerResult = await _apiService.requestAuth(
             reason: 'register',
+            publicKey: radio,
+            shouldStoreSession: owns,
             contactUri: contactUri,
             who: deviceName,
             appVersion: _appVersion,
@@ -13872,6 +14041,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
             accuracyMeters: _currentPosition!.accuracy,
           );
 
+          if (!owns()) return;
           if (registerResult == null) {
             debugError('[ZONE] Stage 2 failed: network error');
             logError('Zone transfer failed: unable to register with server',
@@ -13917,6 +14087,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       // 12. Update regional channels from new auth response
       final apiChannels = _apiService.channels;
       await ChannelService.setRegionalChannels(apiChannels);
+      if (!owns()) return;
       _regionalChannels = ChannelService.getRegionalChannelNames();
       debugLog('[ZONE] Regional channels updated: $_regionalChannels');
 
@@ -13952,10 +14123,12 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         final scopeKey = CryptoService.deriveScopeKey(scopeName);
         debugLog('[ZONE] Setting flood scope: $scopeName');
         await _meshCoreConnection!.setFloodScope(scopeKey);
+        if (!owns()) return;
       } else {
         if (_scope != null) {
           try {
             await _meshCoreConnection?.clearFloodScope();
+            if (!owns()) return;
           } catch (e) {
             debugLog('[ZONE] Failed to clear flood scope: $e');
           }
@@ -14011,6 +14184,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
       // 16. Reconfigure path hash mode if new zone requires different hop bytes
       await _configurePathHashMode();
+      if (!owns()) return;
       if (_pingService != null) {
         _pingService!.hopBytes = effectiveHopBytes;
         _pingService!.traceHopBytes = _traceHopBytes;
@@ -14019,6 +14193,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       // 17. Fetch repeaters for the new zone
       _invalidateRepeatersForContext();
       await _fetchRepeatersForZone(newZoneCode);
+      if (!owns()) return;
 
       // Boundary polygons for the new zone. A context or hash the loader
       // already holds keeps its borders (or comes from the cache); anything
@@ -14039,13 +14214,14 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
       // 20. Prepare API queue for fresh data in new zone
       await _apiQueueService.clearBeforeConnect();
+      if (!owns()) return;
 
       // 21. Restore auto-ping if it was active
       if (wasAutoPing) {
         _restoreAutoPingTimer?.cancel();
         _restoreAutoPingTimer = Timer(const Duration(milliseconds: 500), () {
           _restoreAutoPingTimer = null;
-          if (_isDisposed ||
+          if (!sameDrive() ||
               _userRequestedDisconnect ||
               _connectionStep != ConnectionStep.connected ||
               _pingService == null) {
@@ -14059,7 +14235,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
             final resolvedMode = _resolveAutoModeForZone(previousMode);
             debugLog(
                 '[ZONE] Mode resolved for new zone: $previousMode → $resolvedMode');
-            toggleAutoPing(resolvedMode);
+            toggleAutoPing(resolvedMode, restore: true);
           }
         });
       } else {
@@ -14068,6 +14244,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
       debugLog('[ZONE] Zone transfer complete: $oldZoneCode → $newZoneCode');
     } catch (e) {
+      if (!owns()) return;
       debugError('[ZONE] Zone transfer error: $e');
       logError('Zone transfer failed: $e', severity: ErrorSeverity.error);
       await disconnect();
@@ -14199,6 +14376,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       deviceKey: _devicePublicKey ?? _apiService.sessionId,
       create: (deviceKey, pendingRestores, knownNonContacts) => ScopeRunner(
         radio: MeshCoreScopeRadio(connection!),
+        permit: _radioPermit(false),
         cancel: cancel,
         hardStop: hardStop,
         refreshDays: () => scopeRefreshDays,
@@ -14239,6 +14417,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   bool _scopeStillWanted() {
     final ping = _pingService;
     return ping != null &&
+        !listeningOnly &&
         isConnected &&
         ping.autoPingEnabled &&
         (ping.isPassiveMode || ping.isHybridMode) &&

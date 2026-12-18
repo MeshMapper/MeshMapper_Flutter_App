@@ -1,0 +1,374 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:mesh_mapper/models/connection_state.dart';
+import 'package:mesh_mapper/models/device_model.dart';
+import 'package:mesh_mapper/services/api_queue_service.dart';
+import 'package:mesh_mapper/services/app_auth/drive_deadline.dart';
+import 'package:mesh_mapper/services/app_auth/tag_reservations.dart';
+import 'package:mesh_mapper/services/countdown_timer_service.dart';
+import 'package:mesh_mapper/services/fix_altitude.dart';
+import 'package:mesh_mapper/services/gps_service.dart';
+import 'package:mesh_mapper/services/meshcore/connection.dart';
+import 'package:mesh_mapper/services/ping_service.dart';
+import 'package:mesh_mapper/services/recent_coverage_service.dart';
+import 'package:mesh_mapper/services/wakelock_service.dart';
+
+import 'drive_fixtures.dart';
+
+class _FakeGps implements GpsService {
+  @override
+  FixAltitude fixAltitudeOf(Position position) => const FixAltitude.unknown();
+
+  Position? position;
+  int freshCalls = 0;
+
+  /// Held open by the test to keep a ping parked on its fresh fix, so
+  /// `_pingInProgress` stays latched (standing in for a ping still listening).
+  Completer<void>? freshPositionGate;
+
+  @override
+  GpsStatus get status => GpsStatus.locked;
+
+  @override
+  Position? get lastPosition => position;
+
+  @override
+  bool get isAirborne => false;
+
+  @override
+  bool isAccuracyAcceptableForPing(Position position) => true;
+
+  @override
+  bool canPingAtPosition(Position position) => true;
+
+  @override
+  double get configuredMinDistance => 25.0;
+
+  @override
+  void markActivityPosition(Position position) {}
+
+  @override
+  void markPingPosition(Position position) {}
+
+  @override
+  Future<Position?> getFreshPosition(
+      {Duration timeout = const Duration(seconds: 3)}) async {
+    freshCalls++;
+    final gate = freshPositionGate;
+    if (gate != null) await gate.future;
+    return position;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('GpsService.${invocation.memberName}');
+}
+
+class _FakeConnection implements MeshCoreConnection {
+  final messages = <String>[];
+  int discoveryTransmits = 0;
+
+  @override
+  ConnectionStep get currentStep => ConnectionStep.connected;
+
+  @override
+  DeviceModel? get deviceModel => null;
+
+  @override
+  int? get lastNoiseFloor => null;
+
+  @override
+  int? get wardrivingChannelIndex => null;
+
+  @override
+  Uint8List? get wardrivingChannelKey => null;
+
+  @override
+  int? get wardrivingChannelHash => null;
+
+  @override
+  Stream<({Uint8List raw, double snr, int rssi})> get controlDataStream =>
+      const Stream.empty();
+
+  @override
+  Stream<Uint8List> get traceDataStream => const Stream.empty();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    if (invocation.memberName == #sendDiscoveryRequest) {
+      discoveryTransmits++;
+      return Future.value(
+          (tag: Uint8List.fromList([1, 2, 3, 4]), sentAt: DateTime.now()));
+    }
+    if (invocation.memberName == #sendTracePath) {
+      messages.add('trace');
+      return Future.value(Uint8List(4));
+    }
+    if (invocation.memberName == #sendPing) {
+      messages.add(invocation.positionalArguments.first as String);
+      return Future<void>.value();
+    }
+    throw UnimplementedError('MeshCoreConnection.${invocation.memberName}');
+  }
+}
+
+class _FakeApiQueue implements ApiQueueService {
+  @override
+  String Function()? get autoModeGetter => () => 'active';
+  @override
+  String? Function()? get radioConfigGetter => () => 'preset';
+  @override
+  dynamic noSuchMethod(Invocation invocation) => Future<void>.value();
+}
+
+class _FakeWakelock implements WakelockService {
+  @override
+  bool get isEnabled => false;
+
+  @override
+  Future<void> enable() async {}
+
+  @override
+  Future<void> disable() async {}
+
+  @override
+  Future<void> dispose() async {}
+}
+
+Position _pos({double lat = 0, double lon = 0}) => Position(
+      latitude: lat,
+      longitude: lon,
+      timestamp: DateTime.now(),
+      accuracy: 5.0,
+      altitude: 0.0,
+      altitudeAccuracy: 1.0,
+      heading: 0.0,
+      headingAccuracy: 1.0,
+      speed: 0.0,
+      speedAccuracy: 1.0,
+    );
+
+PingService _build(
+    _FakeGps gps, _FakeConnection conn, DiscoveryWindowTimer discoveryWindow,
+    {RadioPermit Function(bool)? permit}) {
+  final service = PingService(
+    radioPermit: permit ?? (_) => RadioPermit(() => true),
+    gpsService: gps,
+    connection: conn,
+    apiQueue: _FakeApiQueue(),
+    wakelockService: _FakeWakelock(),
+    cooldownTimer: CooldownTimer(),
+    manualPingCooldownTimer: ManualPingCooldownTimer(),
+    rxWindowTimer: RxWindowTimer(),
+    discoveryWindowTimer: discoveryWindow,
+    deviceId: 'TEST',
+  )..checkRecentCoverage = (lat, lon, kind) => RecentCoverage.clear;
+  service.getSessionId = () => sid;
+  return service;
+}
+
+const sid = 'ZZZ-20261217-0001';
+void main() {
+  testWidgets('a session ID alone cannot mint a tag', (tester) async {
+    final radio = _FakeConnection();
+    final ping =
+        _build(_FakeGps()..position = _pos(), radio, DiscoveryWindowTimer());
+
+    await ping.sendTxPing(manual: true);
+    expect(radio.messages, isEmpty);
+    ping.dispose();
+  });
+  testWidgets('Passive discovery waits for recovery', (tester) async {
+    final radio = _FakeConnection();
+    final ping =
+        _build(_FakeGps()..position = _pos(), radio, DiscoveryWindowTimer());
+
+    ping.setSessionRecoveryInProgress(true);
+    await ping.enableAutoPing(passiveMode: true);
+    await tester.pump();
+    expect(radio.discoveryTransmits, 0);
+    ping.dispose();
+  });
+
+  testWidgets(
+      'wake during the journal flush consumes the tag but cancels the radio',
+      (tester) async {
+    final radio = _FakeConnection();
+    var expired = false;
+    final ping = _build(
+        _FakeGps()..position = _pos(), radio, DiscoveryWindowTimer(),
+        permit: (_) => RadioPermit(() => !expired));
+    final gate = Completer<void>();
+    Map? durable;
+    final journal = TagReservations(
+        load: (_) async => durable,
+        save: (_, data) async {
+          durable = data;
+          if (data['used'] == 1 && data['pending'] != null) await gate.future;
+        });
+    await journal.admit('own', sid, block(1));
+    ping.reserveTag = (id, capture) => journal.consume(id, ping: capture);
+    ping.finishTag = (id, n, heard) async {
+      expect(heard, isNull);
+      await journal.finish(id, n, null);
+    };
+    final sending = ping.sendTxPing();
+    await tester.pump();
+    expect(durable!['used'], 1);
+    expect(durable!['pending'].wireTag, token(1));
+    expect(durable!['pending'].autoMode, 'active');
+    expect(durable!['pending'].radioFreq, 'preset');
+    expect(radio.messages, isEmpty);
+    expired = true;
+    gate.complete();
+    expect(await sending, false);
+    expect(radio.messages, isEmpty);
+    expect(journal.pending, isNull);
+    expect(journal.consumed, 1);
+    ping.dispose();
+  });
+  testWidgets('intentional offline Passive keeps discovery only',
+      (tester) async {
+    final radio = _FakeConnection();
+    final ping = _build(
+        _FakeGps()..position = _pos(), radio, DiscoveryWindowTimer(),
+        permit: (discovery) => RadioPermit(() => discovery));
+    ping.getSessionId = () => null;
+    await ping.enableAutoPing(passiveMode: true);
+    await tester.pump();
+    expect(radio.discoveryTransmits, 1);
+    expect(radio.messages, isEmpty);
+    ping.dispose();
+  });
+
+  test('age_299s, wake_at_300s, age_30min and uncertain clocks', () {
+    final d = DriveDeadline();
+    expect(d.canTransmit(0, sid), false);
+    d.confirm(sid,
+        sentMs: 1000, nowMs: 1020, serverSeconds: 100, expiresAt: 400);
+    expect(d.canTransmit(300000, sid), true);
+    expect(d.canTransmit(301000, sid), false);
+    expect(d.recoverable(721000, sid), true);
+    expect(d.recoverable(1801000, sid), false);
+    d.confirm(sid,
+        sentMs: 1820000, nowMs: 1820100, serverSeconds: 100, expiresAt: 400);
+    expect(d.canTransmit(1820101, sid), false, reason: 'receipt replay');
+    d.confirm(sid,
+        sentMs: 1830000, nowMs: 1830100, serverSeconds: 2000, expiresAt: 2300);
+    expect(d.canTransmit(10, sid), false);
+    expect(d.canTransmit(1830101, sid), false,
+        reason: 'reboot must invalidate');
+  });
+  test('native elapsed clock advances', () async {
+    final start = elapsedMilliseconds();
+    expect(start, greaterThan(0));
+    await Future<void>.delayed(const Duration(milliseconds: 15));
+    expect(elapsedMilliseconds(), greaterThan(start));
+  });
+  for (final mode in ['manual', 'active', 'passive', 'trace']) {
+    testWidgets('wake_at_300s prevents $mode after pending fix',
+        (tester) async {
+      final radio = _FakeConnection();
+      final gps = _FakeGps()..position = _pos();
+      var now = 290000;
+      final d = DriveDeadline()
+        ..confirm(sid, sentMs: 0, nowMs: 0, serverSeconds: 1, expiresAt: 301);
+      final ping = _build(gps, radio, DiscoveryWindowTimer(),
+          permit: (_) => RadioPermit(() => d.canTransmit(now, sid)));
+      ping.reserveTag = (_, __) async => const IssuedTag(1, 'MM:2YVNPAr5OIw');
+      gps.freshPositionGate = Completer<void>();
+      if (mode != 'manual') {
+        unawaited(ping.enableAutoPing(
+            passiveMode: mode == 'passive',
+            targetedMode: mode == 'trace',
+            targetRepeaterId: 'FF'));
+        await tester.pump();
+      }
+      now = 300000;
+      gps.freshPositionGate!.complete();
+      if (mode == 'manual') await ping.sendTxPing(manual: true);
+      await tester.pump();
+      expect(radio.messages, isEmpty);
+      expect(radio.discoveryTransmits, 0);
+      expect(ping.pingInProgress, false);
+      ping.dispose();
+    });
+  }
+
+  test('consumption and queued ping survive restart and lost refill', () async {
+    Map? record;
+    TagReservations reopen() => TagReservations(
+        load: (_) async => record,
+        save: (_, value) async {
+          record = value;
+        });
+    var tags = reopen();
+    await tags.admit('owner', sid, block(1));
+    for (int i = 1; i <= 56; i++) {
+      expect((await tags.consume(sid, ping: capture))!.counter, i);
+      if (i < 56) await tags.finish(sid, i, (_, __) async {});
+    }
+    final op = await tags.refill(sid);
+    expect(op!['previous'], 64);
+    tags = reopen();
+    await tags
+        .admit('owner', sid, {'resume_counter': 42, 'issued_through': 128});
+    expect(tags.pending!.pingCounter, 56);
+    expect(tags.pending!.wireTag, token(56));
+    await tags.finish(sid, 56, (_, __) async {});
+    expect(await tags.refill(sid), op);
+    await Future.wait(
+        [tags.accept(sid, op, block(65)), tags.accept(sid, op, block(65))]);
+    expect((await tags.consume(sid, ping: capture))!.counter, 57);
+    expect(tags.issued, 128);
+    expect(await tags.consume(sid, ping: capture), isNull);
+    await tags
+        .admit('owner', sid, {'resume_counter': 99, 'issued_through': 128});
+    expect(tags.consumed, 99);
+    await tags.admit('owner', 'ZZZ-20261218-0002', block(1));
+    expect(tags.pending, isNull);
+    expect(await tags.consume(sid, ping: capture), isNull);
+  });
+  test('lost state skips issued range and last_counter_2047 never wraps',
+      () async {
+    final tags =
+        TagReservations(load: (_) async => null, save: (_, __) async {});
+    await tags
+        .admit('owner', sid, {'resume_counter': 5, 'issued_through': 1984});
+    expect(tags.consumed, 1984);
+    final op = await tags.refill(sid);
+    await tags.accept(sid, op!, block(1985));
+    for (var i = 1985; i <= 2047; i++) {
+      expect((await tags.consume(sid, ping: capture))!.counter, i);
+      await tags.finish(sid, i, (_, __) async {});
+    }
+    expect(await tags.refill(sid), isNull);
+    expect(await tags.consume(sid, ping: capture), isNull);
+  });
+  test('uncertain commit and malformed tag do not allow a transmission',
+      () async {
+    var fail = false;
+    Map? record;
+    final tags = TagReservations(
+        load: (_) async => record,
+        save: (_, value) async {
+          record = value;
+          if (fail) throw StateError('flush');
+        });
+    await expectLater(
+        tags.admit('owner', sid,
+            {...block(1), 'tags': List.filled(64, 'MM:2YVNPAr5OIx')}),
+        throwsFormatException);
+    await tags.admit('owner', sid, block(1));
+    fail = true;
+    await expectLater(tags.consume(sid, ping: capture), throwsStateError);
+    expect(await tags.consume(sid, ping: capture), isNull);
+    fail = false;
+    await tags.admit('owner', sid, {'resume_counter': 0, 'issued_through': 64});
+    expect(tags.consumed, 1);
+    expect(tags.pending!.pingCounter, 1);
+  });
+}

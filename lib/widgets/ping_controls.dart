@@ -8,6 +8,7 @@ import '../services/ping_service.dart';
 import '../services/repeater_admin/manage_target.dart';
 import '../services/repeater_admin/repeater_admin_models.dart';
 import '../services/status/ping_control_labels.dart';
+import '../services/status/session_status.dart';
 import '../utils/debug_logger_io.dart';
 import '../utils/ping_colors.dart';
 import 'repeater_admin_sheet.dart';
@@ -133,6 +134,7 @@ class ScopesBadge extends StatelessWidget {
 /// in each widget. Keep this in sync with the `appState.*` reads in the build
 /// bodies below — a missing field means a button can go stale while idle.
 typedef _ControlsDeps = ({
+  bool listeningOnly,
   PingValidation pingValidation,
   PingValidation manualValidation,
   PingValidation autoValidation,
@@ -160,6 +162,7 @@ _ControlsDeps _controlsDepsOf(AppStateProvider s) {
   final prefs = s.preferences;
   final targetId = s.targetRepeaterId;
   return (
+    listeningOnly: s.listeningOnly,
     pingValidation: s.pingValidation,
     manualValidation: s.manualPingValidation,
     autoValidation: s.autoModeValidation,
@@ -234,6 +237,26 @@ _TargetedDeps _targetedDepsOf(AppStateProvider s) {
   );
 }
 
+Widget _listeningControls(AppStateProvider state) {
+  final running = state.autoPingEnabled;
+  return Center(
+      child: FittedBox(
+    fit: BoxFit.scaleDown,
+    child: Row(mainAxisSize: MainAxisSize.min, children: [
+      const Icon(Icons.hearing),
+      const SizedBox(width: 8),
+      const Text('Listening only'),
+      const SizedBox(width: 8),
+      TextButton(
+        onPressed: running
+            ? () => state.toggleAutoPing(state.autoMode)
+            : state.checkTransmitCapacity,
+        child: Text(running ? 'Stop' : 'Retry'),
+      ),
+    ]),
+  ));
+}
+
 /// Modern ping control panel with icon-based buttons and animated status
 class PingControls extends StatelessWidget {
   const PingControls({super.key});
@@ -248,6 +271,9 @@ class PingControls extends StatelessWidget {
     return ListenableBuilder(
       listenable: appState.timerListenable,
       builder: (_, __) {
+        if (appState.sessionStatus.activity == SessionActivity.listeningOnly) {
+          return _listeningControls(appState);
+        }
         final manualValidation = appState
             .manualPingValidation; // Manual ping validation (no distance check)
         final autoValidation = appState.autoModeValidation;
@@ -1098,6 +1124,9 @@ class _CompactPingControlsState extends State<CompactPingControls> {
     return ListenableBuilder(
       listenable: appState.timerListenable,
       builder: (_, __) {
+        if (appState.sessionStatus.activity == SessionActivity.listeningOnly) {
+          return _listeningControls(appState);
+        }
         final status = appState.sessionStatus;
         final rf = _renderFactsOf(appState);
         // Which button owns a pending stop. Read from the shared table so the
@@ -1484,6 +1513,9 @@ class LandscapePingControls extends StatelessWidget {
     return ListenableBuilder(
       listenable: appState.timerListenable,
       builder: (_, __) {
+        if (appState.sessionStatus.activity == SessionActivity.listeningOnly) {
+          return _listeningControls(appState);
+        }
         final status = appState.sessionStatus;
         final rf = _renderFactsOf(appState);
         // Which button owns a pending stop. Read from the shared table so the

@@ -20,7 +20,9 @@ import 'meshcore/protocol_constants.dart' show DiscoveryConstants;
 import 'meshcore/scope_lease.dart' show ScopeCancelToken;
 import 'meshcore/trace_tracker.dart';
 import 'meshcore/tx_tracker.dart';
-import 'meshcore/wire_tag_codec.dart';
+import 'app_auth/drive_deadline.dart';
+import 'app_auth/tag_reservations.dart';
+import '../models/api_queue_item.dart';
 import 'meshcore/unified_rx_handler.dart';
 import 'recent_coverage_service.dart';
 import 'scope_discovery/scope_runner.dart';
@@ -120,7 +122,7 @@ class PingService {
   // TX ping context for queueing after RX window ends
   int? _pendingTxTimestamp;
   int? _pendingTxNoiseFloor;
-  int? _pendingTxPingCounter; // wire-tag ping counter (null in coords mode)
+  int? _pendingTxPingCounter; // wire-tag ping counter
   String? _pendingTxWireTag; // wire-tag body sent on air (null in coords mode)
   Completer<void>? _txWindowCompletion;
   bool _txWindowFinalizing = false;
@@ -261,12 +263,23 @@ class PingService {
   /// Callback to check if TX is allowed by API (zone capacity check)
   bool Function()? checkTxAllowed;
 
-  /// Wire-tag composition (default privacy mode). Return the active session_id,
-  /// the wire-tag key from /auth, the next per-session ping counter, and whether
-  /// the user opted into broadcasting real coords on the air.
   String? Function()? getSessionId;
-  String? Function()? getWireKey;
-  int Function()? getNextPingCounter;
+  Future<IssuedTag?> Function(String, CaptureTx)? reserveTag;
+  Future<void> Function(String, int, String?)? finishTag;
+  final RadioPermit Function(bool discovery) radioPermit;
+  String? _pendingSession;
+
+  RadioPermit _permit(bool discovery, int epoch, bool Function()? abort) {
+    final permit = radioPermit(discovery);
+    return permit.requiring(() =>
+        !_disposed &&
+        epoch == _sendEpoch &&
+        !_sessionRecoveryInProgress &&
+        !_gpsService.isAirborne &&
+        _connection.currentStep == ConnectionStep.connected &&
+        !_deadlinePassed(abort));
+  }
+
   bool Function()? getBroadcastCoords;
 
   /// Peek the current per-session ping counter, and react when it is exhausted
@@ -334,6 +347,7 @@ class PingService {
   TxPing? _lastTxPing;
 
   PingService({
+    required this.radioPermit,
     required GpsService gpsService,
     required MeshCoreConnection connection,
     required ApiQueueService apiQueue,
@@ -877,6 +891,9 @@ class PingService {
     _pingInProgress = true;
     _txWindowCompletion = Completer<void>();
     final epoch = _sendEpoch;
+    final permit = _permit(false, epoch, shouldAbortBeforeTransmit);
+    IssuedTag? reserved;
+    final sessionId = getSessionId?.call();
 
     try {
       // Keep a manual tap available while stationary. Refresh an old fix
@@ -1038,42 +1055,41 @@ class PingService {
       final coordsStr =
           '${position.latitude.toStringAsFixed(5)},${position.longitude.toStringAsFixed(5)}';
       final broadcastCoords = getBroadcastCoords?.call() ?? false;
-      final sessionId = getSessionId?.call();
-      String pingMessage;
-      int? txPingCounter;
-      String? txWireTag;
-      final hasSession = sessionId != null && sessionId.isNotEmpty;
-      if (hasSession) {
-        // Session-limit guard: the wire tag's counter is 11 bits (max 2047). When it
-        // is exhausted, end the session cleanly rather than repeating/corrupting tags.
-        // Applies to BOTH privacy and broadcast-coords modes — a combined ping consumes
-        // a counter exactly like a privacy ping, so the session ends identically.
-        if ((getPingCounter?.call() ?? 0) >= 2047) {
-          debugError(
-              '[SESSION] Reached session ping limit (2047) — disconnecting');
-          _pingInProgress = false;
-          onSessionLimitReached?.call();
-          return false;
-        }
-        txPingCounter = getNextPingCounter?.call() ?? 1;
-        txWireTag =
-            WireTagCodec.encode(sessionId, txPingCounter, getWireKey?.call());
-        // Identical to privacy mode in every way EXCEPT broadcast-coords appends the
-        // plaintext coords to the on-air body. The bare tag still goes to the API
-        // (txWireTag → _pendingTxWireTag), so /wardrive validation + tx_pings are unchanged.
-        pingMessage = broadcastCoords ? '$txWireTag:$coordsStr' : txWireTag;
-      } else {
-        // Unreachable: tx_allowed and session_id arrive in the same /auth response,
-        // and every TX validator requires txAllowed. If we get here the session state
-        // is corrupt, so refuse to transmit rather than emit a tagless (untraceable)
-        // ping. Every ping the app sends carries a wire tag by construction.
-        debugError('[PING] TX attempted with no session, aborting ping');
+      if (sessionId == null || sessionId.isEmpty || !permit.allowed()) {
+        throw const TransmissionPaused();
+      }
+      if ((getPingCounter?.call() ?? 0) >= 2047) {
         _pingInProgress = false;
+        onSessionLimitReached?.call();
         return false;
       }
-
-      // Capture noise floor at ping time
       final noiseFloor = _connection.lastNoiseFloor;
+      final timestamp = clock.now().millisecondsSinceEpoch ~/ 1000;
+      final altitude = _gpsService.fixAltitudeOf(position);
+      reserved = await reserveTag?.call(
+          sessionId,
+          (issued) => ApiQueueItem.fromTx(
+                latitude: position.latitude,
+                longitude: position.longitude,
+                heardRepeats: 'None',
+                timestamp: timestamp,
+                externalAntenna: getExternalAntenna?.call() ?? false,
+                noiseFloor: noiseFloor,
+                power: reported,
+                pingCounter: issued.counter,
+                wireTag: issued.bare,
+                altitude: altitude.meters,
+                altitudeRef: altitude.wireReference,
+                altitudeAccuracy: altitude.accuracy,
+                autoMode: _apiQueue.autoModeGetter?.call(),
+                radioFreq: _apiQueue.radioConfigGetter?.call(),
+              ));
+      if (reserved == null || sessionId != getSessionId?.call()) {
+        throw const TransmissionPaused();
+      }
+      final txPingCounter = reserved.counter;
+      final txWireTag = reserved.bare;
+      final pingMessage = broadcastCoords ? '$txWireTag:$coordsStr' : txWireTag;
 
       // Everything below runs in [goingOut], which the connection calls once
       // the frame is past every write gate (a sign, a scope lease) and just
@@ -1115,7 +1131,7 @@ class PingService {
             channelIndex != null &&
             channelHash != null &&
             channelKey != null) {
-          debugLog('[PING] Starting TX echo tracking for: "$pingMessage"');
+          debugLog('[PING] Starting TX echo tracking');
 
           // Wire up real-time echo callback before starting tracking
           final txTracker = _txTracker;
@@ -1203,8 +1219,9 @@ class PingService {
         _audioService?.playTransmitSound();
       }
 
-      // Send ping via BLE (pre-composed body, wire tag or legacy coords)
-      await _connection.sendPing(pingMessage, onWire: goingOut);
+      // Send ping via BLE (pre-composed body, authorized tag and optional coordinates)
+      await permit
+          .dispatch(() => _connection.sendPing(pingMessage, onWire: goingOut));
 
       // A force teardown can land while BLE is awaiting its sent confirmation.
       // The radio may have accepted the packet, but this stale send must not
@@ -1234,10 +1251,11 @@ class PingService {
 
       // Store TX context for queueing after RX window ends
       // TX entry is queued AFTER RX window so heard_repeats can be populated
-      _pendingTxTimestamp = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      _pendingSession = sessionId;
+      _pendingTxTimestamp = timestamp;
       _pendingTxNoiseFloor = noiseFloor;
-      _pendingTxPingCounter = txPingCounter; // null in coords mode
-      _pendingTxWireTag = txWireTag; // null in coords mode
+      _pendingTxPingCounter = txPingCounter;
+      _pendingTxWireTag = txWireTag;
 
       // Start RX listening window (TX will be queued when window ends)
       _startRxListeningWindow(position);
@@ -1252,7 +1270,19 @@ class PingService {
       debugLog('[PING] Ping sent successfully');
       return true;
     } catch (e) {
-      debugLog('[PING] Ping operation failed: $e');
+      if (reserved != null && sessionId != null && finishTag != null) {
+        // A pre-dispatch refusal consumes the counter without recording a
+        // fictitious transmission. A transport failure is ambiguous.
+        try {
+          await finishTag!(sessionId, reserved.counter,
+              e is TransmissionPaused ? null : 'None');
+        } catch (_) {
+          debugError('[PING] Failed to persist radio outcome');
+        }
+      }
+      if (epoch != _sendEpoch) return false;
+      if (!manual && !_pendingDisable) _rescheduleAutoLane();
+      debugLog('[PING] Ping operation failed: ${e.runtimeType}');
       _pingInProgress = false;
       return false;
     } finally {
@@ -1346,25 +1376,31 @@ class PingService {
 
     // Queue TX entry with heard_repeats AFTER RX window ends
     final txTimestamp = _pendingTxTimestamp;
+    final lastTag = _pendingTxPingCounter == 2047;
     if (txTimestamp != null) {
       final fixAltitude = _gpsService.fixAltitudeOf(txPosition);
       _txWindowFinalizing = true;
       try {
         try {
-          await _apiQueue.enqueueTx(
-            latitude: txPosition.latitude,
-            longitude: txPosition.longitude,
-            heardRepeats: heardRepeats,
-            timestamp: txTimestamp,
-            externalAntenna: getExternalAntenna?.call() ?? false,
-            noiseFloor: _pendingTxNoiseFloor,
-            power: getPowerLevel?.call(),
-            pingCounter: _pendingTxPingCounter,
-            wireTag: _pendingTxWireTag,
-            altitude: fixAltitude.meters,
-            altitudeRef: fixAltitude.wireReference,
-            altitudeAccuracy: fixAltitude.accuracy,
-          );
+          if (finishTag != null) {
+            await finishTag!(
+                _pendingSession!, _pendingTxPingCounter!, heardRepeats);
+          } else {
+            await _apiQueue.enqueueTx(
+              latitude: txPosition.latitude,
+              longitude: txPosition.longitude,
+              heardRepeats: heardRepeats,
+              timestamp: txTimestamp,
+              externalAntenna: getExternalAntenna?.call() ?? false,
+              noiseFloor: _pendingTxNoiseFloor,
+              power: getPowerLevel?.call(),
+              pingCounter: _pendingTxPingCounter,
+              wireTag: _pendingTxWireTag,
+              altitude: fixAltitude.meters,
+              altitudeRef: fixAltitude.wireReference,
+              altitudeAccuracy: fixAltitude.accuracy,
+            );
+          }
           debugLog('[PING] Queued TX entry with heard_repeats: $heardRepeats');
         } catch (e) {
           // ApiQueueService normally handles Hive recovery itself. This final
@@ -1409,6 +1445,10 @@ class PingService {
     // Reference: unlockPingControls("after RX listening window completion") in wardrive.js
     _pingInProgress = false;
 
+    if (lastTag && !_disposed && getSessionId?.call() == _pendingSession) {
+      await onSessionLimitReached?.call();
+      return;
+    }
     // After RX window ends, check if disable was requested during the window
     if (_pendingDisable) {
       await _executePendingDisable('after RX window');
@@ -1635,7 +1675,7 @@ class PingService {
       // Targeted Mode: send trace path to specific repeater
       debugLog(
           '[TARGETED] Targeted Mode started - tracing repeater $targetRepeaterId');
-      await _startTargetedMode();
+      await _startTargetedMode(shouldAbortBeforeTransmit);
     } else if (hybridMode) {
       // Hybrid Mode: set up discovery infrastructure, then start with discovery
       debugLog(
@@ -2079,6 +2119,7 @@ class PingService {
     // Set when a held TX ping takes this leg instead (Hybrid).
     var handToTx = false;
     final epoch = _sendEpoch;
+    final permit = _permit(true, epoch, shouldAbortBeforeTransmit);
 
     try {
       // Request fresh GPS position before discovery (same rationale as TX auto-ping)
@@ -2262,7 +2303,8 @@ class PingService {
         cancelScopeRunner('next discovery');
 
         // Send discovery request and get tag
-        final sent = await _connection.sendDiscoveryRequest();
+        final sent =
+            await permit.dispatch(() => _connection.sendDiscoveryRequest());
 
         // Start tracking with the tag, timing own replies from the send
         _discTracker?.startTracking(
@@ -2577,7 +2619,7 @@ class PingService {
   // ============================================
 
   /// Start targeted mode - subscribes to trace data and sends first trace
-  Future<void> _startTargetedMode() async {
+  Future<void> _startTargetedMode(bool Function()? abort) async {
     debugLog('[TRACE] Starting targeted mode for repeater $_targetRepeaterId');
 
     // Create trace tracker
@@ -2606,7 +2648,7 @@ class PingService {
     });
 
     // Send first trace immediately
-    await _sendTargetedPing();
+    await _sendTargetedPing(abort);
   }
 
   /// Stop targeted mode - cleans up tracker and subscription
@@ -2623,7 +2665,8 @@ class PingService {
   }
 
   /// Send a targeted ping (trace path) and start listening window
-  Future<void> _sendTargetedPing() async {
+  Future<void> _sendTargetedPing(
+      [bool Function()? shouldAbortBeforeTransmit]) async {
     if (!_autoPingEnabled || !_targetedModeEnabled) {
       debugLog('[TRACE] Not in targeted mode, skipping trace');
       return;
@@ -2667,6 +2710,7 @@ class PingService {
     // that bowed out. The finally needs that distinction.
     var armedWindow = false;
     final epoch = _sendEpoch;
+    final permit = _permit(false, epoch, shouldAbortBeforeTransmit);
 
     try {
       // Request a fresh GPS position before the trace (same rationale as TX
@@ -2778,8 +2822,8 @@ class PingService {
         }
 
         // Send trace path and get tag
-        final tag = await _connection.sendTracePath(repeaterIdBytes,
-            hopBytes: traceBytes);
+        final tag = await permit.dispatch(() =>
+            _connection.sendTracePath(repeaterIdBytes, hopBytes: traceBytes));
 
         // Start tracking with the tag
         _traceTracker?.startTracking(

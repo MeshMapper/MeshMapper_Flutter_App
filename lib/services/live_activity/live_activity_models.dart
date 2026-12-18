@@ -26,6 +26,7 @@ enum LiveActivityPhase {
   pausedOutsideZone,
   disconnected,
   txBlocked,
+  listeningOnly,
 }
 
 extension LiveActivityPhaseWireValue on LiveActivityPhase {
@@ -49,6 +50,7 @@ extension LiveActivityPhaseWireValue on LiveActivityPhase {
         LiveActivityPhase.waitingForGps => 'waiting_for_gps',
         LiveActivityPhase.pausedOutsideZone => 'paused_outside_zone',
         LiveActivityPhase.disconnected => 'disconnected',
+        LiveActivityPhase.listeningOnly => 'listening_only',
         LiveActivityPhase.txBlocked => 'tx_blocked',
       };
 }

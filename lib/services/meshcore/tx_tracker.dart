@@ -69,7 +69,6 @@ class TxTracker {
     Duration windowDuration = const Duration(seconds: 5),
   }) {
     debugLog('[TX LOG] Starting echo tracking');
-    debugLog('[TX LOG] Payload: "$payload"');
     debugLog(
         '[TX LOG] Channel: $channelIdx, Hash: 0x${channelHash.toRadixString(16).padLeft(2, '0')}');
 
@@ -279,10 +278,6 @@ class TxTracker {
 
           debugLog(
               '[MESSAGE_CORRELATION] Decryption successful, comparing content...');
-          debugLog(
-              '[MESSAGE_CORRELATION] Decrypted: "$decryptedMessage" (${decryptedMessage.length} chars)');
-          debugLog(
-              '[MESSAGE_CORRELATION] Expected:  "$originalPayload" (${originalPayload.length} chars)');
 
           final messageMatches = decryptedMessage == originalPayload ||
               decryptedMessage.contains(originalPayload);

@@ -13,6 +13,19 @@ void main() {
       androidNotificationContent(
           mode: mode, txCount: 3, rxCount: 7, queueSize: 2);
 
+  test('the listening state replaces every driving mode', () {
+    for (final mode in AutoMode.values) {
+      final n = androidNotificationContent(
+          listeningOnly: true,
+          mode: mode,
+          txCount: 3,
+          rxCount: 7,
+          queueSize: 2);
+      expect(n.title, 'MeshMapper - Listening only');
+      expect(n.body, 'RX: 7 | Queue: 2');
+    }
+  });
+
   test('active shows the TX line', () {
     final n = content(AutoMode.active);
     expect(n.title, 'MeshMapper - Active Mode');

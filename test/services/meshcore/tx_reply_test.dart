@@ -4,8 +4,10 @@ import 'dart:typed_data';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mesh_mapper/services/app_auth/drive_deadline.dart';
 import 'package:mesh_mapper/services/meshcore/connection.dart';
 import 'package:mesh_mapper/services/meshcore/protocol_constants.dart';
+import 'package:mesh_mapper/services/meshcore/tx_tracker.dart';
 import 'package:mesh_mapper/utils/debug_logger_io.dart';
 
 import 'catalog_protocol_transport.dart';
@@ -31,6 +33,7 @@ class _OkAfterTxTransport extends CatalogProtocolTransport {
 /// has to wait for its own OK, and both sends have to claim their reply so it
 /// cannot complete some other command's OK waiter.
 void main() {
+  final permit = RadioPermit(() => true);
   late FakeCompanionTransport transport;
   late MeshCoreConnection connection;
 
@@ -49,7 +52,8 @@ void main() {
   ContactRecord contact() => ContactRecord.newRepeater(
       publicKey: key(9), name: 'R', lat: 1, lon: 2, nowSecs: 5);
 
-  Future<void> sendTx() => connection.sendChannelTextMessage(0, 1, 0, 'MM:x');
+  Future<void> sendTx() =>
+      permit.dispatch(() => connection.sendChannelTextMessage(0, 1, 0, 'MM:x'));
 
   /// Resolves true once [future] completes, false while it is still pending.
   Future<bool> isDone(Future<void> future) async {
@@ -86,15 +90,40 @@ void main() {
     fakeAsync((async) {
       final fakeTransport = makeTransport();
       final fakeConnection = MeshCoreConnection(transport: fakeTransport);
-      body(async, fakeTransport, fakeConnection);
+      permit.dispatch(() => body(async, fakeTransport, fakeConnection));
       fakeConnection.dispose();
       fakeTransport.dispose();
       async.flushMicrotasks();
     });
   }
 
-  test('sendPing on a connected radio returns 5 ms after its OK is sent',
-      () {
+  test('a tag and its broadcast suffix stay out of TX diagnostics', () {
+    final lines = captureLog();
+    const message = 'MM:2YVNPAr5OIw:0.00000,0.00000';
+    onFakeClock(_OkAfterTxTransport.new, (async, radio, conn) {
+      conn.connect((_) async => null);
+      async.elapse(const Duration(seconds: 5));
+      final tracker = TxTracker();
+      tracker.startTracking(
+          payload: message, channelIdx: 0, channelHash: 0, channelKey: key(0));
+      conn.sendPing(message);
+      async.elapse(const Duration(milliseconds: 50));
+      tracker.stopTracking();
+      expect(radio.writes.last.first, CommandCodes.sendChannelTxtMsg);
+    });
+    expect(lines.join(), isNot(contains('MM:2YVNPAr5OIw')));
+    expect(lines.join(), isNot(contains('0.00000,0.00000')));
+  });
+
+  test('mapping frames require a scoped transmit permit', () async {
+    await expectLater(
+        connection.sendDiscoveryRequest(), throwsA(isA<TransmissionPaused>()));
+    await expectLater(connection.sendChannelTextMessage(0, 1, 0, 'MM:fixture'),
+        throwsA(isA<TransmissionPaused>()));
+    expect(transport.writes, isEmpty);
+  });
+
+  test('sendPing on a connected radio returns 5 ms after its OK is sent', () {
     final lines = captureLog();
     onFakeClock(_OkAfterTxTransport.new, (async, radio, conn) {
       var connected = false;
@@ -115,8 +144,8 @@ void main() {
       async.elapse(const Duration(milliseconds: 6));
       expect(done, isTrue, reason: 'sendPing must finish within 10 ms');
     });
-    expect(lines.any((l) => l.contains('[CONN] OK claimed by TX send')),
-        isTrue);
+    expect(
+        lines.any((l) => l.contains('[CONN] OK claimed by TX send')), isTrue);
   });
 
   test('a TX returns as soon as its own OK arrives, not after 3 s', () {
@@ -185,7 +214,7 @@ void main() {
   });
 
   test('a discovery OK never completes an admin waiter', () async {
-    await connection.sendDiscoveryRequest();
+    await permit.dispatch(connection.sendDiscoveryRequest);
     final add = connection.addContact(contact());
     await transport.settle();
 
@@ -197,7 +226,7 @@ void main() {
   });
 
   test('a discovery ERR never fails an admin waiter', () async {
-    await connection.sendDiscoveryRequest();
+    await permit.dispatch(connection.sendDiscoveryRequest);
     final add = connection.addContact(contact());
     await transport.settle();
 
@@ -209,7 +238,7 @@ void main() {
   });
 
   test('a discovery OK never completes a sign chunk', () async {
-    await connection.sendDiscoveryRequest();
+    await permit.dispatch(connection.sendDiscoveryRequest);
     final sign = connection
         .sign(Uint8List.fromList(List<int>.generate(32, (i) => i + 1)));
     await transport.settle();
@@ -233,7 +262,7 @@ void main() {
 
   test('replies are claimed oldest first across TX and discovery', () async {
     final lines = captureLog();
-    await connection.sendDiscoveryRequest();
+    await permit.dispatch(connection.sendDiscoveryRequest);
     final tx = sendTx();
     await transport.settle();
 
@@ -247,7 +276,7 @@ void main() {
 
   test('an unanswered discovery claim expires and stops claiming', () async {
     connection.ownReplyTimeout = const Duration(milliseconds: 20);
-    await connection.sendDiscoveryRequest();
+    await permit.dispatch(connection.sendDiscoveryRequest);
     await Future<void>.delayed(const Duration(milliseconds: 60));
 
     final add = connection.addContact(contact());

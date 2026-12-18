@@ -18,6 +18,7 @@ final _other = DateTime.utc(2026, 1, 1, 13);
 /// through every branch to the last row, so each test below turns on only the
 /// facts its own branch needs.
 class _Args {
+  bool listeningOnly = false;
   bool isInZoneGracePeriod = false;
   DateTime? zoneGraceEndsAt;
   bool isZoneTransferInProgress = false;
@@ -61,6 +62,7 @@ class _Args {
 }
 
 ResolvedPhase _resolve(_Args a) => resolveSessionPhase(
+      listeningOnly: a.listeningOnly,
       isInZoneGracePeriod: a.isInZoneGracePeriod,
       zoneGraceEndsAt: a.zoneGraceEndsAt,
       isZoneTransferInProgress: a.isZoneTransferInProgress,
@@ -224,6 +226,11 @@ final List<_Rung> _ladder = [
 ];
 
 void main() {
+  test('glance distinguishes loss of permission from Offline Mode', () {
+    final result = _resolve(_Args()..listeningOnly = true);
+    expect(result.title, 'Listening only');
+    expect(result.endsAt, isNull);
+  });
   group('one row per return site', () {
     test('zone grace', () {
       final a = _Args()

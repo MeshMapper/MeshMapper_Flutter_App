@@ -11,11 +11,18 @@ import '../../providers/app_state_provider.dart' show AutoMode;
 /// Pure: the same inputs always give the same strings, so it is checkable in a
 /// table the way the phase and label resolvers are.
 ({String title, String body}) androidNotificationContent({
+  bool listeningOnly = false,
   required AutoMode mode,
   required int txCount,
   required int rxCount,
   required int queueSize,
 }) {
+  if (listeningOnly) {
+    return (
+      title: 'MeshMapper - Listening only',
+      body: 'RX: $rxCount | Queue: $queueSize'
+    );
+  }
   final body = switch (mode) {
     AutoMode.passive => 'RX: $rxCount | Queue: $queueSize',
     AutoMode.targeted => 'Trace: $txCount | RX: $rxCount | Queue: $queueSize',

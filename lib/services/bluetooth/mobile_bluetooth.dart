@@ -7,6 +7,7 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart' as fbp;
 import 'package:geolocator/geolocator.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../app_auth/drive_deadline.dart';
 import '../../models/connection_state.dart';
 import '../../utils/debug_logger_io.dart';
 import '../meshcore/protocol_constants.dart';
@@ -675,7 +676,10 @@ class MobileBluetoothService implements BluetoothService {
       // Write to RX characteristic (device reads from this). Android can
       // refuse a write as busy without sending it; that one is retried
       // briefly here so the caller's await covers the retry.
-      Future<void> send() => characteristic.write(data, withoutResponse: false);
+      Future<void> send() {
+        RadioPermit.current?.check();
+        return characteristic.write(data, withoutResponse: false);
+      }
       if (Platform.isAndroid) {
         await writeRetryingGattBusy(send);
       } else {

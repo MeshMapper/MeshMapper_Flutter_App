@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mesh_mapper/services/meshcore/wire_tag_codec.dart';
+import 'legacy_wire_tag_codec.dart';
 
 /// Wire-tag codec contract. The tag now encodes the SESSION DATE as well, so a
 /// `(region, NNNN, counter)` triple mints a DIFFERENT tag on a different day —

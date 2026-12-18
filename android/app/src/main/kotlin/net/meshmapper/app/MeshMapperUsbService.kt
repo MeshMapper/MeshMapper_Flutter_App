@@ -217,6 +217,7 @@ class MeshMapperUsbService(
 
     private fun handleWrite(call: MethodCall, result: MethodChannel.Result) {
         val data = call.argument<ByteArray>("data")
+        val deadline = call.argument<Number>("deadline")?.toLong()
         val connection = usbConnection
         val endpoint = usbOutEndpoint
         if (data == null) {
@@ -230,6 +231,8 @@ class MeshMapperUsbService(
 
         usbIoExecutor.execute {
             try {
+                check(connection === usbConnection && endpoint === usbOutEndpoint)
+                check(transmissionPermitted(deadline, android.os.SystemClock.elapsedRealtime()))
                 writeToDevice(data)
                 mainHandler.post { result.success(null) }
             } catch (error: Exception) {
@@ -555,3 +558,7 @@ class MeshMapperUsbService(
         return PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
     }
 }
+
+
+internal fun transmissionPermitted(until: Long?, now: Long): Boolean =
+    until == null || now < until

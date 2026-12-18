@@ -1,3 +1,5 @@
+import 'package:mesh_mapper/services/app_auth/drive_deadline.dart';
+import 'package:mesh_mapper/services/app_auth/tag_reservations.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -124,6 +126,28 @@ PacketMetadata _echo(String message, Uint8List key) {
 }
 
 void main() {
+  test('expiry behind a radio lease cancels the actual write', () {
+    onScopeClock(PollingScopeRadio.new, (async, radio, conn) {
+      conn.connect((_) async => null);
+      async.elapse(const Duration(seconds: 5));
+      final lease = grant(async, conn)!;
+      var allowed = true;
+      final permit = RadioPermit(() => allowed);
+      var held = false;
+      permit
+          .dispatch(() => conn.sendPing('MM:2YVNPAr5OIw'))
+          .catchError((Object e) {
+        held = e is TransmissionPaused;
+      });
+      async.flushMicrotasks();
+      allowed = false;
+      lease.release();
+      async.flushMicrotasks();
+      expect(radio.count(CommandCodes.sendChannelTxtMsg), 0);
+      expect(held, true);
+    });
+  });
+
   test('a TX parked behind a lease starts its echo window when it goes out',
       () {
     onScopeClock(PollingScopeRadio.new, (async, radio, conn) {
@@ -134,6 +158,7 @@ void main() {
       final tracker = TxTracker();
       final queue = _FakeApiQueue();
       final ping = PingService(
+        radioPermit: (_) => RadioPermit(() => true),
         gpsService: _FakeGps(),
         connection: conn,
         apiQueue: queue,
@@ -144,7 +169,9 @@ void main() {
         discoveryWindowTimer: DiscoveryWindowTimer(),
         deviceId: 'TEST',
         txTracker: tracker,
-      )..getSessionId = () => 'PAR-20260611-0013';
+      )
+        ..getSessionId = (() => 'PAR-20260611-0013')
+        ..reserveTag = ((_, __) async => const IssuedTag(1, 'MM:2YVNPAr5OIw'));
       TxPing? recorded;
       ping.onTxPing = (txPing) => recorded = txPing;
 

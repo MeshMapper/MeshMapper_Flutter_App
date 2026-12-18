@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import '../app_auth/drive_deadline.dart';
 import '../../models/connection_state.dart';
 import '../../utils/debug_logger_io.dart';
 import '../bluetooth/bluetooth_service.dart';
@@ -46,6 +47,7 @@ abstract class StreamTransportBase implements CompanionTransport {
       throw StateError('Cannot write: transport not connected');
     }
     final framed = StreamFrameCodec.encode(data);
+    RadioPermit.current?.check();
     await writeRawBytes(framed);
   }
 

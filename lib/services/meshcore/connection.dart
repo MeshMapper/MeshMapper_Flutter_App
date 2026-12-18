@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
+import '../app_auth/drive_deadline.dart';
 import '../../models/connection_state.dart';
 import '../../models/device_model.dart';
 import '../../utils/debug_logger_io.dart';
@@ -2291,6 +2292,15 @@ class MeshCoreConnection {
       debugLog('[SCOPES] Command $code not written: the lease has ended');
       return false;
     }
+    final mapping = code == CommandCodes.sendChannelTxtMsg ||
+        code == CommandCodes.sendControlData ||
+        code == CommandCodes.sendTracePath ||
+        (lease != null && code == CommandCodes.sendAnonReq);
+    final permit = RadioPermit.current;
+    if (mapping) {
+      if (permit == null) throw const TransmissionPaused();
+      permit.check();
+    }
     onWire?.call();
     final shape = _replyShape(bytes);
     final owed = <_OwedReply>[
@@ -2315,7 +2325,13 @@ class MeshCoreConnection {
     final cancelsStream = code == CommandCodes.appStart &&
         _contactsStream == ContactsStreamState.open;
     try {
-      await _transport.write(bytes);
+      if (mapping) {
+        permit!.check();
+        await _transport.write(bytes);
+      } else {
+        // A scope lookup can also need local contact restoration.
+        await RadioPermit.local(() => _transport.write(bytes));
+      }
     } catch (_) {
       // CompanionTransport cannot say whether a throwing write went out
       // before it failed, so every throw is ambiguous: the ledger entries
@@ -2889,7 +2905,7 @@ class MeshCoreConnection {
       throw Exception('Wardriving channel not initialized');
     }
 
-    debugLog('[CONN] Sending ping: $message');
+    debugLog('[CONN] Sending ping');
     final timestamp = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     await sendChannelTextMessage(
         TxtTypes.plain, channel.channelIndex, timestamp, message,

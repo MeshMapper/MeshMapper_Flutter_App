@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/services/meshcore/buffer_utils.dart';
+import 'package:mesh_mapper/services/app_auth/drive_deadline.dart';
 import 'package:mesh_mapper/services/meshcore/connection.dart';
 import 'package:mesh_mapper/services/meshcore/protocol_constants.dart';
 import 'package:mesh_mapper/utils/debug_logger_io.dart';
@@ -529,7 +530,8 @@ void main() {
   group('SENT', () {
     test('a stray SENT is harmless and a channel send completes on its OK',
         () async {
-      final future = connection.sendChannelTextMessage(0, 1, 0, 'hi');
+      final future = RadioPermit(() => true)
+          .dispatch(() => connection.sendChannelTextMessage(0, 1, 0, 'hi'));
       await transport.settle();
       transport.emit(
           [ResponseCodes.sent, 1, 0xDE, 0xAD, 0xBE, 0xEF, 0x10, 0x27, 0, 0]);

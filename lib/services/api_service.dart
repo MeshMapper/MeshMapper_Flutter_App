@@ -13,7 +13,10 @@ import '../models/repeater.dart';
 import '../utils/debug_logger_io.dart';
 import '../utils/mvt_cells.dart';
 import 'app_auth/enrollment_client.dart';
+import 'app_auth/drive_deadline.dart';
+import 'app_auth/tag_reservations.dart';
 import 'app_auth/mapping_authorization.dart';
+import 'app_auth/models.dart' show AuthStatus;
 import 'api_queue_service.dart' show altitudeLabelSummary;
 import 'border_loader.dart' show BorderAnswer;
 import 'meshcore/regional_carpeater_filter.dart';
@@ -169,7 +172,6 @@ class ApiService {
   bool _txAllowed = false;
   bool _rxAllowed = false;
   int? _sessionExpiresAt;
-  String? _wireKey; // TX wire-tag secret from /auth (null = un-keyed fallback)
   int _pingCounter =
       0; // per-session TX counter; resets on fresh /auth, not on heartbeat
   Timer? _heartbeatTimer;
@@ -280,12 +282,16 @@ class ApiService {
 
   ApiService({
     this.installation,
+    TagReservations? reservations,
+    int Function()? elapsed,
     http.Client? client,
     NetworkStateSource? networkState,
     Duration deviceCatalogTimeout = const Duration(seconds: 10),
     Duration borderTimeout = const Duration(seconds: 60),
     DateTime Function()? now,
-  })  : _client = client ?? http.Client(),
+  })  : reservations = reservations ?? TagReservations.hive(),
+        _elapsed = elapsed ?? elapsedMilliseconds,
+        _client = client ?? http.Client(),
         _networkState = networkState ?? NetworkStateService.instance,
         _deviceCatalogTimeout = deviceCatalogTimeout,
         _borderTimeout = borderTimeout,
@@ -595,17 +601,294 @@ class ApiService {
   /// Get session ID
   String? get sessionId => _sessionId;
 
-  /// TX wire-tag secret delivered by /auth (null when the server didn't send one).
-  String? get wireKey => _wireKey;
+  int get pingCounter =>
+      installation == null ? _pingCounter : reservations.consumed;
 
-  /// Current per-session TX ping counter (peek without incrementing).
-  int get pingCounter => _pingCounter;
+  final TagReservations reservations;
+  final int Function() _elapsed;
+  final DriveDeadline _deadline = DriveDeadline();
+  Timer? _driveTimer, _fallbackTimer, _capacityTimer;
+  bool _tagsOffered = false;
+  String? _fallbackOp;
+  DateTime get _paceNow => installation == null
+      ? clock.now()
+      : DateTime.fromMillisecondsSinceEpoch(_elapsed(), isUtc: true);
+  int? _lastCapacityCheck;
+  int _driveEpoch = 0;
+  int _permitEpoch = 0;
+  int _request = 0;
+  int _applied = 0;
+  bool _refilling = false;
+  bool _admitting = false;
+  String? _radio;
+  String? _owner;
+  String? get driveOwner => _owner;
+  String? get driveRadio => _radio;
 
-  /// Increment and return the next per-session TX ping counter (1-based).
-  /// Hard-capped at 2047 (the wire tag's 11-bit counter field) so the packed
-  /// token can never overflow into the session#/region bits. Reaching the cap
-  /// needs an ~8.5h continuous session at 15s; a fresh /auth resets it.
-  int nextPingCounter() => _pingCounter >= 2047 ? 2047 : ++_pingCounter;
+  Future<void> Function(String owner, String id, bool Function() current)?
+      bindDrive;
+  void Function()? onTransmitChanged;
+  void Function()? onDriveStorageError;
+
+  bool get driveCurrent =>
+      installation == null ||
+      (_sessionId != null &&
+          _radio != null &&
+          installation!.ownerFor(_sessionId!, _radio!) == _owner &&
+          _owner != null);
+  bool get listeningOnly =>
+      installation != null &&
+      (_admitting ||
+          !driveCurrent ||
+          !_txAllowed ||
+          !_deadline.canTransmit(_elapsed(), _sessionId!));
+  bool get tagsAvailable =>
+      _tagsOffered &&
+      reservations.session == _sessionId &&
+      reservations.available;
+
+  /// Native sleep can suspend all Dart timers. Refresh the view and start a
+  /// paced capacity check without ever relying on that timer for permission.
+  void onWake() {
+    if (installation == null || !hasSession) return;
+    onTransmitChanged?.call();
+    if (listeningOnly) _scheduleCapacityCheck(immediate: true);
+  }
+
+  void _scheduleCapacityCheck({bool immediate = false}) {
+    if (installation == null ||
+        !_heartbeatEnabled ||
+        !driveCurrent ||
+        !listeningOnly ||
+        isSessionIdle?.call() == true) {
+      return;
+    }
+    if (!immediate && _capacityTimer?.isActive == true) return;
+    final last = _lastCapacityCheck;
+    final delay = max(
+        wardriveBackoff?.inMilliseconds ?? 0,
+        max(immediate ? 0 : 60000,
+            last == null ? 0 : last + 30000 - _elapsed()));
+    _capacityTimer?.cancel();
+    _capacityTimer = Timer(Duration(milliseconds: delay), () async {
+      if (!_heartbeatEnabled ||
+          !driveCurrent ||
+          !listeningOnly ||
+          isSessionIdle?.call() == true) {
+        return;
+      }
+      if (!_heartbeatInFlight && wardriveBackoff == null) {
+        _lastCapacityCheck = _elapsed();
+        await _recoverExpiredSession();
+      }
+      _scheduleCapacityCheck();
+    });
+  }
+
+  RadioPermit permit(String? radio) {
+    final epoch = _driveEpoch;
+    final permitEpoch = _permitEpoch;
+    final until = _deadline.until;
+    if (listeningOnly) return RadioPermit(() => false);
+    return RadioPermit(
+        () =>
+            epoch == _driveEpoch &&
+            permitEpoch == _permitEpoch &&
+            !listeningOnly &&
+            (installation == null ||
+                radio?.toLowerCase() == _radio &&
+                    until != null &&
+                    _elapsed() < until),
+        until: until);
+  }
+
+  void pauseTransmissions() {
+    if (installation == null) return;
+    _permitEpoch++;
+    _deadline.invalidate();
+    _driveTimer?.cancel();
+    _fallbackTimer?.cancel();
+    _txAllowed = false;
+  }
+
+  void _publishActivity(Map data, http.Response response, int sent,
+      {bool admission = false}) {
+    final id = _sessionId!;
+    final expiry = data['expires_at'];
+    final allowed = data['tx_allowed'];
+    if (expiry is! int || allowed is! bool) {
+      pauseTransmissions();
+      _scheduleCapacityCheck();
+      onTransmitChanged?.call();
+      return;
+    }
+    final accepted = _deadline.confirm(id,
+        sentMs: sent,
+        nowMs: _elapsed(),
+        serverSeconds: serverDate(response.headers['date']),
+        expiresAt: expiry);
+    if (accepted) {
+      if (!allowed) _permitEpoch++;
+      _txAllowed = allowed;
+      _sessionExpiresAt = expiry;
+      _driveTimer?.cancel();
+      _driveTimer = Timer(
+          Duration(milliseconds: max(0, _deadline.until! - _elapsed())), () {
+        onTransmitChanged?.call();
+        _scheduleCapacityCheck(immediate: true);
+      });
+    } else if (allowed == false || admission && _sessionExpiresAt != expiry) {
+      pauseTransmissions();
+    }
+    if (!admission && _sessionExpiresAt != null) {
+      scheduleHeartbeat(_sessionExpiresAt!);
+    }
+    if (listeningOnly) {
+      _scheduleCapacityCheck();
+    } else {
+      _capacityTimer?.cancel();
+      if (_tagsOffered && reservations.low) _armFallback();
+    }
+    onTransmitChanged?.call();
+  }
+
+  Future<IssuedTag?> reserveTag(String id, CaptureTx capture) async {
+    if (id != _sessionId ||
+        listeningOnly ||
+        !_tagsOffered ||
+        installation == null) {
+      return null;
+    }
+    try {
+      final result = await reservations.consume(id, ping: capture);
+      if (reservations.low && id == _sessionId) _armFallback();
+      return result;
+    } catch (_) {
+      onDriveStorageError?.call();
+      rethrow;
+    }
+  }
+
+  void _armFallback() {
+    if (_fallbackTimer?.isActive == true || _refilling || listeningOnly) return;
+    _fallbackTimer = Timer(const Duration(seconds: 10), fallbackRefill);
+  }
+
+  Future<void> fallbackRefill() async {
+    final id = _sessionId;
+    if (id == null ||
+        !_tagsOffered ||
+        !reservations.low ||
+        listeningOnly ||
+        _refilling ||
+        wardriveBackoff != null) {
+      return;
+    }
+    _refilling = true;
+    try {
+      await _signedWardrive({'session_id': id, 'action': 'refill'});
+    } catch (_) {
+      // The same durable operation travels with the next ordinary request.
+    } finally {
+      _refilling = false;
+    }
+  }
+
+  Future<http.Response> _signedWardrive(Map<String, dynamic> payload) async {
+    final id = _sessionId!;
+    final epoch = _driveEpoch;
+    final seq = ++_request;
+    final standalone = payload['action'] == 'refill';
+    bool current() =>
+        epoch == _driveEpoch && !_admitting && id == _sessionId && driveCurrent;
+    if (!current()) throw unavailable;
+    if (_deadline.hasRecoveryAnchor && !_deadline.recoverable(_elapsed(), id)) {
+      // Do not attach this batch to a replacement. Re-read the owner queue
+      // once admission has removed observations tied to the old session.
+      final last = _lastCapacityCheck;
+      if (!standalone &&
+          isSessionIdle?.call() != true &&
+          (last == null || _elapsed() - last >= 30000)) {
+        _lastCapacityCheck = _elapsed();
+        await _recoverExpiredSession();
+      }
+      throw unavailable;
+    }
+    final refill = _tagsOffered && !listeningOnly && reservations.low
+        ? await reservations.refill(id)
+        : null;
+    String? operation;
+    if (standalone) {
+      if (refill == null) throw unavailable;
+      operation = refill['op_id'];
+      if (_fallbackOp == operation) throw unavailable;
+      _fallbackOp = operation;
+      payload['previous'] = refill['previous'];
+    } else {
+      if (payload['heartbeat'] == true) {
+        payload['action'] = 'heartbeat';
+      } else {
+        payload['action'] = 'batch';
+        operation = mappingOperationId();
+        payload['batch_id'] = operation;
+      }
+      if (refill != null) payload['refill'] = refill;
+    }
+    final sent = _elapsed();
+    final http.Response response;
+    try {
+      response = await installation!.post('wardrive', payload,
+          operationId: operation, stillCurrent: current);
+    } on GrantFailure catch (failure) {
+      if (current() && failure.status == AuthStatus.rateLimited) {
+        _wardriveBlockedUntil =
+            _paceNow.add(failure.retryAfter ?? defaultWardriveRetryAfter);
+      }
+      rethrow;
+    }
+    if (!current()) throw unavailable;
+    final data = jsonDecode(response.body) as Map;
+    if (response.statusCode != 200 || data['success'] != true) {
+      if (seq < _applied) throw unavailable;
+      if (const {
+        'session_expired',
+        'session_revoked',
+        'bad_session',
+        'zone_disabled'
+      }.contains(data['reason'])) {
+        _applied = seq;
+        pauseTransmissions();
+        onTransmitChanged?.call();
+        if (standalone && data['reason'] != 'session_expired') {
+          _clearSession();
+          await onSessionError?.call(data['reason'], data['message'],
+              subReason: data['sub_reason']);
+        } else if (standalone) {
+          _scheduleCapacityCheck(immediate: true);
+        }
+      }
+      return response;
+    }
+    if (refill != null &&
+        seq >= _applied &&
+        data['tx_allowed'] == true &&
+        data['tags'] != null) {
+      await reservations.accept(id, refill, data);
+      if (!current()) throw unavailable;
+    }
+    if (seq >= _applied) {
+      if (!standalone) {
+        _applied = seq;
+        _publishActivity(data, response, sent);
+      } else if (data['tx_allowed'] == false) {
+        _applied = seq;
+        pauseTransmissions();
+        _scheduleCapacityCheck();
+        onTransmitChanged?.call();
+      }
+    }
+    return response;
+  }
 
   /// Get session expiry timestamp
   int? get sessionExpiresAt => _sessionExpiresAt;
@@ -833,6 +1116,16 @@ class ApiService {
     Map<String, dynamic>? extras,
     bool keepPolicy = false,
   }) async {
+    final live = installation != null &&
+        !skipSessionStore &&
+        !offlineMode &&
+        sessionId == null;
+    final admitting = live && reason != 'disconnect';
+    final epoch = live ? ++_driveEpoch : _driveEpoch;
+    if (admitting) _admitting = true;
+    bool current() =>
+        (!live || epoch == _driveEpoch) && shouldStoreSession?.call() != false;
+    final radio = publicKey?.toLowerCase();
     final stopwatch = Stopwatch()..start();
     try {
       final payload = <String, dynamic>{
@@ -909,8 +1202,15 @@ class ApiService {
       final authTimeout = _networkState.current.isConstrained
           ? const Duration(seconds: 30)
           : const Duration(seconds: 10);
+      if (live &&
+          (_owner != null && (radio != _radio || !driveCurrent) ||
+              radio == null ||
+              !RegExp(r'^[a-f0-9]{64}$').hasMatch(radio))) {
+        throw unavailable;
+      }
+      final sent = live ? _elapsed() : -1;
       final response = installation != null
-          ? await installation!.post('auth', payload, stillCurrent: shouldStoreSession)
+          ? await installation!.post('auth', payload, stillCurrent: current)
           : await _send(
         'POST /wardrive-api.php/auth',
         () => _client
@@ -958,13 +1258,47 @@ class ApiService {
             debugWarn('[SESSION] Auth succeeded after its owner became stale');
             return data;
           }
-          // A wire tag only re-derives under the session that minted it. When
-          // the server hands back a DIFFERENT session id (it reuses one only
-          // while status=1 and unexpired), anything still sitting in the queue
-          // was tagged under the old session and would be silently dropped on
-          // upload, so tell the listener to drop those pings.
+          // Only the session that issued the tag can receive its observation.
+          // A replacement keeps eligible untagged rows under the same owner.
           final previousSessionId = _sessionId;
           final newSessionId = data['session_id'] as String?;
+          if (admitting) {
+            if (!current() ||
+                response.statusCode != 200 ||
+                newSessionId == null ||
+                !RegExp(r'^[A-Z]{3}-[0-9]{8}-[0-9]{4,5}$')
+                    .hasMatch(newSessionId) ||
+                data['expires_at'] is! int ||
+                data['tx_allowed'] is! bool ||
+                data['rx_allowed'] is! bool ||
+                data['zone'] is! Map ||
+                data['zone']['code'] != newSessionId.split('-').first) {
+              throw invalidProof;
+            }
+            final owner = installation!.ownerFor(newSessionId, radio!);
+            if (owner == null || (_owner != null && _owner != owner)) {
+              throw unavailable;
+            }
+            bool valid() =>
+                current() &&
+                installation!.ownerFor(newSessionId, radio) == owner;
+            try {
+              await reservations.admit(owner, newSessionId, data,
+                  current: valid);
+              if (!valid()) throw unavailable;
+              await bindDrive?.call(owner, newSessionId, valid);
+              if (!valid()) throw unavailable;
+            } on GrantFailure {
+              rethrow;
+            } catch (_) {
+              onDriveStorageError?.call();
+              throw unavailable;
+            }
+            _tagsOffered =
+                data['tx_allowed'] == true && data['issued_through'] is int;
+            _owner = owner;
+            _radio = radio;
+          }
           // A withdrawal of scope discovery takes effect before anything is
           // awaited: a lookup already out could otherwise complete and send
           // its scope request while the queue cleanup below runs.
@@ -985,30 +1319,17 @@ class ApiService {
               return data;
             }
           }
+          if (!current()) throw unavailable;
           _sessionId = newSessionId;
-          // The storm brake is keyed on the session id, so a hold belongs to
-          // the session that earned it.
           if (previousSessionId != _sessionId) _wardriveBlockedUntil = null;
-          _txAllowed = data['tx_allowed'] == true;
           _rxAllowed = data['rx_allowed'] == true;
-          _sessionExpiresAt = data['expires_at'] as int?;
-
-          // TX wire-tag key + per-session ping counter. The counter RESUMES from the server's
-          // resume_counter when our session was reused (force-close + reconnect): resetting to 0
-          // here would re-mint wire-tags identical to the pre-restart pings, which the subscriber
-          // + coverage dedup then silently drop. Absent (new session / old server) -> 0, the
-          // original behaviour. Log only receipt + length — NEVER the raw key (uploadable logs).
-          _wireKey = data['wire_key'] as String?;
-          final resumeCounter = (data['resume_counter'] as num?)?.toInt() ?? 0;
-          _pingCounter = resumeCounter;
-          if (resumeCounter > 0) {
-            debugLog(
-                '[AUTH] resumed ping counter at $resumeCounter (reused session)');
-          }
-          if (_wireKey != null) {
-            debugLog('[AUTH] wire-tag key received (len=${_wireKey!.length})');
+          if (admitting) {
+            _admitting = false;
+            _publishActivity(data, response, sent, admission: true);
           } else {
-            debugLog('[AUTH] no wire-tag key in auth response (un-keyed tag)');
+            _txAllowed = data['tx_allowed'] == true;
+            _sessionExpiresAt = data['expires_at'] as int?;
+            _pingCounter = data['resume_counter'] as int? ?? 0;
           }
 
           // Parse channels array from auth response
@@ -1164,6 +1485,18 @@ class ApiService {
           : '${e.runtimeType}: $e';
       debugError('[API] POST /wardrive-api.php/auth failed: $detail');
       return null;
+    } finally {
+      if (live && epoch == _driveEpoch) {
+        if (admitting) {
+          if (_admitting && hasSession) {
+            pauseTransmissions();
+            _scheduleCapacityCheck();
+          }
+          _admitting = false;
+        } else if (reason == 'disconnect') {
+          _clearSession(keepPolicy: keepPolicy);
+        }
+      }
     }
   }
 
@@ -1182,7 +1515,7 @@ class ApiService {
   Duration? get wardriveBackoff {
     final until = _wardriveBlockedUntil;
     if (until == null) return null;
-    final left = until.difference(clock.now());
+    final left = until.difference(_paceNow);
     if (left <= Duration.zero) {
       _wardriveBlockedUntil = null;
       return null;
@@ -1206,7 +1539,7 @@ class ApiService {
   /// Record a 429 from the wardrive door as a hold on every sender.
   void _noteWardriveRateLimit(http.Response response, String lane) {
     final wait = parseRetryAfter(response.headers['retry-after']);
-    _wardriveBlockedUntil = clock.now().add(wait);
+    _wardriveBlockedUntil = _paceNow.add(wait);
     debugWarn(
         '[API] /wardrive-api.php/wardrive ($lane) rate limited by the server: '
         'holding every wardrive send for ${wait.inSeconds}s');
@@ -1257,7 +1590,7 @@ class ApiService {
           .timeout(const Duration(seconds: 30));
 
       final response = installation != null
-          ? await installation!.post('wardrive', payload, stillCurrent: () => payload['session_id'] == _sessionId)
+          ? await _signedWardrive(payload)
           : await _send(
         'POST /wardrive-api.php/wardrive',
         () => post(payload),
@@ -1323,7 +1656,9 @@ class ApiService {
       );
 
       // Update expires_at and schedule heartbeat if provided
-      if (data['success'] == true && data['expires_at'] != null) {
+      if (installation == null &&
+          data['success'] == true &&
+          data['expires_at'] != null) {
         _sessionExpiresAt = data['expires_at'] as int;
         scheduleHeartbeat(_sessionExpiresAt!);
       }
@@ -1362,6 +1697,7 @@ class ApiService {
         if (autoMode != null) 'auto_mode': autoMode,
       };
 
+      if (installation != null && (lat == null || lon == null)) return null;
       if (lat != null && lon != null) {
         payload['coords'] = {
           'lat': lat,
@@ -1371,7 +1707,7 @@ class ApiService {
       }
 
       final response = installation != null
-          ? await installation!.post('wardrive', payload, stillCurrent: () => payload['session_id'] == _sessionId)
+          ? await _signedWardrive(payload)
           : await _send(
         'POST /wardrive-api.php/wardrive (heartbeat)',
         () => _client
@@ -1426,7 +1762,9 @@ class ApiService {
       }
 
       // Update expires_at and schedule next heartbeat if provided
-      if (data['success'] == true && data['expires_at'] != null) {
+      if (installation == null &&
+          data['success'] == true &&
+          data['expires_at'] != null) {
         _sessionExpiresAt = data['expires_at'] as int;
         scheduleHeartbeat(_sessionExpiresAt!);
       }
@@ -1471,6 +1809,9 @@ class ApiService {
     final result = await sendHeartbeat(lat: lat, lon: lon);
 
     if (result == null) {
+      if (installation != null && !listeningOnly) {
+        return (isValid: true, reason: null, message: null);
+      }
       debugWarn('[SESSION] Session check failed: no response');
       return (
         isValid: false,
@@ -1536,7 +1877,18 @@ class ApiService {
     if (inFlight != null) return inFlight;
 
     late final Future<SessionRecoveryResult> recovery;
-    recovery = _recoverExpiredSessionImpl().whenComplete(() {
+    recovery = _recoverExpiredSessionImpl().then((result) {
+      if (installation != null &&
+          result == SessionRecoveryResult.failed &&
+          hasSession) {
+        // Temporary admission or GPS failure. Keep reception and the queue
+        // instead of taking the fatal browser-session path.
+        pauseTransmissions();
+        _scheduleCapacityCheck();
+        return SessionRecoveryResult.superseded;
+      }
+      return result;
+    }).whenComplete(() {
       if (identical(_sessionRecoveryInFlight, recovery)) {
         _sessionRecoveryInFlight = null;
       }
@@ -1585,6 +1937,7 @@ class ApiService {
   /// @param gpsProvider Callback to get current GPS coordinates for heartbeat
   void enableHeartbeat({({double lat, double lon})? Function()? gpsProvider}) {
     _heartbeatEnabled = true;
+    _scheduleCapacityCheck();
     _gpsProvider = gpsProvider;
     // Schedule initial heartbeat if we have an expiry time
     if (_sessionExpiresAt != null) {
@@ -1596,6 +1949,7 @@ class ApiService {
   /// Disable heartbeat mode (called when auto mode stops)
   void disableHeartbeat() {
     _heartbeatEnabled = false;
+    _capacityTimer?.cancel();
     _gpsProvider = null;
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
@@ -1622,7 +1976,11 @@ class ApiService {
     // clock reads go through clock.now() (DateTime.now() in production) so
     // the fake-async regression tests see the same timeline the device does.
     final now = clock.now().millisecondsSinceEpoch ~/ 1000;
-    final secondsUntilExpiry = expiresAt - now;
+    final secondsUntilExpiry = installation == null
+        ? expiresAt - now
+        : (_deadline.until == null
+            ? 90
+            : (_deadline.until! - _elapsed()) ~/ 1000);
     final secondsUntilHeartbeat =
         secondsUntilExpiry - heartbeatBuffer.inSeconds;
 
@@ -1634,7 +1992,7 @@ class ApiService {
     final floorSeconds = lastSent == null
         ? 0
         : minHeartbeatSpacing.inSeconds -
-            clock.now().difference(lastSent).inSeconds;
+            _paceNow.difference(lastSent).inSeconds;
     // Server backoff (see wardriveBackoff): while the storm brake's
     // Retry-After runs, the keepalive waits it out like every other sender on
     // the wardrive door. Rounded up so the send lands after the hold clears.
@@ -1695,7 +2053,7 @@ class ApiService {
 
     // Circuit breaker (see maxHeartbeatsPerMinute): if the lane somehow still
     // runs hot, pause it for a minute rather than storm the server.
-    final now = clock.now();
+    final now = _paceNow;
     final windowStart = _heartbeatWindowStart;
     if (windowStart == null ||
         now.difference(windowStart) >= const Duration(minutes: 1)) {
@@ -1719,6 +2077,7 @@ class ApiService {
     // replacement session while this send is still in flight, and the late
     // answer about the old one must not cancel or retry the new one's lane.
     final sentSessionId = _sessionId;
+    final epoch = _driveEpoch;
     Map<String, dynamic>? result;
     try {
       // Get GPS coordinates from provider (matching wardrive.js behavior)
@@ -1728,6 +2087,9 @@ class ApiService {
       _heartbeatInFlight = false;
     }
 
+    if (installation != null && (!_heartbeatEnabled || epoch != _driveEpoch)) {
+      return;
+    }
     if (result?['success'] != true && _sessionId != sentSessionId) {
       debugLog('[HEARTBEAT] Ignoring a failed keepalive for a session that '
           'has since been replaced');
@@ -1809,7 +2171,8 @@ class ApiService {
 
       if (criticalErrors.contains(reason)) {
         _clearSession();
-        await onSessionError?.call(reason, message);
+        await onSessionError?.call(reason, message,
+            subReason: result['sub_reason']);
       } else if (reason == 'outside_zone') {
         // Preserve session — backend auto-transfers on zone re-entry
         await onSessionError?.call(reason, message);
@@ -1840,7 +2203,16 @@ class ApiService {
   void _clearSession({bool keepPolicy = false}) {
     _sessionId = null;
     _advertCollectionOffered = false;
-    _wireKey = null;
+    _driveEpoch++;
+    _tagsOffered = false;
+    _lastCapacityCheck = null;
+    _capacityTimer?.cancel();
+    _admitting = false;
+    _owner = null;
+    _radio = null;
+    _deadline.invalidate();
+    _driveTimer?.cancel();
+    _fallbackTimer?.cancel();
     _pingCounter = 0;
     _sessionExpiresAt = null;
     if (!keepPolicy) {
@@ -2602,6 +2974,11 @@ class ApiService {
 
   /// Dispose of resources
   void dispose() {
+    _driveEpoch++;
+    _heartbeatEnabled = false;
+    _capacityTimer?.cancel();
+    _driveTimer?.cancel();
+    _fallbackTimer?.cancel();
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
     _heartbeatRetryTimer?.cancel();

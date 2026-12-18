@@ -1,3 +1,4 @@
+import 'package:mesh_mapper/services/app_auth/tag_reservations.dart';
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -12,6 +13,7 @@ import 'package:mesh_mapper/services/api_queue_service.dart';
 import 'package:mesh_mapper/services/countdown_timer_service.dart';
 import 'package:mesh_mapper/services/fix_altitude.dart';
 import 'package:mesh_mapper/services/gps_service.dart';
+import 'package:mesh_mapper/services/app_auth/drive_deadline.dart';
 import 'package:mesh_mapper/services/meshcore/connection.dart';
 import 'package:mesh_mapper/services/meshcore/protocol_constants.dart';
 import 'package:mesh_mapper/services/meshcore/scope_lease.dart';
@@ -321,6 +323,7 @@ class _Scenario {
       {bool withRunner = true, int intervalMs = 30000, bool smartPing = false})
       : t0 = clock.now() {
     ping = PingService(
+      radioPermit: (_) => RadioPermit(() => true),
       gpsService: gps,
       connection: conn,
       apiQueue: queue,
@@ -332,7 +335,7 @@ class _Scenario {
       deviceId: 'TEST',
     )
       ..getSessionId = (() => 'OTT-20260926-0001')
-      ..getNextPingCounter = (() => 1)
+      ..reserveTag = ((_, __) async => const IssuedTag(1, 'MM:2YVNPAr5OIw'))
       ..onAutoPingScheduled = (ms, reason) {
         conn.events.add('sched$ms@${clock.now().difference(t0).inMilliseconds}');
         onScheduled?.call(ms, reason);

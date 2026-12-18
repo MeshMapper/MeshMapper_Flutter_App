@@ -445,6 +445,11 @@ class ApiQueueService {
     }
     debugLog('[API QUEUE] Adapter check complete');
 
+    if (_apiService.installation != null) {
+      _apiService.bindDrive = _bindDrive;
+      _startBatchTimer();
+      return;
+    }
     // Open Hive box with timeout and recovery
     _box = await _openBoxSafely();
 
@@ -470,6 +475,83 @@ class ApiQueueService {
     _startBatchTimer();
 
     debugLog('[API QUEUE] init() complete');
+  }
+
+  String? _owner;
+  String? _session;
+
+  /// Signed queues open only after an authenticated pair is known. Keep the
+  /// legacy box untouched. A replacement session under this same owner may
+  /// carry untagged work, never a prior transmission.
+  Future<void> _bindDrive(
+      String owner, String id, bool Function() current) async {
+    final box =
+        await Hive.openBox<ApiQueueItem>('live_$owner', crashRecovery: false);
+    if (!current()) throw StateError('Session changed');
+    if (_owner != null &&
+        _owner != owner &&
+        (_memoryQueue.isNotEmpty || _rxBuffer.isNotEmpty)) {
+      throw StateError('Unsaved drive');
+    }
+    if (_session != id || _owner != owner) _bumpGeneration();
+    for (final item in box.values.where((i) => i.hasWireTag).toList()) {
+      if (item.key != '$id#${item.pingCounter}') {
+        if (!current()) throw StateError('Session changed');
+        await item.delete();
+      }
+    }
+    if (!current()) throw StateError('Session changed');
+    _box = box;
+    _owner = owner;
+    _session = id;
+    final pending = _apiService.reservations.pending;
+    if (pending != null) {
+      await finishTag(id, pending.pingCounter!, pending.heardRepeats);
+    }
+    onQueueUpdated?.call(queueSize);
+  }
+
+  Future<void> finishTag(String id, int counter, String? heard) async {
+    final box = _box;
+    if (_session != id || box == null) return;
+    try {
+      await _apiService.reservations.finish(
+          id,
+          counter,
+          heard == null
+              ? null
+              : (key, item) async {
+                  // If a crash separated these two commits the full echo result in
+                  // the queue takes precedence over the pre-send snapshot.
+                  if (!box.containsKey(key)) {
+                    await box.put(
+                        key,
+                        ApiQueueItem.fromTx(
+                          latitude: item.latitude,
+                          longitude: item.longitude,
+                          timestamp:
+                              item.timestamp.millisecondsSinceEpoch ~/ 1000,
+                          heardRepeats: heard,
+                          externalAntenna: item.externalAntenna,
+                          noiseFloor: item.noiseFloor,
+                          power: item.power,
+                          pingCounter: counter,
+                          wireTag: item.wireTag,
+                          altitude: item.altitude,
+                          altitudeRef: item.altitudeRef,
+                          altitudeAccuracy: item.altitudeAccuracy,
+                          autoMode: item.autoMode,
+                          radioFreq: item.radioFreq,
+                        ));
+                  }
+                  await box.flush();
+                });
+    } catch (_) {
+      _apiService.onDriveStorageError?.call();
+      rethrow;
+    }
+    _schedulePingFlush();
+    onQueueUpdated?.call(queueSize);
   }
 
   /// Open Hive box with timeout and automatic recovery from corruption
@@ -530,6 +612,10 @@ class ApiQueueService {
 
   /// Recover from runtime Hive corruption by closing, deleting, and reopening the box
   Future<void> _recoverBox() async {
+    if (_owner != null) {
+      onPersistenceError?.call('Drive storage unavailable. Keep the app open.');
+      return;
+    }
     if (_isRecovering) {
       debugLog('[API QUEUE] Recovery already in progress, skipping');
       return;
@@ -1242,6 +1328,12 @@ class ApiQueueService {
     bool silentWhenEmpty = false,
     bool prioritizePings = false,
   }) async {
+    if (_owner != null &&
+        (_apiService.driveOwner != _owner ||
+            _session != _apiService.sessionId ||
+            !_apiService.driveCurrent)) {
+      return;
+    }
     if (_isUploading) {
       debugLog('[API QUEUE] Upload skipped: already uploading');
       return;
@@ -1341,15 +1433,11 @@ class ApiQueueService {
       // Convert to API format
       final pings = items.map((item) => item.toApiJson()).toList();
 
-      // Log each item with external_antenna value. Token-mode TX entries also log their
-      // wire_tag + ping_counter so a debug log self-documents any tag collision/drop.
+      // Keep radio tags out of diagnostics.
       for (int i = 0; i < items.length; i++) {
         final item = items[i];
-        final tagInfo = item.wireTag != null
-            ? ', wire_tag=${item.wireTag}, ping_counter=${item.pingCounter}'
-            : '';
         debugLog(
-            '[API QUEUE] Item ${i + 1}/${items.length}: type=${item.type}, external_antenna=${item.externalAntenna}$tagInfo');
+            '[API QUEUE] Item ${i + 1}/${items.length}: type=${item.type}, external_antenna=${item.externalAntenna}');
       }
 
       final memoryCount = memoryItems.length;
@@ -1562,6 +1650,10 @@ class ApiQueueService {
     _pingFlushOwed = false;
     debugLog('[API QUEUE] Timers stopped on disconnect');
 
+    if (_owner != null) {
+      await _flushRxBuffer();
+      return;
+    }
     final count = queueSize + _rxBuffer.length;
     if (count > 0) {
       debugLog(
@@ -1577,6 +1669,10 @@ class ApiQueueService {
   /// Called before establishing a new connection
   /// Also restarts the batch timer if it was stopped
   Future<void> clearBeforeConnect() async {
+    if (_apiService.bindDrive != null) {
+      if (_batchTimer == null) _startBatchTimer();
+      return;
+    }
     _bumpGeneration();
     final count = queueSize + _rxBuffer.length;
     if (count > 0) {

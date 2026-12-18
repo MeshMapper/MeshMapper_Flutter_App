@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:clock/clock.dart';
 import 'package:geolocator/geolocator.dart';
 
+import '../app_auth/drive_deadline.dart';
 import '../../models/scope_log_entry.dart';
 import '../../utils/debug_logger_io.dart';
 import '../../utils/public_key.dart';
@@ -175,6 +176,7 @@ class ScopeRunner {
   final int Function() _nowSec;
   final ({double lat, double lon})? Function() _currentPosition;
   final bool Function() _stillWanted;
+  final RadioPermit? permit;
   final void Function(bool active) _onActiveChanged;
   final void Function(ScopeLogEntry entry) _onLogged;
   final List<ContactRecord> _pendingRestores;
@@ -199,6 +201,7 @@ class ScopeRunner {
   int? _sweepGeneration;
 
   ScopeRunner({
+    this.permit,
     required ScopeRadio radio,
     required ScopeCancelToken cancel,
     required DateTime hardStop,
@@ -409,10 +412,15 @@ class ScopeRunner {
     }
     if (_cancel.isCancelled) return false;
 
-    final outcome = await lease.requestScopes(
-        _bytes(key), buildRegionsRequest(),
-        answerWait: c.discoveryReplyAfter == null ? null : wait,
-        notAfter: hardStop);
+    if (!_stillWanted() || permit?.allowed() == false) return false;
+    Future<ScopeRequestOutcome> request() =>
+        lease.requestScopes(_bytes(key), buildRegionsRequest(),
+            answerWait: c.discoveryReplyAfter == null ? null : wait,
+            notAfter: hardStop);
+    final outcome = await (permit
+            ?.requiring(() => !_cancel.isCancelled && _stillWanted())
+            .dispatch(request) ??
+        request());
     _lease = null;
     _keepUnrestored(lease, outcome);
     _setActive(false);
