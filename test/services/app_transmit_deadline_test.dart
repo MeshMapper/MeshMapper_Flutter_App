@@ -69,6 +69,12 @@ class _FakeGps implements GpsService {
 
 class _FakeConnection implements MeshCoreConnection {
   final messages = <String>[];
+  Completer<void>? parked;
+  Future<void> write(String value) async {
+    if (parked != null) await parked!.future;
+    RadioPermit.current!.check();
+    messages.add(value);
+  }
   int discoveryTransmits = 0;
 
   @override
@@ -108,8 +114,7 @@ class _FakeConnection implements MeshCoreConnection {
       return Future.value(Uint8List(4));
     }
     if (invocation.memberName == #sendPing) {
-      messages.add(invocation.positionalArguments.first as String);
-      return Future<void>.value();
+      return write(invocation.positionalArguments.first as String);
     }
     throw UnimplementedError('MeshCoreConnection.${invocation.memberName}');
   }
@@ -172,6 +177,62 @@ PingService _build(
 
 const sid = 'ZZZ-20261217-0001';
 void main() {
+  testWidgets(
+      'Stop remains effective after its backstop and a later manual request is independent',
+      (tester) async {
+    final radio = _FakeConnection();
+    radio.parked = Completer<void>();
+    final gps = _FakeGps()..position = _pos();
+    final ping = _build(gps, radio, DiscoveryWindowTimer());
+    var consumed = 0;
+    final outcomes = <(int, String?)>[];
+    ping.reserveTag = (_, __) async {
+      consumed++;
+      return IssuedTag(consumed, token(consumed));
+    };
+    ping.finishTag = (_, counter, heard) async {
+      outcomes.add((counter, heard));
+    };
+    unawaited(ping.enableAutoPing());
+    await tester.pump();
+    expect(ping.resumeAfterDrop, true);
+    await ping.disableAutoPing();
+    expect(ping.pendingDisable, true);
+    expect(ping.resumeAfterDrop, false);
+    await tester.pump(const Duration(seconds: 13));
+    expect(ping.resumeAfterDrop, false);
+    radio.parked!.complete();
+    await tester.pump();
+    expect(radio.messages, isEmpty);
+    expect(outcomes, [(1, null)]);
+    await tester.pump(const Duration(seconds: 6));
+    expect(await ping.sendTxPing(), true);
+    expect(radio.messages, [token(2)]);
+    ping.dispose();
+  });
+  for (final n in [1, 2047]) {
+    testWidgets('interrupted echo window settles reservation $n',
+        (tester) async {
+      final radio = _FakeConnection();
+      final ping =
+          _build(_FakeGps()..position = _pos(), radio, DiscoveryWindowTimer());
+      final settled = <int>[];
+      var ended = 0;
+      ping.reserveTag = (_, __) async => IssuedTag(n, token(n));
+      ping.finishTag = (_, counter, heard) async {
+        if (heard != null) settled.add(counter);
+      };
+      ping.onSessionLimitReached = () async {
+        ended++;
+      };
+      expect(await ping.sendTxPing(), true);
+      await ping.forceDisableAutoPing();
+      await tester.pump();
+      expect(settled, [n]);
+      expect(ended, n == 2047 ? 1 : 0);
+      ping.dispose();
+    });
+  }
   testWidgets('a session ID alone cannot mint a tag', (tester) async {
     final radio = _FakeConnection();
     final ping =

@@ -154,6 +154,7 @@ class _SendingGps extends _FakeGps {
 class _CountingConnection extends _FakeConnection {
   int txTransmits = 0;
   int discoveryTransmits = 0;
+  Completer<void>? discoveryReply;
 
   @override
   dynamic noSuchMethod(Invocation invocation) {
@@ -163,6 +164,12 @@ class _CountingConnection extends _FakeConnection {
     }
     if (invocation.memberName == #sendDiscoveryRequest) {
       discoveryTransmits++;
+      final reply = discoveryReply;
+      final sentAt = DateTime.now();
+      if (reply != null) {
+        return reply.future.then(
+            (_) => (tag: Uint8List.fromList([1, 2, 3, 4]), sentAt: sentAt));
+      }
     }
     return super.noSuchMethod(invocation);
   }
@@ -806,8 +813,11 @@ void main() {
     final coverage = _Coverage(RecentCoverage.covered);
     final discoveryWindow = DiscoveryWindowTimer();
     final cooldown = CooldownTimer();
+    final radio = _CountingConnection()..discoveryReply = Completer<void>();
     final ping = _buildWith(gps, coverage,
-        discoveryWindowTimer: discoveryWindow, cooldownTimer: cooldown);
+        connection: radio,
+        discoveryWindowTimer: discoveryWindow,
+        cooldownTimer: cooldown);
     final windowResults = <bool>[];
     ping.onDiscoveryWindowComplete = windowResults.add;
 
@@ -815,15 +825,14 @@ void main() {
     await ping.enableAutoPing(passiveMode: true);
     expect(ping.bankedPing, BankedPingType.discovery);
 
-    // Hold the next discovery's fresh fix open and press Stop inside the gap.
-    gps.freshPositionGate = Completer<void>();
+    // The request has left the radio before Stop. Hold its reply so
+    // the pending disable lands while the write is still in flight.
+    coverage.answer = RecentCoverage.clear;
     await tester.pump(const Duration(seconds: 31));
+    expect(radio.discoveryTransmits, 1);
     expect(await ping.disableAutoPing(), isTrue);
     expect(ping.pendingDisable, isTrue);
-
-    // This time the square is clear, so the request really goes out.
-    coverage.answer = RecentCoverage.clear;
-    gps.freshPositionGate!.complete();
+    radio.discoveryReply!.complete();
     await tester.pump();
 
     expect(ping.isDiscoveryListening, isTrue,

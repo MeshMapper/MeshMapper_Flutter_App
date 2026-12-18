@@ -1,0 +1,142 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+import 'package:hive/hive.dart';
+
+import '../../models/api_queue_item.dart';
+import '../offline_session_service.dart';
+import '../server_config.dart';
+import 'tag_reservations.dart';
+
+/// One immutable handoff per signed live queue. A manual copy stays hidden
+/// until the corresponding rows have been acknowledged in the source box.
+/// Replaying a marker after either write is safe, including across restart.
+class LiveQueueTransfers {
+  final _pending = <String>{};
+  final _unflushed = <String, String>{};
+  bool get pending => _pending.isNotEmpty;
+  bool holds(String? owner) => _pending.contains(owner);
+  Future<void> _tail = Future.value();
+
+  Future<void> Function()? beforeAck;
+
+  Future<Box<String>> _journal() =>
+      Hive.openBox<String>('drive_transfers_v1', crashRecovery: false);
+
+  Future<T> _serial<T>(Future<T> Function() run) {
+    final next = _tail.then((_) => run());
+    _tail = next.then<void>((_) {}, onError: (Object _) {});
+    return next;
+  }
+
+  Future<void> checkAvailable(String owner) async {
+    await _tail;
+    if (holds(owner) || (await _journal()).containsKey(owner)) {
+      _pending.add(owner);
+      throw const OfflineSaveException();
+    }
+  }
+
+  String _digest(ApiQueueItem row) =>
+      sha256.convert(utf8.encode(jsonEncode(row.toApiJson()))).toString();
+
+  Future<void> stage(
+      String owner,
+      String session,
+      Box<ApiQueueItem> box,
+      List<Map<String, dynamic>> rows,
+      Map<String, dynamic> metadata,
+      OfflineSessionService destination) {
+    if (holds(owner)) throw const OfflineSaveException();
+    final contents = jsonEncode({
+      'id': mappingOperationId(),
+      'server': ServerConfig.recordTag,
+      'session': session,
+      'created': DateTime.now().toIso8601String(),
+      'source': [
+        for (final item in box.values) [item.key, _digest(item)]
+      ],
+      'rows': rows,
+      'metadata': metadata,
+    });
+    _pending.add(owner);
+    _unflushed[owner] = contents;
+    return _serial(() async {
+      final journal = await _journal();
+      await _store(owner, contents, journal);
+      await _finish(owner, contents, journal, destination);
+    });
+  }
+
+  Future<void> _store(
+      String owner, String contents, Box<String> journal) async {
+    final prior = journal.get(owner);
+    if (prior != null && prior != contents) throw const OfflineSaveException();
+    await journal.put(owner, contents);
+    await journal.flush();
+    _unflushed.remove(owner);
+  }
+
+  Future<void> recover(OfflineSessionService destination) => _serial(() async {
+        final journal = await _journal();
+        for (final entry in _unflushed.entries.toList()) {
+          await _store(entry.key, entry.value, journal);
+        }
+        final ready = <String, String>{};
+        for (final key in journal.keys.cast<String>().toList()) {
+          final contents = journal.get(key)!;
+          final marker = jsonDecode(contents) as Map;
+          if (!ServerConfig.ownsRecord(marker['server'])) continue;
+          _pending.add(key);
+          destination.holdTransfer(marker['id']);
+          ready[key] = contents;
+        }
+        for (final entry in ready.entries) {
+          await _finish(entry.key, entry.value, journal, destination);
+        }
+      });
+
+  Future<void> _finish(String owner, String contents, Box<String> journal,
+      OfflineSessionService destination) async {
+    final marker = jsonDecode(contents) as Map;
+    if (!ServerConfig.ownsRecord(marker['server'])) {
+      throw const OfflineSaveException();
+    }
+    final id = marker['id'] as String;
+    final rows = (marker['rows'] as List).cast<Map<String, dynamic>>();
+    final meta = marker['metadata'] as Map;
+    destination.holdTransfer(id);
+    if (rows.isNotEmpty) {
+      await destination.saveSession(rows,
+          transferId: id,
+          transferTime: DateTime.parse(marker['created']),
+          devicePublicKey: meta['devicePublicKey'],
+          deviceName: meta['deviceName'],
+          contactUri: meta['contactUri'],
+          radioConfig: meta['radioConfig'],
+          deviceModel: meta['deviceModel'],
+          powerLevel: meta['powerLevel'],
+          appVersion: meta['appVersion']);
+    }
+    await beforeAck?.call();
+    final source =
+        await Hive.openBox<ApiQueueItem>('live_$owner', crashRecovery: false);
+    final keys = <dynamic>[];
+    for (final pair in marker['source'] as List) {
+      final item = source.get(pair[0]);
+      if (item == null) continue;
+      if (_digest(item) != pair[1]) throw const OfflineSaveException();
+      keys.add(pair[0]);
+    }
+    await source.deleteAll(keys);
+    await source.flush();
+    // A failed final flush can leave the deletion visible only in
+    // memory. Replay the same idempotent marker on the next retry.
+    _unflushed[owner] = contents;
+    await journal.delete(owner);
+    await journal.flush();
+    _unflushed.remove(owner);
+    _pending.remove(owner);
+    destination.releaseTransfer(id);
+  }
+}

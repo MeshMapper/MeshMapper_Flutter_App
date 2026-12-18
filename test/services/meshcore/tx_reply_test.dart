@@ -115,6 +115,18 @@ void main() {
     expect(lines.join(), isNot(contains('0.00000,0.00000')));
   });
 
+  test('missing channel and a disposed link refuse before submission',
+      () async {
+    await expectLater(permit.dispatch(() => connection.sendPing('MM:fixture')),
+        throwsA(isA<TransmissionPaused>()));
+    connection.dispose();
+    await expectLater(
+        permit.dispatch(
+            () => connection.sendChannelTextMessage(0, 1, 0, 'MM:fixture')),
+        throwsA(isA<TransmissionPaused>()));
+    expect(transport.writes, isEmpty);
+  });
+
   test('mapping frames require a scoped transmit permit', () async {
     await expectLater(
         connection.sendDiscoveryRequest(), throwsA(isA<TransmissionPaused>()));

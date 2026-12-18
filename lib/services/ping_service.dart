@@ -151,6 +151,7 @@ class PingService {
   /// transfer can re-auth and restart inside the old fetch, and a send that
   /// only re-read the mode then went out alongside the new session's own.
   int _sendEpoch = 0;
+  int _automaticEpoch = 0;
 
   /// Set by [dispose]. The provider disposes this service on a radio drop
   /// without a force disable first, so every scheduler and timer callback
@@ -269,11 +270,14 @@ class PingService {
   final RadioPermit Function(bool discovery) radioPermit;
   String? _pendingSession;
 
-  RadioPermit _permit(bool discovery, int epoch, bool Function()? abort) {
+  RadioPermit _permit(bool discovery, int epoch, bool Function()? abort,
+      {bool manual = false}) {
+    final automatic = _automaticEpoch;
     final permit = radioPermit(discovery);
     return permit.requiring(() =>
         !_disposed &&
         epoch == _sendEpoch &&
+        (manual || automatic == _automaticEpoch && !_pendingDisable) &&
         !_sessionRecoveryInProgress &&
         !_gpsService.isAirborne &&
         _connection.currentStep == ConnectionStep.connected &&
@@ -383,6 +387,10 @@ class PingService {
 
   /// Check if auto-ping is enabled
   bool get autoPingEnabled => _autoPingEnabled;
+
+  /// Never restore a lane whose Stop is waiting for an on-air window.
+  bool get resumeAfterDrop =>
+      _autoPingEnabled && !_pendingDisable && !_disposed;
 
   /// Check if a ping is currently in progress
   bool get pingInProgress => _pingInProgress;
@@ -891,7 +899,8 @@ class PingService {
     _pingInProgress = true;
     _txWindowCompletion = Completer<void>();
     final epoch = _sendEpoch;
-    final permit = _permit(false, epoch, shouldAbortBeforeTransmit);
+    final permit =
+        _permit(false, epoch, shouldAbortBeforeTransmit, manual: manual);
     IssuedTag? reserved;
     final sessionId = getSessionId?.call();
 
@@ -1232,6 +1241,7 @@ class PingService {
         if (_txTracker?.sentPayload == pingMessage) {
           _txTracker?.stopTracking();
         }
+        await _settleInterrupted(sessionId, txPingCounter, 'None');
         debugLog('[PING] Session ended during BLE send, not arming TX window');
         return false;
       }
@@ -1273,12 +1283,8 @@ class PingService {
       if (reserved != null && sessionId != null && finishTag != null) {
         // A pre-dispatch refusal consumes the counter without recording a
         // fictitious transmission. A transport failure is ambiguous.
-        try {
-          await finishTag!(sessionId, reserved.counter,
-              e is TransmissionPaused ? null : 'None');
-        } catch (_) {
-          debugError('[PING] Failed to persist radio outcome');
-        }
+        await _settleInterrupted(sessionId, reserved.counter,
+            e is TransmissionPaused ? null : 'None');
       }
       if (epoch != _sendEpoch) return false;
       if (!manual && !_pendingDisable) _rescheduleAutoLane();
@@ -1781,6 +1787,7 @@ class PingService {
     // Let the RX window complete naturally, then disable + start cooldown
     if (_pingInProgress) {
       debugLog('[PING] Ping in progress, queuing disable for after RX window');
+      _automaticEpoch++;
       _pendingDisable = true;
       _armPendingDisableTimeout();
       // The stop is accepted now, even though the ping drains later: the
@@ -1798,6 +1805,7 @@ class PingService {
       return false;
     }
 
+    _automaticEpoch++;
     cancelScopeRunner('stop');
 
     // Clear auto timer
@@ -1950,6 +1958,7 @@ class PingService {
     _stopDiscoveryMode();
     _stopTargetedMode();
     await _wakelockService.disable();
+    await _settling;
   }
 
   /// Count one scope request a repeater answered. The scope runner lives on
@@ -2962,7 +2971,7 @@ class PingService {
   /// Stop any active TX echo tracking window
   /// Called when disabling auto mode to prevent late timer callbacks from
   /// triggering pings during cooldown (race condition fix)
-  void stopEchoTracking() {
+  Future<void> stopEchoTracking() async {
     debugLog('[PING] Stopping TX echo tracking and RX window timer');
     if (!_txWindowFinalizing) {
       _cancelPendingTxWindow();
@@ -2970,9 +2979,34 @@ class PingService {
     }
     // Unlock ping controls if the window was in progress
     _pingInProgress = false;
+    if (_txWindowFinalizing) await waitForTxWindow();
+    await _settling;
+  }
+
+  Future<void>? _settling;
+  Future<void> _settleInterrupted(String id, int counter, String? heard) async {
+    if (finishTag == null) return;
+    try {
+      await finishTag!(id, counter, heard);
+    } catch (_) {
+      debugError('[PING] Radio outcome retained for retry');
+    }
+    if (counter == 2047 && !_disposed && getSessionId?.call() == id) {
+      await onSessionLimitReached?.call();
+    }
   }
 
   void _cancelPendingTxWindow() {
+    final counter = _pendingTxPingCounter;
+    final id = _pendingSession;
+    if (id != null && counter != null && finishTag != null) {
+      final echoes = _txTracker?.repeaters.entries.map((entry) {
+        final snr = entry.value.snr;
+        return '${entry.key}(${snr?.toStringAsFixed(2) ?? 'null'})';
+      }).join(',');
+      _settling = _settleInterrupted(
+          id, counter, echoes == null || echoes.isEmpty ? 'None' : echoes);
+    }
     _rxWindowTimer?.cancel();
     _rxWindowTimer = null;
     _rxWindowCountdown.stop();

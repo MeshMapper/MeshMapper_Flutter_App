@@ -29,6 +29,8 @@ class OfflineSession {
   /// Original destination field. Null means Live and the exact Dev domain
   /// means Dev. Keep any unrecognized value intact for local recovery.
   final Object? server;
+  // Local handoff identity only. Never included in recording or API data.
+  final String? transferId;
 
   OfflineSession({
     required this.filename,
@@ -46,6 +48,7 @@ class OfflineSession {
     this.placementCounts,
     this.tooFarRegion,
     this.server,
+    this.transferId,
   });
 
   /// Create from stored JSON
@@ -69,6 +72,7 @@ class OfflineSession {
           ?.map((k, v) => MapEntry(k.toString(), (v as num).toInt())),
       tooFarRegion: json['tooFarRegion'] as int?,
       server: json['server'],
+      transferId: json['transferId'] as String?,
     );
   }
 
@@ -91,6 +95,7 @@ class OfflineSession {
       'placementCounts': placementCounts,
       'tooFarRegion': tooFarRegion,
       if (server != null) 'server': server,
+      if (transferId != null) 'transferId': transferId,
     };
   }
 
@@ -118,6 +123,7 @@ class OfflineSession {
       placementCounts: placementCounts ?? this.placementCounts,
       tooFarRegion: tooFarRegion ?? this.tooFarRegion,
       server: server,
+      transferId: transferId,
     );
   }
 
@@ -171,6 +177,13 @@ class OfflineSessionService {
   Future<void> _writes = Future.value();
   int _writesInFlight = 0;
 
+  final _heldTransfers = <String>{};
+  void holdTransfer(String id) => _heldTransfers.add(id);
+  void releaseTransfer(String id) {
+    _heldTransfers.remove(id);
+    onSessionsUpdated?.call(sessions);
+  }
+
   bool get isSaving => _writesInFlight > 0;
   bool get hasPendingSave => _pending != null;
 
@@ -188,11 +201,11 @@ class OfflineSessionService {
   /// The stored sessions of the ACTIVE server. Sessions recorded on another
   /// server stay on disk untouched and are not listed, uploaded, deleted or
   /// cleared until that server is active again.
-  List<OfflineSession> get sessions =>
-      List.unmodifiable(_sessions.where(belongsToActiveServer));
+  List<OfflineSession> get sessions => List.unmodifiable(_sessions.where((s) =>
+      belongsToActiveServer(s) && !_heldTransfers.contains(s.transferId)));
 
   /// Get count of stored sessions (active server only)
-  int get sessionCount => _sessions.where(belongsToActiveServer).length;
+  int get sessionCount => sessions.length;
 
   /// The active server changed: drop the in-progress tracker (it names a
   /// session of the old server) and hand listeners the new server's list.
@@ -299,64 +312,78 @@ class OfflineSessionService {
     String? deviceModel,
     double? powerLevel,
     String? appVersion,
+    String? transferId,
+    DateTime? transferTime,
     bool retainOnFailure = false,
     bool trackCurrent = false,
   }) async {
     if (pings.isEmpty) return;
-    final now = DateTime.now();
+    final now = transferTime ?? DateTime.now();
     final server = ServerConfig.recordTag;
-    final filename = await _edit<String>((next) {
-      final index = trackCurrent && _currentSessionFilename != null
-          ? _indexOfOwned(next, _currentSessionFilename!)
-          : -1;
-      final previous = index < 0 ? null : next[index];
-      final created = previous?.createdAt ?? now;
-      final key = devicePublicKey ?? previous?.devicePublicKey;
-      final name = deviceName ?? previous?.deviceName;
-      final config = radioConfig ?? previous?.radioConfig;
-      final model = deviceModel ?? previous?.deviceModel;
-      final power = powerLevel ?? previous?.powerLevel;
-      final version = appVersion ?? previous?.appVersion;
-      final session = OfflineSession(
-        filename: previous?.filename ?? _generateFilename(next),
-        createdAt: created,
-        pingCount: pings.length,
-        data: {
-          ...?previous?.data,
-          'offline': true,
-          'created_at': created.toIso8601String(),
-          'ping_count': pings.length,
-          'pings': pings,
-          if (key != null) 'device_public_key': key,
-          if (name != null) 'device_name': name,
-          if (config != null) 'radio_config': config,
-          if (model != null) 'device_model': model,
-          if (power != null) 'power_level': power,
-          if (power != null) 'power_dbm': outputDbm(power),
-          if (version != null) 'app_version': version,
+    final filename = await _edit<String>(
+        (next) {
+          if (transferId != null) {
+            for (final existing in next) {
+              if (existing.transferId == transferId &&
+                  belongsToActiveServer(existing)) {
+                return existing.filename;
+              }
+            }
+          }
+          final index = trackCurrent && _currentSessionFilename != null
+              ? _indexOfOwned(next, _currentSessionFilename!)
+              : -1;
+          final previous = index < 0 ? null : next[index];
+          final created = previous?.createdAt ?? now;
+          final key = devicePublicKey ?? previous?.devicePublicKey;
+          final name = deviceName ?? previous?.deviceName;
+          final config = radioConfig ?? previous?.radioConfig;
+          final model = deviceModel ?? previous?.deviceModel;
+          final power = powerLevel ?? previous?.powerLevel;
+          final version = appVersion ?? previous?.appVersion;
+          final session = OfflineSession(
+            filename: previous?.filename ?? _generateFilename(next),
+            createdAt: created,
+            pingCount: pings.length,
+            data: {
+              ...?previous?.data,
+              'offline': true,
+              'created_at': created.toIso8601String(),
+              'ping_count': pings.length,
+              'pings': pings,
+              if (key != null) 'device_public_key': key,
+              if (name != null) 'device_name': name,
+              if (config != null) 'radio_config': config,
+              if (model != null) 'device_model': model,
+              if (power != null) 'power_level': power,
+              if (power != null) 'power_dbm': outputDbm(power),
+              if (version != null) 'app_version': version,
+            },
+            devicePublicKey: key,
+            deviceName: name,
+            contactUri: contactUri ?? previous?.contactUri,
+            radioConfig: config,
+            deviceModel: model,
+            powerLevel: power,
+            appVersion: version,
+            server: server,
+            transferId: transferId,
+          );
+          if (index < 0) {
+            next.insert(0, session);
+          } else {
+            next[index] = session;
+          }
+          return session.filename;
         },
-        devicePublicKey: key,
-        deviceName: name,
-        contactUri: contactUri ?? previous?.contactUri,
-        radioConfig: config,
-        deviceModel: model,
-        powerLevel: power,
-        appVersion: version,
-        server: server,
-      );
-      if (index < 0) {
-        next.insert(0, session);
-      } else {
-        next[index] = session;
-      }
-      return session.filename;
-    }, retainOnFailure: retainOnFailure, onCommit: (name) {
-      // Publish the tracker inside the same serialized operation. A queued
-      // final save may run before the caller resumes after its await.
-      if (trackCurrent && ServerConfig.ownsRecord(server)) {
-        _currentSessionFilename = name;
-      }
-    });
+        retainOnFailure: retainOnFailure,
+        onCommit: (name) {
+          // Publish the tracker inside the same serialized operation. A queued
+          // final save may run before the caller resumes after its await.
+          if (trackCurrent && ServerConfig.ownsRecord(server)) {
+            _currentSessionFilename = name;
+          }
+        });
     debugLog('[OFFLINE] Stored $filename with ${pings.length} records');
   }
 
@@ -475,8 +502,10 @@ class OfflineSessionService {
 
   int _indexOfOwned(List<OfflineSession> sessions, String filename,
       {OfflineSession? expected}) {
-    final index = sessions.indexWhere(
-        (s) => s.filename == filename && belongsToActiveServer(s));
+    final index = sessions.indexWhere((s) =>
+        s.filename == filename &&
+        belongsToActiveServer(s) &&
+        !_heldTransfers.contains(s.transferId));
     // Each edit publishes a new immutable session object. Check inside the
     // serialized edit so a queued write cannot reuse a stale filename.
     if (expected != null &&
@@ -505,8 +534,9 @@ class OfflineSessionService {
 
   /// Clear all sessions of the active server
   Future<void> clearAll() => _edit<void>((next) {
-    next.removeWhere(belongsToActiveServer);
-  });
+        next.removeWhere((s) =>
+            belongsToActiveServer(s) && !_heldTransfers.contains(s.transferId));
+      });
 
   void dispose() {
     // Nothing to dispose

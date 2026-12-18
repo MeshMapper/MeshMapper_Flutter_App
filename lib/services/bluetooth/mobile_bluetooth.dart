@@ -13,6 +13,7 @@ import '../../utils/debug_logger_io.dart';
 import '../meshcore/protocol_constants.dart';
 import 'ble_connect_retry_policy.dart';
 import 'bluetooth_service.dart';
+import 'guarded_bluetooth_platform.dart';
 
 /// Mobile Bluetooth implementation using flutter_blue_plus
 /// For Android and iOS platforms
@@ -75,6 +76,11 @@ class MobileBluetoothService implements BluetoothService {
   ConnectionStatus _connectionStatus = ConnectionStatus.disconnected;
 
   MobileBluetoothService() {
+    try {
+      GuardedBluetoothPlatform.install();
+    } on UnsupportedError {
+      // A host without a registered backend still supports local browsing.
+    }
     _initControllers();
   }
 
@@ -670,8 +676,9 @@ class MobileBluetoothService implements BluetoothService {
       await previous;
       final characteristic = _rxCharacteristic;
       if (characteristic == null) {
-        throw Exception('Not connected');
+        throw const TransmissionPaused();
       }
+      GuardedBluetoothPlatform.install();
 
       // Write to RX characteristic (device reads from this). Android can
       // refuse a write as busy without sending it; that one is retried

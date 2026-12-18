@@ -2286,6 +2286,7 @@ class MeshCoreConnection {
     // newer connection whose replies this frame would steal.
     if (_disposed) {
       debugLog('[CONN] Command $code not written: connection disposed');
+      if (RadioPermit.current != null) throw const TransmissionPaused();
       throw const RadioAbortedException();
     }
     if (lease != null && (!lease.active || lease.cancelled)) {
@@ -2902,7 +2903,7 @@ class MeshCoreConnection {
   Future<void> sendPing(String message, {void Function()? onWire}) async {
     final channel = _wardrivingChannel;
     if (channel == null) {
-      throw Exception('Wardriving channel not initialized');
+      throw const TransmissionPaused();
     }
 
     debugLog('[CONN] Sending ping');

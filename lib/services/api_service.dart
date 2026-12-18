@@ -615,6 +615,29 @@ class ApiService {
       : DateTime.fromMillisecondsSinceEpoch(_elapsed(), isUtc: true);
   int? _lastCapacityCheck;
   int _driveEpoch = 0;
+  int get driveGeneration => _driveEpoch;
+  bool _configurationPending = false;
+  bool _terminal = false;
+  String? get sessionOrigin =>
+      installation == null ? null : _sessionId?.split('-').first;
+  Future<void> Function(String owner, String id)? onStationary;
+  Future<void> Function()? retryTagTransfer;
+
+  bool confirmConfiguration(int generation) {
+    if (installation == null) return true;
+    if (generation != _driveEpoch ||
+        !driveCurrent ||
+        _terminal ||
+        !_configurationPending ||
+        _admitting) {
+      return false;
+    }
+    _configurationPending = false;
+    if (!listeningOnly && _tagsOffered && reservations.low) _armFallback();
+    onTransmitChanged?.call();
+    return true;
+  }
+
   int _permitEpoch = 0;
   int _request = 0;
   int _applied = 0;
@@ -639,6 +662,8 @@ class ApiService {
   bool get listeningOnly =>
       installation != null &&
       (_admitting ||
+          _configurationPending ||
+          _terminal ||
           !driveCurrent ||
           !_txAllowed ||
           !_deadline.canTransmit(_elapsed(), _sessionId!));
@@ -760,6 +785,8 @@ class ApiService {
       return null;
     }
     try {
+      if (reservations.pending != null) await retryTagTransfer?.call();
+      if (id != _sessionId || listeningOnly) return null;
       final result = await reservations.consume(id, ping: capture);
       if (reservations.low && id == _sessionId) _armFallback();
       return result;
@@ -800,7 +827,11 @@ class ApiService {
     final seq = ++_request;
     final standalone = payload['action'] == 'refill';
     bool current() =>
-        epoch == _driveEpoch && !_admitting && id == _sessionId && driveCurrent;
+        epoch == _driveEpoch &&
+        !_admitting &&
+        !_terminal &&
+        id == _sessionId &&
+        driveCurrent;
     if (!current()) throw unavailable;
     if (_deadline.hasRecoveryAnchor && !_deadline.recoverable(_elapsed(), id)) {
       // Do not attach this batch to a replacement. Re-read the owner queue
@@ -849,10 +880,31 @@ class ApiService {
     if (!current()) throw unavailable;
     final data = jsonDecode(response.body) as Map;
     if (response.statusCode != 200 || data['success'] != true) {
-      if (seq < _applied) throw unavailable;
+      // A request can reach the server after one dispatched later. A
+      // terminal refusal still governs this exact session and owner.
+      final terminal = const {
+        'session_revoked',
+        'session_invalid',
+        'bad_session',
+        'zone_disabled'
+      }.contains(data['reason']);
+      if (!terminal && seq < _applied) throw unavailable;
+      if (terminal) _terminal = true;
+      if (data['reason'] == 'session_revoked' &&
+          data['sub_reason'] == 'stationary' &&
+          onStationary != null) {
+        pauseTransmissions();
+        try {
+          await onStationary!(_owner!, id);
+        } catch (_) {
+          onDriveStorageError?.call();
+        }
+        if (epoch != _driveEpoch || id != _sessionId) throw unavailable;
+      }
       if (const {
         'session_expired',
         'session_revoked',
+        'session_invalid',
         'bad_session',
         'zone_disabled'
       }.contains(data['reason'])) {
@@ -1115,6 +1167,7 @@ class ApiService {
     String? sessionId,
     Map<String, dynamic>? extras,
     bool keepPolicy = false,
+    bool configureBeforeTransmit = false,
   }) async {
     final live = installation != null &&
         !skipSessionStore &&
@@ -1324,6 +1377,8 @@ class ApiService {
           if (previousSessionId != _sessionId) _wardriveBlockedUntil = null;
           _rxAllowed = data['rx_allowed'] == true;
           if (admitting) {
+            _configurationPending = configureBeforeTransmit;
+            _terminal = false;
             _admitting = false;
             _publishActivity(data, response, sent, admission: true);
           } else {
@@ -1546,6 +1601,8 @@ class ApiService {
   }
 
   int _lastUploadDroppedScopes = 0;
+  int _lastUploadRejected = 0;
+  int get lastUploadRejected => _lastUploadRejected;
 
   /// How many SCOPES items the last [submitWardriveData] call left out of
   /// its replay because scope discovery was withdrawn while the first
@@ -2202,6 +2259,8 @@ class ApiService {
   /// read the release-to-mint gap as "Passive only" with no session.
   void _clearSession({bool keepPolicy = false}) {
     _sessionId = null;
+    _configurationPending = false;
+    _terminal = false;
     _advertCollectionOffered = false;
     _driveEpoch++;
     _tagsOffered = false;
@@ -2509,6 +2568,7 @@ class ApiService {
   /// Returns UploadResult indicating success, retryable failure, or non-retryable failure
   /// Triggers onSessionError callback for session-related errors
   Future<UploadResult> uploadBatch(List<Map<String, dynamic>> pings) async {
+    _lastUploadRejected = 0;
     if (pings.isEmpty) return UploadResult.success;
 
     // Server backoff (see wardriveBackoff): do not knock while the storm
@@ -2539,7 +2599,20 @@ class ApiService {
 
       if (result['success'] == true) {
         if (_retryAdverts(result, pings)) return UploadResult.retryable;
-        debugLog('[API] Upload batch SUCCESS: ${pings.length} items');
+        if (installation != null) {
+          final rejected = result['rejected'] ?? 0;
+          final tagged = pings.where((p) => p['wire_tag'] != null).length;
+          if (rejected is! int ||
+              rejected < 0 ||
+              rejected > tagged ||
+              rejected > 0 &&
+                  result['rejected_reason'] != 'wire_tag_mismatch') {
+            return UploadResult.held;
+          }
+          _lastUploadRejected = rejected;
+        }
+        debugLog('[API] Accepted ${pings.length - _lastUploadRejected} items, '
+            'skipped $_lastUploadRejected');
         return UploadResult.success;
       }
 

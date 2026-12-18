@@ -81,10 +81,18 @@ class AndroidSerialService extends StreamTransportBase {
   Future<void> writeRawBytes(Uint8List data) async {
     final permit = RadioPermit.current;
     permit?.check();
-    await _methodChannel.invokeMethod('write', {
-      'data': data,
-      if (permit?.until != null) 'deadline': permit!.until,
-    });
+    try {
+      await _methodChannel.invokeMethod('write', {
+        'data': data,
+        if (permit?.until != null) 'deadline': permit!.until,
+      });
+    } on PlatformException catch (error) {
+      if (error.code == 'usb_write_not_submitted' ||
+          error.code == 'usb_not_connected') {
+        throw const TransmissionPaused();
+      }
+      rethrow;
+    }
   }
 
   @override

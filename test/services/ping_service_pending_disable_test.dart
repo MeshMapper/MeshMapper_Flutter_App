@@ -385,18 +385,12 @@ void main() {
       expect(ping.autoPingEnabled, isTrue,
           reason: 'a parked stop must not tear the mode down under the send');
 
-      // The fix arrives. The trace in flight finishes and arms its window,
-      // which is the contract the other two lanes keep.
+      // Stop now cancels a send that has not reached transport dispatch.
       gate.complete(gps.position);
       async.flushMicrotasks();
-      expect(conn.traceTransmits, 1);
-      expect(discoveryWindow.isRunning, isTrue);
-
-      // The tracker survived the parked stop, so its window drains the disable
-      // well before the 12s backstop, and the countdown stops with it.
-      async.elapse(const Duration(seconds: 6));
-      expect(ping.pendingDisable, isFalse,
-          reason: 'the trace window end must drain the queued disable');
+      expect(conn.traceTransmits, 0);
+      expect(discoveryWindow.isRunning, isFalse);
+      expect(ping.pendingDisable, isFalse);
       expect(ping.autoPingEnabled, isFalse);
       expect(discoveryWindow.isRunning, isFalse,
           reason: 'no countdown may outlive the window it was counting');
@@ -699,12 +693,11 @@ void main() {
 
       ping.enableAutoPing();
       async.flushMicrotasks();
+      gate.complete(gps.position);
+      async.flushMicrotasks();
       ping.disableAutoPing();
       async.flushMicrotasks();
       expect(ping.pendingDisable, isTrue);
-
-      gate.complete(gps.position);
-      async.flushMicrotasks();
 
       // Ping transmitted; the RX window is live. The disable must wait for it
       // so in-flight echoes are still collected...

@@ -231,9 +231,15 @@ class MeshMapperUsbService(
 
         usbIoExecutor.execute {
             try {
-                check(connection === usbConnection && endpoint === usbOutEndpoint)
-                check(transmissionPermitted(deadline, android.os.SystemClock.elapsedRealtime()))
-                writeToDevice(data)
+                val refusal = usbPreflightError(
+                    deadline, android.os.SystemClock.elapsedRealtime(),
+                    connection === usbConnection && endpoint === usbOutEndpoint
+                )
+                if (refusal != null) {
+                    mainHandler.post { result.error(refusal, "Transmission cancelled", null) }
+                    return@execute
+                }
+                writeToDevice(data, connection, endpoint)
                 mainHandler.post { result.success(null) }
             } catch (error: Exception) {
                 mainHandler.post {
@@ -462,9 +468,9 @@ class MeshMapperUsbService(
         }
     }
 
-    private fun writeToDevice(data: ByteArray) {
-        val connection = usbConnection ?: throw IllegalStateException("USB connection missing")
-        val endpoint = usbOutEndpoint ?: throw IllegalStateException("USB output endpoint missing")
+    private fun writeToDevice(
+        data: ByteArray, connection: UsbDeviceConnection, endpoint: UsbEndpoint
+    ) {
         var offset = 0
         val maxPacketSize = endpoint.maxPacketSize.coerceAtLeast(64)
         while (offset < data.size) {
@@ -562,3 +568,7 @@ class MeshMapperUsbService(
 
 internal fun transmissionPermitted(until: Long?, now: Long): Boolean =
     until == null || now < until
+
+// Only a rejection before bulkTransfer guarantees the command was not sent.
+internal fun usbPreflightError(until: Long?, now: Long, sameLink: Boolean): String? =
+    if (sameLink && transmissionPermitted(until, now)) null else "usb_write_not_submitted"

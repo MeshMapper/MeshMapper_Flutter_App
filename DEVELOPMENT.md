@@ -1217,6 +1217,23 @@ The legacy queue stays separate. A signed disconnect clears saved rows only
 after upload or successful preservation. A failed save keeps the original
 records and reports the problem. See TX Wire-Tag for the send journal.
 
+For a signed disconnect or offline switch, `LiveQueueTransfers` flushes an
+owner-scoped marker in `drive_transfers_v1` before saving a recording. It
+pins the source keys and row digests, original metadata, server and one
+random transfer ID. Only untagged observations enter the saved recording.
+The local transfer ID stays outside its upload data. A pending transfer
+prevents automatic uploads from that box and hides the manual copy until
+the matching source rows have been removed and flushed. Startup, a server
+change and Retry Save reconcile that same ID, including a crash between
+saving and acknowledging. Later rows survive the acknowledgement. Storage
+errors fail the handoff. A stationary refusal stops the writers before
+discarding the terminal drive, including buffered RX.
+
+A successful signed batch can include a positive `rejected` count for
+invalid tags. Subtract that count from upload credit. With no per-row
+verdict, omit tagged rows from forwarding and local map refresh for that
+batch. Keep skipped counts in diagnostics only.
+
 - **Storage**: Hive-based persistent queue survives app restarts
 - **Batch Size**: Max 50 messages per batch. A periodic batch timer uploads every 15 seconds (60 seconds on a constrained link), and a ping flush runs 5 seconds after a ping is enqueued (60 seconds constrained)
 - **Payload Format**: `[{type:"TX"|"RX"|"DISC"|"TRACE"|"SCOPES"|"DEFER"|"ADVERT", ...}]`. TX/RX include `heard_repeats`; DISC includes `repeater_id`, `node_type`, `local_snr`, `local_rssi`, `remote_snr`, `public_key`; TRACE includes `repeater_id`, `local_snr`, `local_rssi`, `remote_snr`; SCOPES carries only `public_key` and `scopes` (see Scope Discovery), none of `external_antenna`, `noisefloor`, `altitude` or `power`. DEFER carries the held ping type and ADVERT carries the raw packet. TX, RX, DISC and TRACE also carry `altitude` (whole meters) together with `altitude_ref` (`msl` above mean sea level, or `ellipsoid` above the WGS84 ellipsoid) and `altitude_acc` (vertical accuracy in whole meters, about one sigma, omitted when unknown). The altitude and its reference travel together or not at all, and the accuracy only beside them: an altitude whose reference the app cannot prove is never uploaded, and an offline session saved by an older build has its bare altitudes stripped at upload (`withoutUnlabelledAltitude`). iOS is always `msl`. Android below 14 is always `ellipsoid` (the app never enables the plugin's NMEA sea level option). On Android 14 and later the plugin swaps in a sea level value whenever the fix object carries one, so `GpsService` asks a native handler (`MeshMapperAltitudeService.kt`, channel `meshmapper/altitude`) to describe the provider's last fix and `resolveFixAltitude` (`lib/services/fix_altitude.dart`) proves identity by exact timestamp, coordinates and altitude value before labelling; nearness is never accepted. The GPS simulator and mocked fixes resolve unknown. Resolution runs in the background per fix (`FixAltitudeResolver`, keyed by exact fix plus a source generation, 128 entries) so no send path waits; it never notifies or bumps `mapRevision`. Logged under `[GPS]`, one line on first resolution, a once-a-minute warning when an Android fix cannot be proved, and one summary line per 50 Android resolutions (`AltitudeResolutionStats`). Contract: `MeshMapper_Server/docs/APP_API.md`)
@@ -1630,7 +1647,10 @@ older expiry cannot move the deadline.
 - At five minutes without accepted activity, or on loss of permission, show
   **Listening only**. Keep the companion, receive processing, existing echo
   windows, requested mode and unsent observations. Do not start mapping radio
-  commands. Intentional Offline Mode still permits Passive discovery.
+  commands. At initial receive-only admission a driver can choose **Record RX**
+  and **Stop**. This runs the receive logger without scheduling discovery or
+  a ping. It stays receive-only if capacity later returns. Intentional Offline
+  Mode still permits Passive discovery.
 - Refresh status on wake. Recheck capacity while driving or use Retry while
   idle. A temporarily unavailable admission keeps the queue. After 30 minutes
   from the same activity require admission before submitting further data.
@@ -1639,12 +1659,19 @@ older expiry cannot move the deadline.
   waits for the TX window and rechecks the connection, installation authority,
   zone and full radio identity before installing settings. Respect Stop, the
   current mode, the new slot decision and the tag supply. Superseded replies
-  cannot close or restart a newer drive.
+  cannot close or restart a newer drive. A replacement stays receive-only
+  until the radio configuration for that generation succeeds. A heartbeat
+  cannot satisfy that condition. A current session's terminal refusal takes
+  precedence over the order in which activity replies arrived.
 - `RadioPermit` follows each mapping command through asynchronous waits and
   enforces its original deadline even across a newer heartbeat. The companion
   command gate requires it for channel, discovery, trace and scope writes.
-  BLE checks it on each write attempt, stream transports at dispatch and
-  Android USB again in the native executor using elapsed realtime. Contact
+  BLE checks it again at platform dispatch, after the plugin's invocation
+  and GATT locks. Keep the forwarding adapter aligned with the pinned
+  platform interface on an upgrade. Stream transports check at dispatch
+  and Android USB checks elapsed realtime in the native executor. Stop
+  immediately cancels outstanding automatic sends and prevents a reconnect
+  restore, while a submitted command can finish listening. Contact
   restoration and reception remain available.
 
 The signed transport is still injected. Mobile network operations remain
@@ -2323,15 +2350,14 @@ after both `_currentZone = newZone` assignments in the `/status` handler.
   gate reads `hasApiSession || _groupHandoffOwnsRecoverySlot`, never show the two round trips as
   "Passive only" with no session; a handoff that ends without a session forgets them in full
   through `ApiService.clearSession`, and a release the server did not confirm is a `[ZONE]`
-  warning, since `requestAuth` answers null rather than throwing), run the session-replaced work
-  (`_onSessionReplaced`, the one body `onSessionIdChanged` runs: `dropStaleTaggedItems` for the
-  tagged TX the drain left behind, and `RecentCoverageService.clearDeferred` so the squares
-  reported under the old session are owed again under the new one, which the server credits per
-  session id; called explicitly, since the release nulls the held id and the connect that follows
-  has no previous id to fire the hook against), then `_mintAndApplyReplacementSession` with the
-  new member's code. The handoff has no Stage 2 register leg: a region group shares all
-  companions, so a radio registered in one member is registered in every member and
-  `unknown_device` cannot answer the mint. A Start or a manual ping (the Siri and watch lanes
+  warning), then `_mintAndApplyReplacementSession` with the new member's
+  code. A lost release can return the same session. Use the confirmed
+  signed session's origin and retain its queued tags if the id is unchanged.
+  Only a replacement id resets deferred credit. Signed queue binding prunes
+  tags by session id while the legacy queue uses `dropStaleTaggedItems`.
+  A region group shares all companions, so the handoff needs no Stage 2
+  registration. A radio registered in one member is registered throughout
+  the group, and `unknown_device` cannot answer the mint. A Start or a manual ping (the Siri and watch lanes
   included, which go through `toggleAutoPing` and `sendPing`) that lands in the release-to-mint
   gap waits for the handoff in `_checkSessionBeforeAction` (bounded by
   `sessionRecoveryWaitTimeout`; the pure `sessionCheckWaitsForHandoff`) before its session
@@ -2499,7 +2525,11 @@ only in tests for the historical vectors.
    tags and original pending TX together. A write refusal spends that
    counter. After listening, copy the TX and heard repeaters to the owner
    queue under the session ID and counter. Flush before clearing the
-   pending entry. If interrupted, reopening can complete the same transfer.
+   pending entry. A definite pre-write cancellation drops the observation
+   but still spends the counter. A write of uncertain outcome preserves the
+   observation. Forced teardown settles an interrupted echo window before
+   replacing the drive. A failed handoff retries ahead of the next reservation,
+   upload or snapshot. Reopening can complete the same transfer.
 3. On the same session, resume above the greater of the saved consumption
    and the server's validated `resume_counter`. Without consumption history
    skip through `issued_through`. Never wrap. The final listening window

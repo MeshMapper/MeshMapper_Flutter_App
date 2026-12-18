@@ -11,6 +11,8 @@ import 'protocol_constants.dart';
 /// Reference: handleRxLogging() + handleRxBatching() in wardrive.js (lines 3812-4140)
 class RxLogger {
   bool isWardriving = false;
+  // A validator may finish after Stop, even after a new session has begun.
+  int _recording = 0;
 
   /// Map of repeaterId (hex) -> RxBatch
   final Map<String, RxBatch> _batchBuffer = {};
@@ -73,6 +75,7 @@ class RxLogger {
   /// a caller about to upload the queue can wait for the batches to land.
   Future<void> stopWardriving({String trigger = 'user_stop'}) {
     debugLog('[RX LOG] Stopping passive RX wardriving: trigger=$trigger');
+    _recording++;
     isWardriving = false;
     return flushAllBatches(trigger: trigger);
   }
@@ -84,6 +87,7 @@ class RxLogger {
     PacketValidator validator,
   ) async {
     if (!isWardriving) return false;
+    final recording = _recording;
 
     try {
       debugLog('[RX LOG] Processing packet for passive logging');
@@ -174,6 +178,7 @@ class RxLogger {
       // Skip RSSI check for CARpeater pass-through
       final validation =
           await validator.validate(metadata, skipRssiCheck: carpeaterStripped);
+      if (!isWardriving || recording != _recording) return false;
       if (!validation.valid) {
         final rawHex = metadata.raw
             .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
@@ -234,6 +239,7 @@ class RxLogger {
 
       // Only fire immediate callback if this observation was actually kept
       // (either first time hearing this repeater, or better SNR than previous)
+      if (!isWardriving || recording != _recording) return false;
       if (wasKept) {
         // IMPORTANT: Use the batch's bestObservation which has the FIRST location
         // where we heard this repeater, not the current GPS location.
@@ -513,6 +519,7 @@ class RxLogger {
     }
 
     _batchBuffer.clear();
+    _recording++;
     isWardriving = false;
   }
 }

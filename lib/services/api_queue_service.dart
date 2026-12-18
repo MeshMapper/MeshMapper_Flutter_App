@@ -7,6 +7,8 @@ import '../models/api_queue_item.dart';
 import '../utils/debug_logger_io.dart';
 import '../utils/public_key.dart';
 import 'api_service.dart';
+import 'app_auth/live_queue_transfers.dart';
+import 'offline_session_service.dart';
 import 'custom_api_service.dart';
 import 'network_state_service.dart';
 
@@ -447,6 +449,8 @@ class ApiQueueService {
 
     if (_apiService.installation != null) {
       _apiService.bindDrive = _bindDrive;
+      _apiService.onStationary = discardStationary;
+      _apiService.retryTagTransfer = _retryTagTransfer;
       _startBatchTimer();
       return;
     }
@@ -477,6 +481,124 @@ class ApiQueueService {
     debugLog('[API QUEUE] init() complete');
   }
 
+  final _transfers = LiveQueueTransfers();
+  bool _transferring = false;
+  int _uploadRevision = 0;
+  bool _transferReadFailed = false;
+  bool get hasPendingTransfer => _transferReadFailed || _transfers.pending;
+  @visibleForTesting
+  set beforeTransferAck(Future<void> Function()? callback) =>
+      _transfers.beforeAck = callback;
+
+  Future<void> recoverTransfers(OfflineSessionService destination) async {
+    if (_apiService.installation == null) return;
+    try {
+      await _transfers.recover(destination);
+      _transferReadFailed = false;
+    } catch (_) {
+      _transferReadFailed = true;
+      rethrow;
+    }
+    onQueueUpdated?.call(queueSize);
+  }
+
+  Future<int> transferForDisconnect(OfflineSessionService destination,
+      {required String? devicePublicKey,
+      String? deviceName,
+      String? contactUri,
+      String? radioConfig,
+      String? deviceModel,
+      double? powerLevel,
+      String? appVersion}) async {
+    final owner = _owner;
+    final id = _session;
+    final source = _box;
+    if (owner == null ||
+        id == null ||
+        source == null ||
+        _transferring ||
+        _terminal) {
+      throw const OfflineSaveException();
+    }
+    _transferring = true;
+    _uploadRevision++;
+    try {
+      await _transfers.checkAvailable(owner);
+      await _retryTagTransfer();
+      await _flushRxBuffer();
+      // A fallback row needs an address before the marker can refer to it.
+      for (final item in _memoryQueue.toList()) {
+        await source.add(item);
+        _memoryQueue.remove(item);
+      }
+      await source.flush();
+      if (_owner != owner || _session != id || _terminal) {
+        throw const OfflineSaveException();
+      }
+      final rows = orderDiscBeforeScopes(source.values
+          .where((row) => !row.hasWireTag)
+          .map((row) => row.toApiJson())
+          .toList());
+      await _transfers.stage(
+          owner,
+          id,
+          source,
+          rows,
+          {
+            'devicePublicKey': devicePublicKey,
+            'deviceName': deviceName,
+            'contactUri': contactUri,
+            'radioConfig': radioConfig,
+            'deviceModel': deviceModel,
+            'powerLevel': powerLevel,
+            'appVersion': appVersion,
+          },
+          destination);
+      onQueueUpdated?.call(queueSize);
+      return rows.length;
+    } finally {
+      _transferring = false;
+    }
+  }
+
+  Future<void> Function()? stopTerminalWriters;
+  bool _terminal = false;
+  Future<void>? _discarding;
+
+  Future<void> discardStationary(String owner, String id) async {
+    if (owner != _owner || id != _session) return;
+    _terminal = true;
+    _bumpGeneration();
+    final done = Completer<void>();
+    _discarding = done.future;
+    try {
+      try {
+        await stopTerminalWriters?.call();
+      } catch (_) {
+        // A failed writer cannot prevent the final discard.
+        _apiService.onDriveStorageError?.call();
+      }
+      await _flushRxBuffer();
+      if (owner != _owner || id != _session) return;
+      final pending = _apiService.reservations.pending;
+      if (pending != null) {
+        await _apiService.reservations.finish(id, pending.pingCounter!, null);
+      }
+      _deferredTag = null;
+      await clear();
+    } finally {
+      done.complete();
+    }
+  }
+
+  (String, int, String?)? _deferredTag;
+  Future<void> _retryTagTransfer() async {
+    final retry = _deferredTag;
+    if (retry != null && retry.$1 == _session && !_terminal) {
+      await finishTag(retry.$1, retry.$2, retry.$3);
+    }
+  }
+
   String? _owner;
   String? _session;
 
@@ -485,6 +607,9 @@ class ApiQueueService {
   /// carry untagged work, never a prior transmission.
   Future<void> _bindDrive(
       String owner, String id, bool Function() current) async {
+    await _discarding;
+    await _transfers.checkAvailable(owner);
+    if (_transferring) throw const OfflineSaveException();
     final box =
         await Hive.openBox<ApiQueueItem>('live_$owner', crashRecovery: false);
     if (!current()) throw StateError('Session changed');
@@ -504,6 +629,8 @@ class ApiQueueService {
     _box = box;
     _owner = owner;
     _session = id;
+    _terminal = false;
+    _deferredTag = null;
     final pending = _apiService.reservations.pending;
     if (pending != null) {
       await finishTag(id, pending.pingCounter!, pending.heardRepeats);
@@ -513,8 +640,9 @@ class ApiQueueService {
 
   Future<void> finishTag(String id, int counter, String? heard) async {
     final box = _box;
-    if (_session != id || box == null) return;
+    if (_terminal || _session != id) return;
     try {
+      if (box == null) throw const OfflineSaveException();
       await _apiService.reservations.finish(
           id,
           counter,
@@ -546,7 +674,11 @@ class ApiQueueService {
                   }
                   await box.flush();
                 });
+      if (_deferredTag?.$1 == id && _deferredTag?.$2 == counter) {
+        _deferredTag = null;
+      }
     } catch (_) {
+      if (!_terminal && _session == id) _deferredTag = (id, counter, heard);
       _apiService.onDriveStorageError?.call();
       rethrow;
     }
@@ -726,6 +858,7 @@ class ApiQueueService {
     String? altitudeRef,
     double? altitudeAccuracy,
   }) async {
+    if (_terminal && !offlineMode) return;
     final item = ApiQueueItem.fromTx(
       latitude: latitude,
       longitude: longitude,
@@ -779,6 +912,7 @@ class ApiQueueService {
     String? altitudeRef,
     double? altitudeAccuracy,
   }) async {
+    if (_terminal && !offlineMode) return;
     final item = ApiQueueItem.fromRx(
       latitude: latitude,
       longitude: longitude,
@@ -833,6 +967,7 @@ class ApiQueueService {
     String? altitudeRef,
     double? altitudeAccuracy,
   }) async {
+    if (_terminal && !offlineMode) return;
     final item = ApiQueueItem.fromDisc(
       latitude: latitude,
       longitude: longitude,
@@ -890,6 +1025,7 @@ class ApiQueueService {
     String? altitudeRef,
     double? altitudeAccuracy,
   }) async {
+    if (_terminal && !offlineMode) return;
     final item = ApiQueueItem.fromTrace(
       latitude: latitude,
       longitude: longitude,
@@ -941,6 +1077,7 @@ class ApiQueueService {
     String? altitudeRef,
     double? altitudeAccuracy,
   }) async {
+    if (_terminal && !offlineMode) return;
     final item = ApiQueueItem.fromDiscDrop(
       latitude: latitude,
       longitude: longitude,
@@ -987,6 +1124,7 @@ class ApiQueueService {
     required int timestamp,
     required String held,
   }) async {
+    if (_terminal && !offlineMode) return;
     final item = ApiQueueItem.fromDefer(
       latitude: latitude,
       longitude: longitude,
@@ -1024,8 +1162,12 @@ class ApiQueueService {
     String? radioFreq,
     required int expectedGeneration,
   }) async {
-    if (!canRecordAdvert || !latitude.isFinite || !longitude.isFinite ||
-        latitude.abs() > 90 || longitude.abs() > 180) {
+    if (_terminal && !offlineMode) return false;
+    if (!canRecordAdvert ||
+        !latitude.isFinite ||
+        !longitude.isFinite ||
+        latitude.abs() > 90 ||
+        longitude.abs() > 180) {
       return false;
     }
     final item = ApiQueueItem.fromAdvert(
@@ -1067,6 +1209,7 @@ class ApiQueueService {
     required int expectedGeneration,
     String? radioFreq,
   }) async {
+    if (_terminal && !offlineMode) return false;
     if (!lat.isFinite || !lon.isFinite) {
       debugWarn('[API QUEUE] SCOPES dropped: non-finite lat/lon');
       return false;
@@ -1328,6 +1471,8 @@ class ApiQueueService {
     bool silentWhenEmpty = false,
     bool prioritizePings = false,
   }) async {
+    if (_terminal || _transferring || _transfers.holds(_owner)) return;
+    final revision = _uploadRevision;
     if (_owner != null &&
         (_apiService.driveOwner != _owner ||
             _session != _apiService.sessionId ||
@@ -1349,6 +1494,8 @@ class ApiQueueService {
     final generation = _generation;
 
     try {
+      await _retryTagTransfer();
+      if (generation != _generation || revision != _uploadRevision) return;
       await _dropDisallowedScopesItems();
       if (generation != _generation) return;
       await _dropDisallowedAdvertItems();
@@ -1449,7 +1596,9 @@ class ApiQueueService {
       }
 
       // Attempt upload
+      if (revision != _uploadRevision) return;
       final result = await _apiService.uploadBatch(pings);
+      if (revision != _uploadRevision) return;
       // Disconnect or Offline Mode may have saved and cleared this queue
       // while the HTTP request was still in flight.
       if (generation != _generation) return;
@@ -1461,10 +1610,16 @@ class ApiQueueService {
         // counted as uploaded, handed on, or forwarded.
         final strippedScopes = _apiService.lastUploadDroppedScopes > 0;
         // Adverts never count as ping uploads, even on a successful POST.
-        final sentItems = items.where((item) =>
-            item.type != 'ADVERT' &&
-            !(strippedScopes && item.type == 'SCOPES')).toList();
-        final uploadedCount = sentItems.length;
+        final sentItems = items
+            .where((item) =>
+                item.type != 'ADVERT' &&
+                !(strippedScopes && item.type == 'SCOPES'))
+            .toList();
+        final rejected = _owner == null ? 0 : _apiService.lastUploadRejected;
+        final uploadedCount = sentItems.length - rejected;
+        // A partial receipt gives a count but no identities. Never guess
+        // which tagged items to forward or use for the local map refresh.
+        if (rejected > 0) sentItems.removeWhere((item) => item.hasWireTag);
         // Remove successful Hive items
         for (final item in hiveItems) {
           try {
@@ -1476,11 +1631,13 @@ class ApiQueueService {
           _memoryQueue.remove(item);
         }
         if (generation != _generation) return;
-        debugLog('[API QUEUE] Upload SUCCESS: deleted ${items.length} items');
+        debugLog('[API QUEUE] Upload complete, credited $uploadedCount');
         _reviveFailedItems();
+        if (uploadedCount > 0) onUploadSuccess?.call(uploadedCount, sentItems);
         if (sentItems.isNotEmpty) {
-          onUploadSuccess?.call(uploadedCount, sentItems);
-          final forwardable = withoutAdvertItems(pings);
+          final forwardable = withoutAdvertItems(rejected > 0
+              ? pings.where((row) => row['wire_tag'] == null).toList()
+              : pings);
           customApiService?.forwardPings(
               strippedScopes || scopesAllowedGetter?.call() == false
                   ? withoutScopesItems(forwardable)
@@ -1626,7 +1783,15 @@ class ApiQueueService {
   /// Clear all queued items
   Future<void> clear() async {
     _bumpGeneration();
-    await _safeWrite((box) => box.clear());
+    if (_owner != null) {
+      if (_transferring || _transfers.holds(_owner)) {
+        throw const OfflineSaveException();
+      }
+      await _box!.clear();
+      await _box!.flush();
+    } else {
+      await _safeWrite((box) => box.clear());
+    }
     _memoryQueue.clear();
     _rxBuffer.clear();
     onQueueUpdated?.call(0);
@@ -1842,13 +2007,14 @@ class ApiQueueService {
   /// Count excluded TX and collect replayable rows from the same queue snapshot.
   Future<({List<Map<String, dynamic>> pending, int tagged})>
       disconnectSnapshot() async {
-    // Flush RX buffer first so all items are in the main queue
+    await _retryTagTransfer();
     await _flushRxBuffer();
-
-    final hiveItems = _safeRead(
-      (box) => box.values.toList(),
-      <ApiQueueItem>[],
-    );
+    final hiveItems = _owner == null
+        ? _safeRead(
+            (box) => box.values.toList(),
+            <ApiQueueItem>[],
+          )
+        : _box!.values.toList();
 
     final allItems = [...hiveItems, ..._memoryQueue];
 

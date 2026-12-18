@@ -10,6 +10,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:mesh_mapper/models/api_queue_item.dart';
 import 'package:mesh_mapper/models/connection_state.dart' show ConnectionStep;
 import 'package:mesh_mapper/providers/app_state_provider.dart';
 import 'package:mesh_mapper/screens/settings/account_settings_page.dart';
@@ -24,7 +25,15 @@ import 'package:mesh_mapper/services/app_auth/native_keys.dart';
 import 'package:mesh_mapper/services/app_auth/tag_reservations.dart';
 import 'package:mesh_mapper/services/bluetooth/bluetooth_service.dart';
 import 'package:mesh_mapper/services/external_commands/external_command_models.dart';
+import 'package:mesh_mapper/services/fix_altitude.dart';
 import 'package:mesh_mapper/services/meshcore/connection.dart';
+import 'package:mesh_mapper/services/meshcore/packet_metadata.dart';
+import 'package:mesh_mapper/services/meshcore/packet_validator.dart';
+import 'package:mesh_mapper/services/meshcore/rx_logger.dart';
+import 'package:mesh_mapper/widgets/ping_controls.dart';
+
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:mesh_mapper/services/offline_session_service.dart';
 import 'package:mesh_mapper/services/portal_account_service.dart';
 import 'package:mesh_mapper/services/portal_token_store.dart';
@@ -41,6 +50,28 @@ http.Response reply(Object body, [int status = 200]) =>
     http.Response(jsonEncode(body), status);
 http.Response denial(AuthStatus status) =>
     reply({'reason': status.reason, 'success': false}, status.httpStatus!);
+
+class _DriveDisk extends InMemorySharedPreferencesStore {
+  _DriveDisk() : super.empty();
+  bool refuse = false;
+  @override
+  Future<bool> setValue(String type, String key, Object value) async =>
+      refuse ? false : await super.setValue(type, key, value);
+}
+
+class _AcceptPacket extends PacketValidator {
+  _AcceptPacket() : super(allowedChannels: const {});
+  @override
+  Future<ValidationResult> validate(PacketMetadata metadata,
+          {bool skipRssiCheck = false}) async =>
+      ValidationResult.success();
+}
+
+PacketMetadata syntheticPacket() => PacketMetadata.fromRawPacket(
+    raw: Uint8List.fromList(
+        [0x1D, 0x42, 0x74, 0x63, 0x85, 0x0C, ...List.filled(28, 1)]),
+    snr: 8,
+    rssi: -80);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -60,6 +91,7 @@ void main() {
   late AuthStore store;
   late GrantCoordinator coordinator;
   late int time, generation, due;
+  late String installId;
   late String build;
   late bool personalBuild;
   AuthPlatform platform = AuthPlatform.android;
@@ -162,7 +194,7 @@ void main() {
       generation++;
     }
     return reply({
-      'install_id': b(7),
+      'install_id': installId,
       'generation': generation,
       'access_token': b(exchanges.length, 32),
       'expires_in': 3600,
@@ -204,6 +236,7 @@ void main() {
     browser.clear();
     respond = null;
     generation = 1;
+    installId = b(7);
     time = 1797206400;
     due = time + 86400;
     build = 'one';
@@ -600,6 +633,299 @@ void main() {
     await callback();
     expect((await require()).credentials.approvalId, approval);
   });
+  test(
+      'stationary denial arriving after a newer heartbeat terminates this session',
+      () async {
+    final denied = Completer<http.Response>();
+    final started = Completer<void>();
+    final api = ApiService(
+        installation: MappingAuthorization(() => coordinator,
+            send: (_, route, body, op) async {
+          if (body['action'] == 'batch') {
+            started.complete();
+            return denied.future;
+          }
+          final now = time + (route == 'auth' ? 0 : 10);
+          return http.Response(
+              jsonEncode({
+                'success': true,
+                'tx_allowed': true,
+                'expires_at': now + 300,
+                if (route == 'auth') ...{
+                  'session_id': 'ZZZ-20261217-0003',
+                  'rx_allowed': true,
+                  'zone': {'code': 'ZZZ'},
+                  ...block(1)
+                }
+              }),
+              200,
+              headers: {
+                'date': HttpDate.format(DateTime.fromMillisecondsSinceEpoch(
+                    now * 1000,
+                    isUtc: true))
+              });
+        }),
+        reservations:
+            TagReservations(load: (_) async => null, save: (_, __) async {}),
+        elapsed: () => 100);
+    addTearDown(api.dispose);
+    String? reason;
+    api.onSessionError = (r, m, {subReason}) async {
+      reason = subReason;
+    };
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'aa' * 32, lat: 0, lon: 0);
+    final permit = api.permit('aa' * 32);
+    final late = api.uploadBatch([
+      {'type': 'RX'}
+    ]);
+    await started.future;
+    await api.sendHeartbeat(lat: 0, lon: 0);
+    denied.complete(reply({
+      'success': false,
+      'reason': 'session_revoked',
+      'sub_reason': 'stationary'
+    }, 401));
+    await late;
+    expect(permit.allowed(), false);
+    expect(reason, 'stationary');
+    expect(api.hasSession, false);
+  });
+  Future<(ApiService, ApiQueueService)> queueFixture(
+      {int rejected = 0, bool releaseLost = false}) async {
+    final dir = await Directory.systemTemp.createTemp('signed-queue-');
+    Hive.init(dir.path);
+    addTearDown(() async {
+      await Hive.close();
+      await dir.delete(recursive: true);
+    });
+    var connects = 0;
+    final gateway =
+        MappingAuthorization(() => coordinator, send: (_, leg, body, op) async {
+      if (body['reason'] == 'disconnect' && releaseLost) {
+        throw TimeoutException('lost release');
+      }
+      if (leg == 'auth') connects++;
+      final now = time + connects;
+      return http.Response(
+          jsonEncode({
+            'success': true,
+            'tx_allowed': true,
+            'expires_at': now + 300,
+            'rejected': rejected,
+            if (rejected > 0) 'rejected_reason': 'wire_tag_mismatch',
+            if (leg == 'auth') ...{
+              'session_id': 'ZZZ-20261217-0005',
+              'zone': {'code': 'ZZZ'},
+              'rx_allowed': true,
+              if (connects == 1)
+                ...block(1)
+              else ...{'resume_counter': 0, 'issued_through': 64},
+            }
+          }),
+          200,
+          headers: {
+            'date': HttpDate.format(
+                DateTime.fromMillisecondsSinceEpoch(now * 1000, isUtc: true))
+          });
+    });
+    final api = ApiService(installation: gateway, elapsed: () => 10);
+    final queue = ApiQueueService(apiService: api);
+    await queue.init();
+    addTearDown(() {
+      api.dispose();
+      queue.dispose();
+    });
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'aa' * 32, lat: 0, lon: 0);
+    return (api, queue);
+  }
+
+  Future<void> fixtureRx(ApiQueueService queue, int timestamp) async {
+    await queue.enqueueRx(
+        latitude: 0,
+        longitude: 0,
+        heardRepeats: 'FF(5.25)',
+        timestamp: timestamp,
+        repeaterId: 'FF',
+        externalAntenna: false);
+    await queue.disconnectSnapshot();
+  }
+
+  test('a transient tag handoff failure can retry without rebind', () async {
+    final (api, queue) = await queueFixture();
+    final id = api.sessionId!;
+    await api.reserveTag(id, capture);
+    final box = queue.testBox!;
+    queue.testBox = null;
+    await expectLater(queue.finishTag(id, 1, 'FF(7.25)'), throwsA(anything));
+    queue.testBox = box;
+    expect((await api.reserveTag(id, capture))?.counter, 2);
+    expect(box.values.single.heardRepeats, 'FF(7.25)');
+  });
+  test('partial wire rejection never credits or forwards the rejected TX',
+      () async {
+    final (api, queue) = await queueFixture(rejected: 1);
+    var credited = 0;
+    final sent = <String>[];
+    queue.onUploadSuccess = (count, items) {
+      credited += count;
+      sent.addAll(items.map((i) => i.type));
+    };
+    final id = api.sessionId!;
+    await api.reserveTag(id, capture);
+    await queue.finishTag(id, 1, 'None');
+    await fixtureRx(queue, 2);
+    await queue.forceUpload();
+    expect(queue.queueSize, 0);
+    expect(credited, 1);
+    expect(sent, ['RX']);
+  });
+  test(
+      'unreadable signed disconnect cannot report a successful empty transfer or clear',
+      () async {
+    final (_, queue) = await queueFixture();
+    await fixtureRx(queue, 2);
+    await queue.testBox!.close();
+    await expectLater(queue.disconnectSnapshot(), throwsA(anything));
+    await expectLater(queue.clear(), throwsA(anything));
+  });
+  test('a lost group release returning the same origin preserves tagged rows',
+      () async {
+    final (api, queue) = await queueFixture(releaseLost: true);
+    final id = api.sessionId!;
+    await api.reserveTag(id, capture);
+    await queue.finishTag(id, 1, 'None');
+    await api.requestAuth(
+        reason: 'disconnect', publicKey: 'aa' * 32, keepPolicy: true);
+    await api.requestAuth(
+        reason: 'connect',
+        publicKey: 'aa' * 32,
+        iataCode: 'YYY',
+        lat: 0,
+        lon: 0);
+    expect(api.sessionOrigin, 'ZZZ');
+    expect(api.sessionId, id);
+    expect(queue.testBox!.values.single.wireTag, token(1));
+    expect((await api.reserveTag(id, capture))?.counter, 2);
+  });
+  test(
+      'failed recovery configuration stays fenced across heartbeat until a new configured admission',
+      () async {
+    final (api, _) = await queueFixture();
+    Future<void> admit() async {
+      await api.requestAuth(
+          reason: 'connect',
+          publicKey: 'aa' * 32,
+          lat: 0,
+          lon: 0,
+          configureBeforeTransmit: true);
+    }
+
+    await admit();
+    final old = api.driveGeneration;
+    api.pauseTransmissions();
+    await api.sendHeartbeat(lat: 0, lon: 0);
+    expect(api.listeningOnly, true);
+    await admit();
+    expect(api.confirmConfiguration(old), false);
+    expect(api.listeningOnly, true);
+    expect(api.confirmConfiguration(api.driveGeneration), true);
+    expect(api.listeningOnly, false);
+  });
+  test('a validation crossing stationary Stop cannot become a later RX',
+      () async {
+    var observations = 0;
+    final logger = RxLogger(
+        onRxEntry: (_) async {
+          observations++;
+        },
+        getGpsLocation: () =>
+            (lat: 0.0, lon: 0.0, altitude: const FixAltitude.unknown()));
+    logger.startWardriving();
+    final interrupted = logger.handlePacket(syntheticPacket(), _AcceptPacket());
+    await logger.stopWardriving(trigger: 'stationary');
+    logger.startWardriving();
+    expect(await interrupted, false);
+    await logger.stopWardriving();
+    expect(observations, 0);
+  });
+  test(
+      'stationary stop fences logger flush and discards only the terminal queue',
+      () async {
+    final (api, queue) = await queueFixture();
+    await fixtureRx(queue, 3);
+    final logger = RxLogger(
+        onRxEntry: (_) async => fixtureRx(queue, 5),
+        getGpsLocation: () =>
+            (lat: 0.0, lon: 0.0, altitude: const FixAltitude.unknown()));
+    logger.startWardriving();
+    expect(await logger.handlePacket(syntheticPacket(), _AcceptPacket()), true);
+    queue.stopTerminalWriters =
+        () => logger.stopWardriving(trigger: 'stationary');
+    await queue.discardStationary(api.driveOwner!, api.sessionId!);
+    expect(logger.isWardriving, false);
+    await fixtureRx(queue, 6);
+    expect(queue.queueSize, 0);
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'aa' * 32, lat: 0, lon: 0);
+    await fixtureRx(queue, 7);
+    await queue.discardStationary('other', api.sessionId!);
+    expect(queue.queueSize, 1);
+  });
+  for (final restart in [false, true]) {
+    test(
+        'signed transfer excludes automatic retries, exact acknowledgement, restart=$restart',
+        () async {
+      final (api, queue) = await queueFixture();
+      final disk = _DriveDisk();
+      Future<OfflineSessionService> reopen() async {
+        SharedPreferences.setMockInitialValues({});
+        SharedPreferencesStorePlatform.instance = disk;
+        final service = OfflineSessionService();
+        await service.init();
+        return service;
+      }
+
+      final service = await reopen();
+      await fixtureRx(queue, 1);
+      var credits = 0;
+      queue.onUploadSuccess = (n, items) {
+        credits += n;
+      };
+      disk.refuse = !restart;
+      if (restart) {
+        queue.beforeTransferAck =
+            () async => throw StateError('interrupted after save');
+      }
+      await expectLater(
+          queue.transferForDisconnect(service, devicePublicKey: 'aa' * 32),
+          throwsA(anything));
+      expect(queue.hasPendingTransfer, true);
+      expect(service.sessions, isEmpty);
+      await queue.forceUpload();
+      expect(credits, 0);
+      await fixtureRx(queue, 2);
+      disk.refuse = false;
+      queue.beforeTransferAck = null;
+      if (restart) await Hive.close();
+      final destination = restart ? await reopen() : service;
+      if (restart) {
+        final reopened = ApiQueueService(apiService: api);
+        await reopened.init();
+        addTearDown(reopened.dispose);
+        await reopened.recoverTransfers(destination);
+      } else {
+        await queue.recoverTransfers(destination);
+      }
+      expect(destination.sessionCount, 1);
+      expect(destination.sessions.single.pingCount, 1);
+      final source = Hive.box<ApiQueueItem>('live_${api.driveOwner}');
+      expect(source.values.single.timestamp.millisecondsSinceEpoch, 2000);
+      expect(destination.sessions.single.data.containsKey('transferId'), false);
+      expect(api.hasSession, true);
+    });
+  }
   test('restart recovers the committed TX, only for this radio and session',
       () async {
     final dir = await Directory.systemTemp.createTemp('drive-journal-');
@@ -1714,6 +2040,101 @@ void main() {
     return app;
   }
 
+  for (final cause in ['full', 'second installation']) {
+    testWidgets('receive-only admission $cause permits RX recording and Stop',
+        (tester) async {
+      var posts = 0;
+      final app = (await tester.runAsync(() async {
+        String? firstOwner;
+        if (cause == 'second installation') {
+          final first = _SyntheticApi(MappingAuthorization(() => coordinator,
+              send: (_, __, ___, ____) async => reply({
+                    'success': true,
+                    'session_id': 'ZZZ-20261217-0001',
+                    'zone': {'code': 'ZZZ'},
+                    'rx_allowed': true,
+                    'tx_allowed': true,
+                    'expires_at': time + 300
+                  })));
+          await first.requestAuth(
+              reason: 'connect', publicKey: 'ab' * 32, lat: 0, lon: 0);
+          firstOwner = first.driveOwner;
+          expect(firstOwner, isNotNull);
+          first.dispose();
+          records.clear();
+          installId = b(8);
+          await restart();
+        }
+        final app = await provider((grant, __, ___, ____) async {
+          posts++;
+          expect(grant.installId, installId);
+          return reply({
+            'success': true,
+            'session_id': 'ZZZ-20261217-0002',
+            'zone': {'code': 'ZZZ'},
+            'reason': 'zone_full',
+            'rx_allowed': true,
+            'tx_allowed': false,
+            'expires_at': time + 300
+          });
+        }, connected: true);
+        expect(
+            await app.authorizeConnection(ServerConfig.revision.value), true);
+        await api.requestAuth(
+            reason: 'connect', publicKey: 'ab' * 32, lat: 0, lon: 0);
+        expect(api.driveOwner, isNotNull);
+        expect(api.driveOwner, isNot(firstOwner));
+        return app;
+      }))!;
+      var observations = 0;
+      final logger = RxLogger(
+          onRxEntry: (_) async {
+            observations++;
+          },
+          getGpsLocation: () =>
+              (lat: 0.0, lon: 0.0, altitude: const FixAltitude.unknown()));
+      app.rxLoggerForAuthorizationTests = logger;
+      await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+              body: ListenableBuilder(
+                  listenable: app,
+                  builder: (_, __) => listeningControls(app)))));
+      expect(find.text('Retry'), findsOneWidget);
+      await tester.tap(find.text('Record RX'));
+      await tester.pump();
+      expect(app.recordingReceiveOnly, true);
+      expect(
+          await logger.handlePacket(syntheticPacket(), _AcceptPacket()), true);
+      expect(find.text('Recording RX'), findsOneWidget);
+      expect(app.autoPingEnabled, false);
+      expect(find.text('Retry'), findsNothing);
+      if (cause == 'full') {
+        await tester.tap(find.text('Stop'));
+      } else {
+        for (final source in ExternalCommandSource.values) {
+          final command = ExternalSessionCommand(
+              id: 'stop',
+              source: source,
+              kind: ExternalSessionCommandKind.stopSession,
+              issuedAt: DateTime.now());
+          final admission = app.admitExternalSessionCommand(command);
+          expect(admission.shouldExecute, true);
+          if (source == ExternalCommandSource.values.last) {
+            expect(
+                (await app.executeExternalSessionCommand(command, admission))
+                    .success,
+                true);
+          }
+        }
+      }
+      await tester.pump();
+      expect(app.recordingReceiveOnly, false);
+      expect(logger.isWardriving, false);
+      expect(observations, 1);
+      expect(posts, 1);
+      expect(find.text('Record RX'), findsOneWidget);
+    });
+  }
   test('watch and Siri refuse manual and Passive starts while listening only',
       () async {
     final app = await provider(

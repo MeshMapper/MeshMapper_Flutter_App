@@ -135,6 +135,8 @@ class ScopesBadge extends StatelessWidget {
 /// bodies below — a missing field means a button can go stale while idle.
 typedef _ControlsDeps = ({
   bool listeningOnly,
+  bool recordingReceiveOnly,
+  bool rxAllowed,
   PingValidation pingValidation,
   PingValidation manualValidation,
   PingValidation autoValidation,
@@ -163,6 +165,8 @@ _ControlsDeps _controlsDepsOf(AppStateProvider s) {
   final targetId = s.targetRepeaterId;
   return (
     listeningOnly: s.listeningOnly,
+    recordingReceiveOnly: s.recordingReceiveOnly,
+    rxAllowed: s.rxAllowed,
     pingValidation: s.pingValidation,
     manualValidation: s.manualPingValidation,
     autoValidation: s.autoModeValidation,
@@ -237,22 +241,29 @@ _TargetedDeps _targetedDepsOf(AppStateProvider s) {
   );
 }
 
-Widget _listeningControls(AppStateProvider state) {
+Widget listeningControls(AppStateProvider state) {
   final running = state.autoPingEnabled;
+  final recording = state.recordingReceiveOnly;
   return Center(
       child: FittedBox(
     fit: BoxFit.scaleDown,
     child: Row(mainAxisSize: MainAxisSize.min, children: [
       const Icon(Icons.hearing),
       const SizedBox(width: 8),
-      const Text('Listening only'),
+      Text(recording ? 'Recording RX' : 'Listening only'),
       const SizedBox(width: 8),
-      TextButton(
-        onPressed: running
-            ? () => state.toggleAutoPing(state.autoMode)
-            : state.checkTransmitCapacity,
-        child: Text(running ? 'Stop' : 'Retry'),
-      ),
+      if (!running && (state.rxAllowed || recording))
+        TextButton(
+          onPressed: state.toggleReceiveOnly,
+          child: Text(recording ? 'Stop' : 'Record RX'),
+        ),
+      if (!recording)
+        TextButton(
+          onPressed: running
+              ? () => state.toggleAutoPing(state.autoMode)
+              : state.checkTransmitCapacity,
+          child: Text(running ? 'Stop' : 'Retry'),
+        ),
     ]),
   ));
 }
@@ -272,7 +283,7 @@ class PingControls extends StatelessWidget {
       listenable: appState.timerListenable,
       builder: (_, __) {
         if (appState.sessionStatus.activity == SessionActivity.listeningOnly) {
-          return _listeningControls(appState);
+          return listeningControls(appState);
         }
         final manualValidation = appState
             .manualPingValidation; // Manual ping validation (no distance check)
@@ -1125,7 +1136,7 @@ class _CompactPingControlsState extends State<CompactPingControls> {
       listenable: appState.timerListenable,
       builder: (_, __) {
         if (appState.sessionStatus.activity == SessionActivity.listeningOnly) {
-          return _listeningControls(appState);
+          return listeningControls(appState);
         }
         final status = appState.sessionStatus;
         final rf = _renderFactsOf(appState);
@@ -1514,7 +1525,7 @@ class LandscapePingControls extends StatelessWidget {
       listenable: appState.timerListenable,
       builder: (_, __) {
         if (appState.sessionStatus.activity == SessionActivity.listeningOnly) {
-          return _listeningControls(appState);
+          return listeningControls(appState);
         }
         final status = appState.sessionStatus;
         final rf = _renderFactsOf(appState);
