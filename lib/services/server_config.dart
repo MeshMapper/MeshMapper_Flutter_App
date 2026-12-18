@@ -35,6 +35,7 @@ class ServerConfig {
   static ServerEnvironment _environment = ServerEnvironment.live;
   static ServerEnvironment get environment => _environment;
 
+  // Test-only stand-ins for the browser's build key (see [apiKey]).
   static String? _liveKeyForTest;
   static String? _devKeyForTest;
 
@@ -67,10 +68,13 @@ class ServerConfig {
   /// First-run guide on the main site.
   static String get onboardingUrl => '$siteUrl/?onboarding';
 
-  /// Compatibility with released browser requests while mobile transport moves
-  /// to installation authorization.
-  static String get apiKey =>
-      isDev ? _devKeyForTest ?? '' : _liveKeyForTest ?? legacyWebApiKey;
+  /// The retained browser client's Live App key. Android and iOS builds have
+  /// none: they never import the browser define and sign every protected
+  /// request per installation instead, so this is empty there unless a test
+  /// sets a stand-in. Dev never has a key.
+  static String get apiKey => isDev
+      ? _devKeyForTest ?? ''
+      : _liveKeyForTest ?? (kIsWeb ? legacyWebApiKey : '');
 
   /// Preserve existing Live names and Dev's existing namespace.
   static String get storageSuffix => isDev ? '@$devDomain' : '';

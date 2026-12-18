@@ -8,8 +8,9 @@ import 'package:http/testing.dart';
 import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/services/server_probe.dart';
 
+// A stand-in for a browser build key. A phone has none; the probe must not
+// send one even when a test sets it.
 const _liveKey = 'live-key-for-tests';
-const _devKey = 'dev-key-for-tests';
 
 Future<String> _probe(
   MockClientHandler handler, {
@@ -127,7 +128,18 @@ void main() {
       await _probe((_) async => throw const SocketException('x')),
     ];
     for (final answer in answers) {
-      expect(answer, isNot(contains(_devKey)));
+      expect(answer, isNot(contains(_liveKey)));
     }
+  });
+
+  test('reads a bounded answer', () async {
+    final padding = 'x' * maxProbeBodyBytes;
+    expect(
+        await _probe(_answer({'success': true, 'in_zone': false, 'p': padding})),
+        'dev.meshmapper.net answered (HTTP 200), but not as a MeshMapper '
+        'server.');
+    expect(
+        await _probe(_answer({'success': true, 'in_zone': false})),
+        startsWith('Working.'));
   });
 }

@@ -10,6 +10,7 @@ import 'signed_transport.dart';
 import 'tag_reservations.dart';
 
 /// A stand-in for the signed transport in tests of the layers above it.
+/// Never set outside tests: release builds drop it in `AppStateProvider`.
 typedef SignedMappingPost = Future<http.Response> Function(
     Grant grant, String route, Map<String, dynamic> body, String operationId);
 

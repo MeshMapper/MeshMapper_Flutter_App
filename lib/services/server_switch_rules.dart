@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
+
 import 'server_config.dart';
 
 /// One owner from before the first await through the last request. Checking
@@ -79,9 +81,15 @@ String? serverSwitchBlockReason({
   return null;
 }
 
-/// What the user is told when the server refuses the app key (`bad_key`).
-/// On the dev server the key is one the developer typed, so the message
-/// names the server it was refused by.
-String badKeyMessage() => ServerConfig.isDev
-    ? 'This key is not valid on ${ServerConfig.baseDomain}.'
-    : 'Invalid API key. Please check configuration.';
+/// What the user is told when the server refuses an App key (`bad_key`).
+/// Only the browser client sends one. A phone sends no key, so the server
+/// treating it as a keyed client means this build cannot work there.
+String badKeyMessage({bool browser = kIsWeb}) {
+  if (!browser) {
+    return '${ServerConfig.baseDomain} does not accept this version of the '
+        'app. Update MeshMapper and try again.';
+  }
+  return ServerConfig.isDev
+      ? 'This key is not valid on ${ServerConfig.baseDomain}.'
+      : 'Invalid API key. Please check configuration.';
+}

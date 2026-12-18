@@ -22,12 +22,12 @@ dart run build_runner build --delete-conflicting-outputs
 
 ### Running Locally
 
-The app requires an API key to communicate with the MeshMapper backend. **API keys are not distributed to external contributors** — the backend is a shared community resource and access is managed by the maintainers.
+Builds carry no shared API key. The phone app signs its server requests with credentials each installation creates, and the backend decides which builds it accepts. **Backend access is managed by the maintainers**, since the backend is a shared community resource.
 
-You can still build, run, and test the app without an API key:
+You can build, run, and test the app without any key:
 
 ```bash
-# Build and run without API key (UI, BLE, GPS, and offline mode all work)
+# Build and run (UI, BLE, GPS, and offline mode all work)
 flutter run                        # Android/iOS
 flutter run -d chrome              # Web
 
@@ -38,7 +38,7 @@ flutter analyze
 flutter test
 ```
 
-Without an API key, the app will function normally for UI work, BLE connectivity, GPS, and offline mode. API calls (zone checks, capacity, wardrive data upload) will fail gracefully. **Maintainers will perform final integration testing with the API before merging.**
+A local build works normally for UI work, BLE connectivity, GPS, and offline mode. API calls the backend does not accept from a local build (zone checks, capacity, wardrive data upload) fail gracefully. **Maintainers will perform final integration testing with the API before merging.**
 
 ### Web Development
 

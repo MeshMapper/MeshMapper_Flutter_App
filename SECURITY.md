@@ -34,7 +34,8 @@ If you discover a security vulnerability in MeshMapper Flutter App, please repor
 
 ### API Key Handling
 
-- API keys are injected at build time via `--dart-define=API_KEY=...` and are **never** hardcoded in source code.
+- Android and iOS builds carry no shared API key. Each installation holds its own private key in the platform keystore and signs every protected request; the release build checks its artifacts for a leaked key before they are recorded (see `DEVELOPMENT.md`, "Release records").
+- The retained browser client reads its key from `--dart-define=API_KEY=...` at build time. Keys are **never** hardcoded in source code.
 
 ### Bluetooth Security
 

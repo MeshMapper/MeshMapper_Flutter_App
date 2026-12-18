@@ -1,0 +1,364 @@
+// Release guards for the mobile build and release tools.
+//
+// The shell and Python tools are exercised only as copies inside a new
+// temporary directory, with a synthetic HOME, a PATH whose flutter is a stub
+// that refuses to build, no release environment file, no signing material and
+// no store credentials. Nothing here builds, signs, uploads or opens a
+// network connection.
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hive/hive.dart';
+import 'package:mesh_mapper/services/app_auth/native_storage.dart';
+import 'package:mesh_mapper/services/server_config.dart';
+import 'package:mesh_mapper/services/server_settings_store.dart';
+
+final _repo = Directory.current.path;
+
+/// Every script that starts a Flutter build for a store, a screenshot run or
+/// CI. None may pass the retired shared key or the personal-signing switch.
+const _buildPaths = [
+  'Build.sh',
+  'tool/store_screenshots/capture_android.sh',
+  'tool/store_screenshots/capture_ios.sh',
+  '.github/workflows/ci.yml',
+];
+
+final _sharedKeyDefine = RegExp(r'''dart-define[= ]["']?API_KEY=''');
+final _personalDefine = RegExp(r'''dart-define[= ]["']?PERSONAL_CLIENT=''');
+// Reading the retired variable, as opposed to unsetting it.
+final _sharedKeyRead = RegExp(r'\$\{?MESHMAPPER_API_KEY');
+
+String _python() {
+  for (final dir in (Platform.environment['PATH'] ?? '').split(':')) {
+    final candidate = File('$dir/python3');
+    if (dir.isNotEmpty && candidate.existsSync()) return candidate.path;
+  }
+  return '/usr/bin/python3';
+}
+
+String _requiredFlutter() {
+  final match = RegExp(r'^REQUIRED_FLUTTER_VERSION="([^"]+)"', multiLine: true)
+      .firstMatch(File('$_repo/Build.sh').readAsStringSync());
+  return match?.group(1) ?? 'unknown';
+}
+
+/// A new empty directory holding copies of the named repository files, a
+/// synthetic HOME and a stub flutter that only answers version queries.
+class _Bed {
+  _Bed(List<String> files) : root = Directory.systemTemp.createTempSync('rg_') {
+    for (final path in files) {
+      final source = File('$_repo/$path');
+      if (!source.existsSync()) continue;
+      final target = File('${root.path}/$path')
+        ..parent.createSync(recursive: true);
+      source.copySync(target.path);
+    }
+    Directory('${root.path}/home').createSync();
+    Directory('${root.path}/jdk').createSync();
+    final bin = Directory('${root.path}/bin')..createSync();
+    Link('${bin.path}/python3').createSync(_python());
+    final flutter = File('${bin.path}/flutter')
+      ..writeAsStringSync('#!/bin/sh\n'
+          'case "\$*" in\n'
+          '  "--version --machine") echo \'{"frameworkVersion": "${_requiredFlutter()}"}\' ;;\n'
+          '  "--version") echo "Flutter ${_requiredFlutter()} synthetic" ;;\n'
+          '  *) echo "synthetic flutter refuses: \$*" >&2; exit 97 ;;\n'
+          'esac\n');
+    Process.runSync('chmod', ['+x', flutter.path]);
+  }
+
+  final Directory root;
+
+  String get path => root.path;
+
+  Map<String, String> environment([Map<String, String> extra = const {}]) => {
+        'HOME': '$path/home',
+        'PATH': '$path/bin:/usr/bin:/bin',
+        'LANG': 'C',
+        'JDK21_HOME': '$path/jdk',
+        'SIGNING_STORE_PASSWORD': 'synthetic-store-password',
+        ...extra,
+      };
+
+  ProcessResult run(String executable, List<String> arguments,
+          {Map<String, String> extra = const {}}) =>
+      Process.runSync(executable, arguments,
+          workingDirectory: path,
+          environment: environment(extra),
+          includeParentEnvironment: false);
+
+  ProcessResult dryRun({Map<String, String> extra = const {}}) => run('bash',
+      ['Build.sh', '--type', 'prod', '--version', '9.9.9', '--dry-run'],
+      extra: extra);
+
+  void write(String relative, String contents) => File('$path/$relative')
+    ..parent.createSync(recursive: true)
+    ..writeAsStringSync(contents);
+
+  void dispose() => root.deleteSync(recursive: true);
+}
+
+const _buildFiles = [
+  'Build.sh',
+  'tool/check_app_artifacts.py',
+  'ios/Runner.xcodeproj/project.pbxproj',
+  'ios/Runner/Info.plist',
+  'ios/Runner/Runner.entitlements',
+];
+
+/// A retired key left in an old release environment must be ignored.
+const _retiredKey = {'MESHMAPPER_API_KEY': 'synthetic-retired-key-not-a-secret'};
+
+String _out(ProcessResult result) => '${result.stdout}\n${result.stderr}';
+
+/// The flutter build commands the dry run says the release would run.
+List<String> _plannedBuilds(String output) => output
+    .split('\n')
+    .map((line) => line.trim())
+    .where((line) => line.startsWith('flutter build '))
+    .toList();
+
+class _RetiredKey implements ServerKeyStore {
+  String? value;
+
+  @override
+  Future<RetiredKeyPresence> readRetiredDevKey() async => value == null
+      ? RetiredKeyPresence.absent
+      : value!.trim().isEmpty
+          ? RetiredKeyPresence.blank
+          : RetiredKeyPresence.nonblank;
+
+  @override
+  Future<void> deleteRetiredDevKey() async => value = null;
+}
+
+Map<String, Object?> _record({
+  required String channel,
+  required int nativeBuild,
+  required String sha,
+  String version = '1.5.0',
+}) =>
+    {
+      'format': 'meshmapper.app-release.v1',
+      'synthetic': false,
+      'environment': 'live',
+      'channel': channel,
+      'version': version,
+      'epoch': nativeBuild,
+      'app_version':
+          channel == 'stable' ? 'APP-$version' : 'APP-$nativeBuild',
+      'artifacts': [
+        {
+          'kind': 'apk',
+          'platform': 'android',
+          'file': 'MeshMapper-$nativeBuild.apk',
+          'sha256': sha,
+          'publisher': 'net.meshmapper.app',
+          'native_build': '$nativeBuild',
+          'signer': 'a' * 64,
+          'signer_source': 'apk_signature',
+          'scan': 'pass',
+        },
+      ],
+    };
+
+void main() {
+  group('release guards', () {
+    test('api_key_environment_absent: buildConfigurationValid == true', () {
+      final bed = _Bed(_buildFiles);
+      addTearDown(bed.dispose);
+      final result = bed.dryRun();
+      final buildConfigurationValid = result.exitCode == 0;
+      expect(buildConfigurationValid, isTrue, reason: _out(result));
+      expect(File('${bed.path}/.build_version').existsSync(), isFalse);
+      expect(File('${bed.path}/.last_build').existsSync(), isFalse);
+    });
+
+    test('all_build_paths: sharedAppKeyDefines == 0', () {
+      var sharedAppKeyDefines = 0;
+      var personalDefines = 0;
+      for (final path in _buildPaths) {
+        final text = File('$_repo/$path').readAsStringSync();
+        sharedAppKeyDefines += _sharedKeyDefine.allMatches(text).length;
+        sharedAppKeyDefines += _sharedKeyRead.allMatches(text).length;
+        personalDefines += _personalDefine.allMatches(text).length;
+      }
+
+      final bed = _Bed(_buildFiles);
+      addTearDown(bed.dispose);
+      final result = bed.dryRun(extra: _retiredKey);
+      final planned = _plannedBuilds(_out(result));
+      for (final command in planned) {
+        sharedAppKeyDefines += _sharedKeyDefine.allMatches(command).length;
+        personalDefines += _personalDefine.allMatches(command).length;
+        final names = RegExp(r'--dart-define="?([A-Z_]+)=')
+            .allMatches(command)
+            .map((m) => m.group(1))
+            .toSet();
+        expect(names, {'APP_VERSION'}, reason: command);
+      }
+
+      expect(sharedAppKeyDefines, 0);
+      expect(personalDefines, 0);
+      expect(result.exitCode, 0, reason: _out(result));
+      expect(_out(result), isNot(contains('synthetic-retired-key')));
+      expect(planned.map((c) => c.split(' ')[2]).toList(),
+          ['apk', 'appbundle', 'ipa']);
+    });
+
+    test('saved_dev_key_upgrade: effectiveServer == dev', () async {
+      ServerConfig.resetForTest();
+      addTearDown(ServerConfig.resetForTest);
+      final directory = await Directory.systemTemp.createTemp('rg_hive');
+      Hive.init(directory.path);
+      addTearDown(() async {
+        await Hive.close();
+        await directory.delete(recursive: true);
+      });
+      final preferences =
+          await Hive.openBox(ServerSettingsStore.preferencesBoxName);
+      await preferences.put('preferences', {'developerModeEnabled': true});
+      await preferences.put(ServerSettingsStore.settingsKey, {'dev': true});
+      final keys = _RetiredKey()..value = 'synthetic-retired-dev-key';
+
+      final settings = await ServerSettingsStore(keys: keys).applyAtStartup();
+      final effectiveServer = ServerConfig.environment;
+
+      expect(effectiveServer, ServerEnvironment.dev);
+      expect(settings.dev, isTrue);
+      expect(keys.value, isNull, reason: 'the saved key is retired');
+      expect(ServerConfig.apiKey, isEmpty);
+    });
+
+    test('delivered_beta_and_stable: uniqueReleaseMapping == true', () {
+      final bed = _Bed(_buildFiles);
+      addTearDown(bed.dispose);
+      bed.write('beta.json', jsonEncode(_record(
+          channel: 'beta', nativeBuild: 1797000001, sha: '1' * 64)));
+      bed.write('stable.json', jsonEncode(_record(
+          channel: 'stable', nativeBuild: 1797000002, sha: '2' * 64)));
+      // The beta artifact delivered again as the stable release.
+      bed.write('promoted.json', jsonEncode(_record(
+          channel: 'stable', nativeBuild: 1797000001, sha: '1' * 64)));
+
+      final separate = bed.run('python3', [
+        'tool/check_app_artifacts.py', 'manifest', '--environment', 'live',
+        '--confirm', 'apk', 'beta.json', 'stable.json',
+      ]);
+      expect(separate.exitCode, 0, reason: _out(separate));
+      final manifest = jsonDecode(separate.stdout as String) as Map;
+      final releases = (manifest['releases'] as List).cast<Map>();
+      final identities = {
+        for (final r in releases)
+          '${r['platform']}|${r['publisher']}|${r['signer']}|${r['native_build']}':
+              r['channel'],
+      };
+      final uniqueReleaseMapping = identities.length == releases.length;
+      expect(uniqueReleaseMapping, isTrue);
+      expect(identities.values.toSet(), {'beta', 'stable'});
+      expect(manifest['environment'], 'live');
+
+      final ambiguous = bed.run('python3', [
+        'tool/check_app_artifacts.py', 'manifest', '--environment', 'live',
+        '--confirm', 'apk', 'beta.json', 'promoted.json',
+      ]);
+      expect(ambiguous.exitCode, isNot(0), reason: _out(ambiguous));
+      expect(ambiguous.stdout, isNot(contains('"releases"')));
+    });
+  });
+
+  group('official build guards', () {
+    test('an official iOS release carries the App Attest environment', () {
+      final project = File('$_repo/ios/Runner.xcodeproj/project.pbxproj')
+          .readAsStringSync();
+      expect(
+          RegExp(r'APP_ATTEST_ENVIRONMENT = production;')
+              .allMatches(project)
+              .length,
+          2,
+          reason: 'Release and Profile of the Runner');
+
+      final bed = _Bed(_buildFiles);
+      addTearDown(bed.dispose);
+      final stripped = project.replaceAll(
+          RegExp(r'^\s*APP_ATTEST_ENVIRONMENT = production;\n',
+              multiLine: true),
+          '');
+      bed.write('ios/Runner.xcodeproj/project.pbxproj', stripped);
+      final refused = bed.dryRun(extra: _retiredKey);
+      expect(refused.exitCode, isNot(0), reason: _out(refused));
+      expect(_out(refused), contains('APP_ATTEST_ENVIRONMENT'));
+
+      bed.write('Runner.app/Info.plist', '<?xml version="1.0"?>\n'
+          '<plist version="1.0"><dict>'
+          '<key>CFBundleIdentifier</key><string>net.meshmapper.app</string>'
+          '</dict></plist>\n');
+      final scanned = bed.run('python3', [
+        'tool/check_app_artifacts.py', 'scan', '--official', 'Runner.app',
+      ]);
+      expect(scanned.exitCode, isNot(0), reason: _out(scanned));
+      expect(_out(scanned), contains('app-attest'));
+    });
+
+    test('a store build never carries the personal signing switch', () {
+      final bed = _Bed(_buildFiles);
+      addTearDown(bed.dispose);
+      for (final extra in [
+        {'PERSONAL_CLIENT': 'true'},
+        {'DART_DEFINES': base64.encode(utf8.encode('PERSONAL_CLIENT=true'))},
+      ]) {
+        final refused = bed.dryRun(extra: {..._retiredKey, ...extra});
+        expect(refused.exitCode, isNot(0), reason: _out(refused));
+      }
+
+      bed.write('fixture/config.txt',
+          'DART_DEFINES=${base64.encode(utf8.encode('PERSONAL_CLIENT=true'))}');
+      final scanned = bed.run('python3', [
+        'tool/check_app_artifacts.py', 'scan', 'fixture',
+      ]);
+      expect(scanned.exitCode, isNot(0), reason: _out(scanned));
+      expect(_out(scanned), contains('personal-define'));
+    });
+
+    test('the artifact scanner passes its own self-test', () {
+      final bed = _Bed(_buildFiles);
+      addTearDown(bed.dispose);
+      final result =
+          bed.run('python3', ['tool/check_app_artifacts.py', '--self-test']);
+      expect(result.exitCode, 0, reason: _out(result));
+    });
+  });
+
+  group('release tools follow the build record', () {
+    test('TestFlight notes default to the native build, not the API epoch',
+        () {
+      final bed = _Bed(['set_whats_new.sh']);
+      addTearDown(bed.dispose);
+      bed.write('.last_build',
+          'EPOCH=1797000000\nNATIVE_BUILD=1797000123\nCHANNEL=beta\n');
+      bed.write('notes.txt', 'Synthetic notes.\n');
+      final result =
+          bed.run('bash', ['set_whats_new.sh', '--notes-file', 'notes.txt']);
+      expect(result.exitCode, isNot(0), reason: 'no store credentials');
+      expect(_out(result), contains('Build number: 1797000123'));
+      expect(_out(result), contains('ASC_KEY_ID'));
+    });
+
+    test('the iOS upload refuses an archive without App Attest first', () {
+      final bed = _Bed(['upload_ios.sh', 'tool/check_app_artifacts.py']);
+      addTearDown(bed.dispose);
+      bed.write(
+          'Runner.xcarchive/Products/Applications/Runner.app/Info.plist',
+          '<?xml version="1.0"?>\n<plist version="1.0"><dict>'
+              '<key>CFBundleIdentifier</key><string>net.meshmapper.app</string>'
+              '</dict></plist>\n');
+      final result = bed.run('bash', ['upload_ios.sh', 'Runner.xcarchive']);
+      expect(result.exitCode, isNot(0));
+      expect(_out(result), contains('app-attest'));
+      expect(_out(result), isNot(contains('ASC_KEY_ID')),
+          reason: 'the archive is refused before credentials are read');
+    });
+  });
+}

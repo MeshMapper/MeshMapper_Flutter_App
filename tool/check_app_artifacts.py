@@ -1,0 +1,847 @@
+#!/usr/bin/env python3
+"""Inspect MeshMapper release artifacts and write their release records.
+
+Mobile builds carry no shared App key and no locally generated radio tag
+path. This tool checks that in the artifacts themselves and describes each
+build in a versioned release record that the Server's release import reads.
+
+  scan      inspect APK, AAB, IPA, xcarchive, .app or plain folders offline.
+            Fails on a shared-key build define, the personal signing switch,
+            the retired radio tag encoder, any value from --secrets-file in
+            raw, UTF-16, base64 or hex form, and (with --official) an iOS app
+            without production App Attest. A match is reported by rule and
+            location only. The matched bytes are never printed.
+  project   check that the iOS project gives every official configuration the
+            production App Attest environment (Build.sh runs this first).
+  record    write the release record of one build: platform, publisher or App
+            ID, actual signer set where the artifact proves it, channel,
+            native build, stable version, API epoch, artifact digest, scan
+            verdict and verification environment.
+  manifest  turn reviewed release records into the Server import manifest
+            (php bin/app_release_import.php releases FILE). Only delivery
+            signers confirmed on the command line are included, and one build
+            identity can never map to two channels.
+
+Usage:
+  tool/check_app_artifacts.py scan [--official] [--secrets-file FILE] PATH...
+  tool/check_app_artifacts.py project ios/Runner.xcodeproj/project.pbxproj
+  tool/check_app_artifacts.py record --channel beta|stable --version X.Y.Z \\
+      --epoch SECONDS --native-build N [--apk P] [--aab P] [--ipa P] --out FILE
+  tool/check_app_artifacts.py manifest --environment live|dev \\
+      [--confirm apk] [--confirm aab=DIGESTS] [--confirm ipa[=APP_ID]] RECORD...
+  tool/check_app_artifacts.py --self-test
+
+Python 3 standard library only. Nothing here opens a network connection.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import contextlib
+import hashlib
+import io
+import json
+import os
+import plistlib
+import re
+import struct
+import sys
+import tempfile
+import zipfile
+
+RECORD_FORMAT = 'meshmapper.app-release.v1'
+PACKAGE = 'net.meshmapper.app'
+CHANNELS = {'android': ('stable', 'beta', 'dev'), 'ios': ('stable', 'beta')}
+ARCHIVE_SUFFIXES = ('.apk', '.aab', '.ipa', '.zip', '.jar', '.aar', '.apks')
+MAX_DEPTH = 3
+MIN_SECRET = 8
+
+# A Flutter build passes each --dart-define to the native build as one
+# base64 value, so a define that leaked into configuration starts with the
+# encoding of its own name.
+def _define_needles(name: str) -> list[bytes]:
+    raw = name.encode('ascii') + b'='
+    prefix = base64.b64encode(raw)[: (len(raw) * 4) // 3]
+    return [raw, prefix]
+
+
+RULES = [
+    ('shared-key-define', _define_needles('API_KEY') + [b'MESHMAPPER_API_KEY']),
+    ('personal-define', [b'PERSONAL_CLIENT'] + _define_needles('PERSONAL_CLIENT')[1:]),
+    ('wire-codec', [b'WireTagCodec', b'wireTagEncode', b'wireTagDecode']),
+]
+
+
+class ToolError(Exception):
+    """A user-facing failure. main() prints it and exits 2."""
+
+
+# ---------------------------------------------------------------------------
+# Reading artifacts
+# ---------------------------------------------------------------------------
+
+def _is_archive(name: str) -> bool:
+    return name.lower().endswith(ARCHIVE_SUFFIXES)
+
+
+def iter_members(path: str):
+    """(member name, bytes) for every file inside path, opening nested
+    archives. Symbolic links are not followed."""
+    if os.path.isdir(path):
+        for root, dirs, files in os.walk(path, followlinks=False):
+            dirs.sort()
+            for name in sorted(files):
+                full = os.path.join(root, name)
+                if os.path.islink(full):
+                    continue
+                rel = os.path.relpath(full, path)
+                with open(full, 'rb') as fh:
+                    data = fh.read()
+                yield from _expand(rel, data, 1)
+        return
+    with open(path, 'rb') as fh:
+        data = fh.read()
+    if zipfile.is_zipfile(io.BytesIO(data)):
+        yield from _zip_members('', data, 1)
+    else:
+        yield os.path.basename(path), data
+
+
+def _expand(name: str, data: bytes, depth: int):
+    yield name, data
+    if depth <= MAX_DEPTH and _is_archive(name) and zipfile.is_zipfile(io.BytesIO(data)):
+        yield from _zip_members(name + '!', data, depth + 1)
+
+
+def _zip_members(prefix: str, data: bytes, depth: int):
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for info in archive.infolist():
+            if info.is_dir():
+                continue
+            yield from _expand(prefix + info.filename, archive.read(info), depth)
+
+
+def sha256_file(path: str) -> str:
+    if os.path.isdir(path):
+        digest = hashlib.sha256()
+        for name, data in iter_members(path):
+            digest.update(name.encode('utf-8') + b'\0' + hashlib.sha256(data).digest())
+        return digest.hexdigest()
+    digest = hashlib.sha256()
+    with open(path, 'rb') as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Secret values
+# ---------------------------------------------------------------------------
+
+def read_secrets(path: str | None) -> list[bytes]:
+    """Values to look for. The file holds one value per line and is never
+    echoed. Values shorter than MIN_SECRET bytes would match by chance."""
+    if not path:
+        return []
+    with open(path, 'rb') as fh:
+        values = [line.strip() for line in fh.read().splitlines()]
+    values = [v for v in values if v and not v.startswith(b'#')]
+    if any(len(v) < MIN_SECRET for v in values):
+        raise ToolError(f'Every value in the secrets file needs at least {MIN_SECRET} bytes.')
+    return values
+
+
+def secret_needles(value: bytes) -> list[tuple[str, bytes]]:
+    """Encodings of value that survive any surrounding bytes."""
+    needles = [('raw', value), ('utf-16', value.decode('utf-8', 'replace').encode('utf-16-le')),
+               ('hex', value.hex().encode('ascii')), ('hex', value.hex().upper().encode('ascii'))]
+    for shift in range(3):
+        encoded = base64.b64encode(b'\0' * shift + value)
+        start = -(-shift * 4 // 3)
+        body = encoded[start:len(encoded) - 4]
+        if len(body) >= MIN_SECRET:
+            needles.append(('base64', body))
+            needles.append(('base64', body.replace(b'+', b'-').replace(b'/', b'_')))
+    return needles
+
+
+# ---------------------------------------------------------------------------
+# scan
+# ---------------------------------------------------------------------------
+
+APP_PLIST = re.compile(r'(?:^|[/!])([^/!]+)\.app/Info\.plist$')
+ATTEST_ENTITLEMENT = re.compile(
+    rb'<key>com\.apple\.developer\.devicecheck\.appattest-environment</key>\s*<string>([^<]*)</string>')
+
+
+def _main_app_plist(name: str, data: bytes):
+    """The parsed Info.plist of the MeshMapper app itself, or None for
+    extensions, the watch app and frameworks."""
+    match = APP_PLIST.search(name)
+    if not match:
+        return None
+    depth = name[:match.start(1)].count('.app/')
+    if depth:
+        return None
+    try:
+        plist = plistlib.loads(data)
+    except Exception:
+        return None
+    if plist.get('CFBundleIdentifier') != PACKAGE:
+        return None
+    return plist
+
+
+def scan(path: str, secrets: list[bytes], official: bool) -> dict:
+    findings: list[tuple[str, str]] = []
+    notes: list[str] = []
+    needles = [(index, kind, needle) for index, value in enumerate(secrets, 1)
+               for kind, needle in secret_needles(value)]
+    app_plists: dict[str, dict] = {}
+    executables: dict[str, bytes] = {}
+    names = []
+    for name, data in iter_members(path):
+        names.append(name)
+        for rule, patterns in RULES:
+            if any(p in data for p in patterns):
+                findings.append((rule, name))
+        for index, kind, needle in needles:
+            if needle in data:
+                findings.append((f'secret-value #{index} ({kind})', name))
+                break
+        plist = _main_app_plist(name, data)
+        if plist is not None:
+            app_plists[name] = plist
+        if name.endswith('.app/Runner'):
+            executables[name] = data
+    ios = bool(app_plists) or path.rstrip('/').endswith(('.ipa', '.xcarchive', '.app')) or any(
+        n.startswith('Payload/') for n in names)
+    if official and ios:
+        if not app_plists:
+            findings.append(('app-attest: no MeshMapper Info.plist', os.path.basename(path)))
+        for name, plist in sorted(app_plists.items()):
+            mode = plist.get('AppAttestEnvironment')
+            if mode != 'production':
+                findings.append(('app-attest: AppAttestEnvironment is not production', name))
+            runner = executables.get(name[:-len('Info.plist')] + 'Runner', b'')
+            entitlement = ATTEST_ENTITLEMENT.search(runner) if runner else None
+            if entitlement is None:
+                notes.append('no signed App Attest entitlement found (unsigned build)')
+            elif entitlement.group(1) != b'production':
+                findings.append(('app-attest: signed entitlement is not production', name))
+    return {'path': path, 'sha256': sha256_file(path), 'findings': findings, 'notes': notes,
+            'ios': ios, 'plists': app_plists}
+
+
+def report(result: dict, out=None) -> bool:
+    out = out or sys.stdout
+    verdict = 'FAIL' if result['findings'] else 'PASS'
+    print(f"{verdict} {os.path.basename(result['path'].rstrip('/'))} sha256={result['sha256']}", file=out)
+    for rule, member in result['findings']:
+        print(f'  rule={rule} member={member}', file=out)
+    for note in sorted(set(result['notes'])):
+        print(f'  note: {note}', file=out)
+    return not result['findings']
+
+
+def cmd_scan(args) -> int:
+    secrets = read_secrets(args.secrets_file or os.environ.get('MESHMAPPER_SCAN_SECRETS_FILE'))
+    ok = True
+    for path in args.paths:
+        if not os.path.exists(path):
+            raise ToolError(f'Not found: {path}')
+        ok = report(scan(path, secrets, args.official)) and ok
+    return 0 if ok else 1
+
+
+# ---------------------------------------------------------------------------
+# project
+# ---------------------------------------------------------------------------
+
+def check_project(text: str) -> list[str]:
+    """Problems with the official iOS configurations, empty when fine."""
+    problems = []
+    blocks = re.findall(r'isa = XCBuildConfiguration;.*?buildSettings = \{(.*?)\n\t\t\t\};\s*name = (\w+);',
+                        text, re.S)
+    runner = [(settings, name) for settings, name in blocks
+              if 'INFOPLIST_FILE = Runner/Info.plist;' in settings]
+    official = [(settings, name) for settings, name in runner if name in ('Release', 'Profile')]
+    if not any(name == 'Release' for _, name in official):
+        problems.append('no Release configuration for the Runner target')
+    for settings, name in official:
+        if not re.search(r'^\s*APP_ATTEST_ENVIRONMENT = production;$', settings, re.M):
+            problems.append(f'Runner {name} does not set APP_ATTEST_ENVIRONMENT = production')
+        if 'CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;' not in settings:
+            problems.append(f'Runner {name} does not use Runner/Runner.entitlements')
+    return problems
+
+
+def cmd_project(args) -> int:
+    with open(args.pbxproj, encoding='utf-8') as fh:
+        problems = check_project(fh.read())
+    base = os.path.dirname(os.path.dirname(os.path.abspath(args.pbxproj)))
+    for rel, needle in (('Runner/Info.plist', '<key>AppAttestEnvironment</key>'),
+                        ('Runner/Runner.entitlements',
+                         '<key>com.apple.developer.devicecheck.appattest-environment</key>')):
+        path = os.path.join(base, rel)
+        try:
+            with open(path, encoding='utf-8') as fh:
+                text = fh.read()
+        except OSError:
+            problems.append(f'{rel} is missing')
+            continue
+        if not re.search(re.escape(needle) + r'\s*<string>\$\(APP_ATTEST_ENVIRONMENT\)</string>', text):
+            problems.append(f'{rel} does not take APP_ATTEST_ENVIRONMENT')
+    for problem in problems:
+        print(f'Error: {problem}', file=sys.stderr)
+    if problems:
+        print('An official iOS build without production App Attest would offer account '
+              'approval to every user. Fix APP_ATTEST_ENVIRONMENT before building.', file=sys.stderr)
+        return 1
+    print('iOS project: Release and Profile use production App Attest.')
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Android signer
+# ---------------------------------------------------------------------------
+
+APK_SIG_MAGIC = b'APK Sig Block 42'
+SIGNATURE_SCHEMES = (0xF05368C0, 0x7109871A)  # v3 first, then v2
+
+
+def _prefixed(buf: bytes, offset: int) -> tuple[bytes, int]:
+    if offset + 4 > len(buf):
+        raise ValueError('truncated length prefix')
+    (size,) = struct.unpack_from('<I', buf, offset)
+    end = offset + 4 + size
+    if end > len(buf):
+        raise ValueError('truncated value')
+    return buf[offset + 4:end], end
+
+
+def _sequence(buf: bytes) -> list[bytes]:
+    items, offset = [], 0
+    while offset < len(buf):
+        item, offset = _prefixed(buf, offset)
+        items.append(item)
+    return items
+
+
+def apk_signer_set(data: bytes) -> str:
+    """Sorted, comma-separated SHA-256 digests of the signing certificates in
+    the APK Signature Scheme v3 (or v2) block. This is what Android key
+    attestation reports for the installed app. Raises ValueError without one."""
+    eocd = data.rfind(b'PK\x05\x06', max(0, len(data) - 65557))
+    if eocd < 0:
+        raise ValueError('not a zip file')
+    (cd_offset,) = struct.unpack_from('<I', data, eocd + 16)
+    if data[cd_offset - 16:cd_offset] != APK_SIG_MAGIC:
+        raise ValueError('no APK signing block')
+    (size,) = struct.unpack_from('<Q', data, cd_offset - 24)
+    start = cd_offset - size - 8
+    pairs = data[start + 8:cd_offset - 24]
+    blocks, offset = {}, 0
+    while offset < len(pairs):
+        (length,) = struct.unpack_from('<Q', pairs, offset)
+        (block_id,) = struct.unpack_from('<I', pairs, offset + 8)
+        blocks[block_id] = pairs[offset + 12:offset + 8 + length]
+        offset += 8 + length
+    for scheme in SIGNATURE_SCHEMES:
+        if scheme not in blocks:
+            continue
+        signers, _ = _prefixed(blocks[scheme], 0)
+        digests = set()
+        for signer in _sequence(signers):
+            signed, _ = _prefixed(signer, 0)
+            _digests, offset = _prefixed(signed, 0)
+            certificates, _ = _prefixed(signed, offset)
+            chain = _sequence(certificates)
+            if not chain:
+                raise ValueError('signer without certificate')
+            digests.add(hashlib.sha256(chain[0]).hexdigest())
+        if digests:
+            return ','.join(sorted(digests))
+    raise ValueError('no v2 or v3 APK signature')
+
+
+# ---------------------------------------------------------------------------
+# record
+# ---------------------------------------------------------------------------
+
+def _version(value: str) -> str:
+    if not re.fullmatch(r'(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}', value or ''):
+        raise ToolError('--version must be X.Y.Z')
+    return value
+
+
+def _epoch(value) -> int:
+    if not re.fullmatch(r'[1-9][0-9]{9}', str(value)):
+        raise ToolError('The API epoch must be Unix seconds (10 digits)')
+    return int(value)
+
+
+def _native_build(platform: str, value) -> str:
+    value = str(value)
+    if platform == 'android' and not (re.fullmatch(r'[1-9][0-9]{0,9}', value) and int(value) <= 2100000000):
+        raise ToolError('The Android versionCode must be a positive integer up to 2100000000')
+    if platform == 'ios' and not re.fullmatch(r'[0-9]{1,16}(\.[0-9]{1,16}){0,2}', value):
+        raise ToolError('The iOS build number must be one to three dot-separated numbers')
+    return value
+
+
+def _ios_identity(path: str) -> tuple[dict, str | None]:
+    plist, team = None, None
+    for name, data in iter_members(path):
+        found = _main_app_plist(name, data)
+        if found is not None:
+            plist = found
+        if name.endswith('.app/embedded.mobileprovision') and name.count('.app/') == 1:
+            match = re.search(rb'<key>TeamIdentifier</key>\s*<array>\s*<string>([A-Z0-9]{10})</string>', data)
+            team = match.group(1).decode('ascii') if match else None
+    if plist is None:
+        raise ToolError(f'{path} holds no MeshMapper Info.plist')
+    return plist, team
+
+
+def artifact_entry(kind: str, path: str, native_build: str, team: str | None, secrets: list[bytes]) -> dict:
+    if not os.path.exists(path):
+        raise ToolError(f'Not found: {path}')
+    result = scan(path, secrets, official=True)
+    entry = {'kind': kind, 'file': os.path.basename(path.rstrip('/')), 'sha256': result['sha256'],
+             'scan': 'fail' if result['findings'] else 'pass'}
+    if kind in ('apk', 'aab'):
+        entry.update(platform='android', publisher=PACKAGE,
+                     native_build=_native_build('android', native_build))
+        with open(path, 'rb') as fh:
+            data = fh.read()
+        if kind == 'apk':
+            try:
+                entry.update(signer=apk_signer_set(data), signer_source='apk_signature')
+            except ValueError as exc:
+                raise ToolError(f'{path}: {exc}')
+        else:
+            with zipfile.ZipFile(io.BytesIO(data)) as bundle:
+                signed = any(re.fullmatch(r'META-INF/[^/]+\.(RSA|EC|DSA)', n) for n in bundle.namelist())
+            # Play re-signs what it delivers. The upload key is the publisher's,
+            # not the certificate installed phones report.
+            entry.update(signer=None, signer_source='play_app_signing',
+                         upload_signature='present' if signed else 'absent')
+    else:
+        plist, signed_team = _ios_identity(path)
+        if str(plist.get('CFBundleVersion')) != str(native_build):
+            raise ToolError(f"{path}: CFBundleVersion {plist.get('CFBundleVersion')} is not {native_build}")
+        if signed_team and team and signed_team != team:
+            raise ToolError(f'{path}: signed for team {signed_team}, expected {team}')
+        team = signed_team or team
+        mode = plist.get('AppAttestEnvironment')
+        entry.update(platform='ios', native_build=_native_build('ios', native_build),
+                     publisher=f'{team}.{PACKAGE}' if team else None,
+                     app_id_source='provisioning_profile' if signed_team else 'build_settings',
+                     signer=f'appattest:{mode}' if mode in ('production', 'development') else None,
+                     signer_source='app_attest_environment',
+                     app_attest_environment=mode)
+    return entry
+
+
+def cmd_record(args) -> int:
+    if not (args.apk or args.aab or args.ipa):
+        raise ToolError('Name at least one of --apk, --aab or --ipa')
+    channel = args.channel
+    if args.ipa and channel not in CHANNELS['ios']:
+        raise ToolError(f'iOS has no {channel} channel')
+    secrets = read_secrets(args.secrets_file)
+    record = {
+        'format': RECORD_FORMAT,
+        'synthetic': bool(args.synthetic),
+        'environment': args.environment,
+        'channel': channel,
+        'version': _version(args.version),
+        'epoch': _epoch(args.epoch),
+        'app_version': f'APP-{args.version}' if channel == 'stable' else f'APP-{args.epoch}',
+        'git_commit': args.git_commit,
+        'artifacts': [artifact_entry(kind, path, args.native_build, args.ios_team, secrets)
+                      for kind, path in (('apk', args.apk), ('aab', args.aab), ('ipa', args.ipa)) if path],
+    }
+    with open(args.out, 'w', encoding='utf-8') as fh:
+        json.dump(record, fh, indent=2, sort_keys=True)
+        fh.write('\n')
+    failed = [a['file'] for a in record['artifacts'] if a['scan'] != 'pass']
+    print(f'Release record: {args.out}')
+    for artifact in record['artifacts']:
+        signer = artifact['signer'] or f"pending ({artifact['signer_source']})"
+        print(f"  {artifact['kind']} {artifact['file']} sha256={artifact['sha256']} "
+              f"scan={artifact['scan']} signer={signer}")
+    if failed:
+        print(f"Error: the scan failed for {', '.join(failed)}", file=sys.stderr)
+        return 1
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# manifest
+# ---------------------------------------------------------------------------
+
+def _load_record(path: str) -> dict:
+    try:
+        with open(path, encoding='utf-8') as fh:
+            record = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise ToolError(f'{path}: unreadable release record ({exc.__class__.__name__})')
+    if not isinstance(record, dict) or record.get('format') != RECORD_FORMAT:
+        raise ToolError(f'{path}: not a {RECORD_FORMAT} record')
+    if record.get('synthetic') is not False:
+        raise ToolError(f'{path}: a synthetic build is never a release')
+    return record
+
+
+def _confirmations(values: list[str]) -> dict:
+    confirmed = {}
+    for value in values or []:
+        kind, _, detail = value.partition('=')
+        if kind not in ('apk', 'aab', 'ipa') or kind in confirmed:
+            raise ToolError(f'Unknown or repeated --confirm {kind}')
+        if kind == 'apk' and detail:
+            raise ToolError('--confirm apk takes no value: the APK names its own signer')
+        if kind == 'aab':
+            digests = sorted({d.strip().lower().replace(':', '') for d in detail.split(',') if d.strip()})
+            if not digests or not all(re.fullmatch(r'[a-f0-9]{64}', d) for d in digests):
+                raise ToolError('--confirm aab=DIGESTS needs the Play app signing SHA-256 digests')
+            detail = ','.join(digests)
+        if kind == 'ipa' and detail and not re.fullmatch(r'[A-Z0-9]{10}\.' + re.escape(PACKAGE), detail):
+            raise ToolError('--confirm ipa=APP_ID needs TEAMID.net.meshmapper.app')
+        confirmed[kind] = detail
+    return confirmed
+
+
+def build_manifest(paths: list[str], environment: str, confirm: list[str]) -> tuple[dict, list[str]]:
+    confirmed = _confirmations(confirm)
+    releases: dict[tuple, dict] = {}
+    channel_of_artifact: dict[str, str] = {}
+    pending = []
+    for path in paths:
+        record = _load_record(path)
+        if record.get('environment') != environment:
+            raise ToolError(f'{path}: recorded for {record.get("environment")}, not {environment}')
+        version, epoch = _version(record.get('version')), _epoch(record.get('epoch'))
+        for artifact in record.get('artifacts') or []:
+            kind, platform, channel = artifact.get('kind'), artifact.get('platform'), record.get('channel')
+            if channel not in CHANNELS.get(platform, ()):
+                raise ToolError(f'{path}: {platform} has no {channel} channel')
+            if artifact.get('scan') != 'pass':
+                raise ToolError(f"{path}: {artifact.get('file')} did not pass the artifact scan")
+            sha = artifact.get('sha256')
+            if channel_of_artifact.setdefault(sha, channel) != channel:
+                raise ToolError(f"{artifact.get('file')} is recorded for two channels. Build a separate "
+                                'stable release, or register only the exact artifact being promoted.')
+            if kind not in confirmed:
+                pending.append(f"{artifact.get('file')} ({kind}): delivery not confirmed")
+                continue
+            signer, publisher = artifact.get('signer'), artifact.get('publisher')
+            if kind == 'aab':
+                signer = confirmed['aab']
+            if kind == 'ipa' and confirmed['ipa']:
+                if publisher and publisher != confirmed['ipa']:
+                    raise ToolError(f"{artifact.get('file')}: App ID {publisher} is not {confirmed['ipa']}")
+                publisher = confirmed['ipa']
+            if not signer or not publisher:
+                raise ToolError(f"{artifact.get('file')}: signer or App ID unknown")
+            row = {'platform': platform, 'publisher': publisher, 'signer': signer,
+                   'native_build': _native_build(platform, artifact.get('native_build')),
+                   'channel': channel, 'version': version, 'epoch': epoch}
+            identity = (platform, publisher, signer, row['native_build'])
+            if releases.setdefault(identity, row) != row:
+                raise ToolError(f'{platform} build {row["native_build"]} maps to two releases. One signed '
+                                'build identity needs exactly one channel, version and epoch.')
+    if not releases:
+        raise ToolError('No confirmed release to import')
+    rows = [releases[key] for key in sorted(releases)]
+    return {'environment': environment, 'releases': rows}, pending
+
+
+def cmd_manifest(args) -> int:
+    manifest, pending = build_manifest(args.records, args.environment, args.confirm)
+    text = json.dumps(manifest, indent=2) + '\n'
+    if args.out:
+        with open(args.out, 'w', encoding='utf-8') as fh:
+            fh.write(text)
+    else:
+        sys.stdout.write(text)
+    for line in pending:
+        print(f'Not included: {line}', file=sys.stderr)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# self-test
+# ---------------------------------------------------------------------------
+
+def _zip(path: str, members: dict[str, bytes]) -> str:
+    with zipfile.ZipFile(path, 'w') as archive:
+        for name, data in members.items():
+            archive.writestr(name, data)
+    return path
+
+
+def _signed_apk(path: str, certificates: list[bytes]) -> str:
+    """A zip with an APK Signature Scheme v2 block naming the certificates."""
+    def prefixed(item: bytes) -> bytes:
+        return struct.pack('<I', len(item)) + item
+
+    signers = b''
+    for cert in certificates:
+        signed = prefixed(b'') + prefixed(prefixed(cert)) + prefixed(b'')
+        signers += prefixed(prefixed(signed) + prefixed(b'') + prefixed(b''))
+    value = prefixed(signers)
+    pair = struct.pack('<QI', len(value) + 4, 0x7109871A) + value
+    size = len(pair) + 24
+    block = struct.pack('<Q', size) + pair + struct.pack('<Q', size) + APK_SIG_MAGIC
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, 'w') as archive:
+        archive.writestr('AndroidManifest.xml', b'\x03\x00\x08\x00synthetic')
+        archive.writestr('lib/arm64-v8a/libapp.so', b'\x7fELF synthetic snapshot X-API-Key')
+    data = raw.getvalue()
+    eocd = data.rfind(b'PK\x05\x06')
+    (cd_offset,) = struct.unpack_from('<I', data, eocd + 16)
+    out = data[:cd_offset] + block + data[cd_offset:eocd + 16] + struct.pack(
+        '<I', cd_offset + len(block)) + data[eocd + 20:]
+    with open(path, 'wb') as fh:
+        fh.write(out)
+    return path
+
+
+def _plist(environment: str | None, build: str = '1797000001') -> bytes:
+    values = {'CFBundleIdentifier': PACKAGE, 'CFBundleVersion': build}
+    if environment is not None:
+        values['AppAttestEnvironment'] = environment
+    return plistlib.dumps(values, fmt=plistlib.FMT_BINARY)
+
+
+def _captured(fn, *args) -> tuple[int, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            code = fn(*args)
+        except ToolError as exc:
+            print(f'Error: {exc}', file=err)
+            code = 2
+    return code, out.getvalue() + err.getvalue()
+
+
+def self_test() -> int:
+    checks = []
+
+    def check(name: str, condition: bool) -> None:
+        checks.append((name, bool(condition)))
+
+    parser = build_parser()
+    marker = ('MM-SCANNER-FIXTURE-NOT-A-SECRET-' + os.urandom(6).hex()).encode('ascii')
+    with tempfile.TemporaryDirectory(prefix='artifact-selftest-') as tmp:
+        def path(name: str) -> str:
+            return os.path.join(tmp, name)
+
+        secrets = path('secrets.txt')
+        with open(secrets, 'wb') as fh:
+            fh.write(b'# synthetic values only\n' + marker + b'\n')
+
+        def run(*argv: str) -> tuple[int, str]:
+            args = parser.parse_args(list(argv))
+            return _captured(args.handler, args)
+
+        clean = _signed_apk(path('clean.apk'), [b'synthetic-certificate-one'])
+        code, out = run('scan', '--secrets-file', secrets, clean)
+        check('clean APK passes', code == 0 and out.startswith('PASS clean.apk'))
+
+        define = base64.b64encode(b'API_KEY=' + marker)
+        fixture = _zip(path('scanner-fixture-NOT-A-SECRET.apk'), {
+            'assets/flutter_assets/fixture.txt': b'DART_DEFINES=' + define,
+            'lib/arm64-v8a/libapp.so': b'\x7fELF ' + marker,
+        })
+        code, out = run('scan', '--secrets-file', secrets, fixture)
+        check('marked fixture fails', code == 1 and 'FAIL scanner-fixture' in out)
+        check('marked fixture names the define rule', 'rule=shared-key-define' in out)
+        check('marked fixture names the secret value', 'rule=secret-value #1 (raw)' in out)
+        leaked = [marker, define, marker.hex().encode('ascii'), base64.b64encode(marker)[:-4]]
+        check('a match is never printed', not any(n.decode('ascii') in out for n in leaked))
+
+        app = 'Payload/Runner.app/'
+        nested = _zip(path('nested.zip'), {})
+        inner = io.BytesIO()
+        with zipfile.ZipFile(inner, 'w') as archive:
+            archive.writestr(app + 'Info.plist', _plist('production'))
+            archive.writestr(app + 'Frameworks/App.framework/App',
+                             b'\xcf\xfa' + marker.decode('ascii').encode('utf-16-le'))
+        _zip(nested, {'MeshMapper.ipa': inner.getvalue()})
+        code, out = run('scan', '--secrets-file', secrets, nested)
+        check('a UTF-16 value inside a nested IPA fails', code == 1 and '(utf-16)' in out)
+        check('the nested member is named', 'MeshMapper.ipa!Payload/Runner.app/Frameworks' in out)
+        check('the UTF-16 match is never printed',
+              marker.decode('ascii').encode('utf-16-le').decode('latin-1') not in out)
+
+        for name, mode, expected in (('attest-missing.ipa', None, 1), ('attest-dev.ipa', 'development', 1),
+                                     ('attest-unexpanded.ipa', '$(APP_ATTEST_ENVIRONMENT)', 1),
+                                     ('attest-production.ipa', 'production', 0)):
+            ipa = _zip(path(name), {app + 'Info.plist': _plist(mode),
+                                    'Payload/Runner.app/PlugIns/Intents.appex/Info.plist': _plist(None),
+                                    app + 'Runner': b'\xcf\xfa unsigned'})
+            code, out = run('scan', '--official', ipa)
+            check(f'official {name} exits {expected}', code == expected)
+            if expected:
+                check(f'official {name} names App Attest', 'rule=app-attest' in out)
+        signed = _zip(path('attest-signed-dev.ipa'), {
+            app + 'Info.plist': _plist('production'),
+            app + 'Runner': b'<key>com.apple.developer.devicecheck.appattest-environment</key>'
+                            b'<string>development</string>'})
+        code, out = run('scan', '--official', signed)
+        check('a signed development entitlement fails', code == 1 and 'signed entitlement' in out)
+        code, out = run('scan', path('attest-missing.ipa'))
+        check('App Attest is checked only for official builds', code == 0)
+
+        personal = _zip(path('personal.apk'), {
+            'res/raw/config': b'DART_DEFINES=' + base64.b64encode(b'PERSONAL_CLIENT=true')})
+        code, out = run('scan', personal)
+        check('a personal signing define fails', code == 1 and 'rule=personal-define' in out)
+        codec = _zip(path('codec.apk'), {'lib/arm64-v8a/libapp.so': b'\x7fELF WireTagCodec'})
+        code, out = run('scan', codec)
+        check('the retired radio tag encoder fails', code == 1 and 'rule=wire-codec' in out)
+
+        short = path('short.txt')
+        with open(short, 'w', encoding='utf-8') as fh:
+            fh.write('abc\n')
+        code, out = run('scan', '--secrets-file', short, clean)
+        check('a short secret is refused', code == 2)
+
+        certs = [b'synthetic-certificate-two', b'synthetic-certificate-one']
+        multi = _signed_apk(path('multi.apk'), certs)
+        with open(multi, 'rb') as fh:
+            signer = apk_signer_set(fh.read())
+        expected_signer = ','.join(sorted(hashlib.sha256(c).hexdigest() for c in certs))
+        check('the APK signer set is sorted SHA-256 digests', signer == expected_signer)
+
+        ipa = _zip(path('MeshMapper-1797000001.ipa'), {app + 'Info.plist': _plist('production')})
+        aab = _zip(path('MeshMapper-1797000001.aab'), {'base/manifest/AndroidManifest.xml': b'x',
+                                                       'META-INF/UPLOAD.RSA': b'synthetic'})
+        record = path('beta.json')
+        code, out = run('record', '--channel', 'beta', '--version', '1.5.0', '--epoch', '1797000001',
+                        '--native-build', '1797000001', '--ios-team', 'ABCDE12345', '--apk', clean,
+                        '--aab', aab, '--ipa', ipa, '--synthetic', '--out', record)
+        check('record succeeds', code == 0)
+        with open(record, encoding='utf-8') as fh:
+            beta = json.load(fh)
+        kinds = {a['kind']: a for a in beta['artifacts']}
+        check('record keeps the API epoch in seconds', beta['epoch'] == 1797000001
+              and beta['app_version'] == 'APP-1797000001')
+        check('record has the APK signer', kinds['apk']['signer'] == hashlib.sha256(
+            b'synthetic-certificate-one').hexdigest())
+        check('record leaves the Play delivery signer pending', kinds['aab']['signer'] is None
+              and kinds['aab']['upload_signature'] == 'present')
+        check('record has the App ID and App Attest signer', kinds['ipa']['publisher'] ==
+              'ABCDE12345.net.meshmapper.app' and kinds['ipa']['signer'] == 'appattest:production')
+        code, out = run('manifest', '--environment', 'live', '--confirm', 'apk', record)
+        check('a test build record is refused', code == 2 and 'never a release' in out)
+
+        beta['synthetic'] = False
+        with open(record, 'w', encoding='utf-8') as fh:
+            json.dump(beta, fh)
+        play = 'b' * 64
+        code, out = run('manifest', '--environment', 'live', '--confirm', 'apk',
+                        '--confirm', f'aab={play}', '--confirm', 'ipa', record)
+        rows = json.loads(out[:out.rindex('}') + 1])['releases'] if code == 0 else []
+        check('manifest has one row per delivered identity', len(rows) == 3)
+        check('manifest uses the confirmed Play signer', any(r['signer'] == play for r in rows))
+        check('manifest rows have the import fields', all(sorted(r) == sorted(
+            ['platform', 'publisher', 'signer', 'native_build', 'channel', 'version', 'epoch'])
+            for r in rows))
+        code, out = run('manifest', '--environment', 'live', record)
+        check('nothing unconfirmed is imported', code == 2)
+        code, out = run('manifest', '--environment', 'dev', '--confirm', 'apk', record)
+        check('another environment is refused', code == 2)
+
+        promoted = dict(beta, channel='stable', app_version='APP-1.5.0')
+        with open(path('promoted.json'), 'w', encoding='utf-8') as fh:
+            json.dump(promoted, fh)
+        code, out = run('manifest', '--environment', 'live', '--confirm', 'apk', record, path('promoted.json'))
+        check('one artifact in two channels is refused', code == 2 and 'two channels' in out)
+
+        project = ('isa = XCBuildConfiguration;\n\t\t\tbuildSettings = {\n'
+                   '\t\t\t\tAPP_ATTEST_ENVIRONMENT = production;\n'
+                   '\t\t\t\tCODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;\n'
+                   '\t\t\t\tINFOPLIST_FILE = Runner/Info.plist;\n\t\t\t};\n\t\t\tname = Release;\n')
+        check('a production Release passes the project check', check_project(project) == [])
+        check('a Release without App Attest fails the project check',
+              len(check_project(project.replace('APP_ATTEST_ENVIRONMENT = production;\n', ''))) == 1)
+
+    failed = [name for name, ok in checks if not ok]
+    for name in failed:
+        print(f'FAILED: {name}')
+    print(f'self-test: {len(checks) - len(failed)} of {len(checks)} checks passed')
+    return 1 if failed else 0
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog='check_app_artifacts.py',
+                                     description='Inspect release artifacts and write release records.')
+    parser.add_argument('--self-test', action='store_true', help='run the built-in checks and exit')
+    sub = parser.add_subparsers(dest='command')
+
+    sc = sub.add_parser('scan', help='inspect artifacts offline')
+    sc.add_argument('--official', action='store_true',
+                    help='also require production App Attest in iOS artifacts')
+    sc.add_argument('--secrets-file', help='file with values that must not appear (never printed)')
+    sc.add_argument('paths', nargs='+')
+    sc.set_defaults(handler=cmd_scan)
+
+    pj = sub.add_parser('project', help='check the official iOS configurations')
+    pj.add_argument('pbxproj')
+    pj.set_defaults(handler=cmd_project)
+
+    rc = sub.add_parser('record', help='write the release record of one build')
+    rc.add_argument('--channel', required=True, choices=['stable', 'beta', 'dev'])
+    rc.add_argument('--version', required=True, help='stable version X.Y.Z (the build name)')
+    rc.add_argument('--epoch', required=True, help='API epoch, Unix seconds')
+    rc.add_argument('--native-build', required=True, help='versionCode and CFBundleVersion')
+    rc.add_argument('--environment', default='live', choices=['live', 'dev'],
+                    help='server environment whose verifier reviews this build (default live)')
+    rc.add_argument('--ios-team', help='Apple team ID of the App ID when the IPA is not signed')
+    rc.add_argument('--git-commit')
+    rc.add_argument('--secrets-file')
+    rc.add_argument('--synthetic', action='store_true',
+                    help='mark a build signed with test keys; manifest never imports it')
+    rc.add_argument('--apk')
+    rc.add_argument('--aab')
+    rc.add_argument('--ipa')
+    rc.add_argument('--out', required=True)
+    rc.set_defaults(handler=cmd_record)
+
+    mf = sub.add_parser('manifest', help='write the Server release import manifest')
+    mf.add_argument('--environment', required=True, choices=['live', 'dev'])
+    mf.add_argument('--confirm', action='append', metavar='KIND[=VALUE]',
+                    help='apk | aab=PLAY_SIGNING_DIGESTS | ipa[=TEAMID.net.meshmapper.app]')
+    mf.add_argument('--out')
+    mf.add_argument('records', nargs='+')
+    mf.set_defaults(handler=cmd_manifest)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.self_test:
+        return self_test()
+    if not args.command:
+        parser.print_help()
+        return 2
+    try:
+        return args.handler(args)
+    except ToolError as exc:
+        print(f'Error: {exc}', file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

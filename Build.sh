@@ -1,9 +1,16 @@
 #!/bin/bash
 
 # MeshMapper Build Script
-# Builds Android APK, Android AAB, and iOS IPA with the same epoch timestamp
+# Builds Android APK, Android AAB, and iOS IPA with the same epoch timestamp,
+# checks each artifact and writes the release record that describes them.
+#
+# Mobile builds carry no shared App key: every protected request is signed by
+# the installation (see DEVELOPMENT.md "Signed request transport"). The only
+# build define is APP_VERSION.
 
 set -e  # Exit on any error
+
+cd "$(dirname "$0")"
 
 # The Flutter SDK every release is built with. Bump this when Flutter is
 # upgraded, together with flutter-version in .github/workflows/ci.yml, so the
@@ -43,7 +50,7 @@ fi
 
 # maplibre_gl 0.27.1 plugin requires JDK 21 to compile.
 # Force the build to use Homebrew openjdk@21, regardless of the user's shell JAVA_HOME.
-JDK21_HOME="/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home"
+JDK21_HOME="${JDK21_HOME:-/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home}"
 if [ ! -d "$JDK21_HOME" ]; then
     echo "Error: JDK 21 not found at $JDK21_HOME"
     echo "Install with: brew install openjdk@21"
@@ -61,6 +68,18 @@ if [ -f "$RELEASE_ENV" ]; then
     set -a
     source "$RELEASE_ENV"
     set +a
+fi
+
+# The shared App key is retired. An old release environment may still hold it:
+# drop it so no build step, Gradle or Xcode child process ever sees it.
+unset MESHMAPPER_API_KEY
+
+# Store builds are official builds. The personal signing switch and any define
+# not listed in FLUTTER_DEFINES below must never reach them.
+if [ -n "${PERSONAL_CLIENT+set}" ] || [ -n "${DART_DEFINES:-}" ]; then
+    echo "Error: PERSONAL_CLIENT or DART_DEFINES is set in the environment."
+    echo "Store builds take no extra defines. Unset it and run again."
+    exit 1
 fi
 
 # Semver comparison: returns 0 (true) if $1 >= $2
@@ -89,7 +108,6 @@ require_valid_version() {
 if [ "$NONINTERACTIVE" = "1" ]; then
     # Scripted run - secrets must already be set (env or $RELEASE_ENV), never prompt
     MISSING=""
-    [ -z "$MESHMAPPER_API_KEY" ] && MISSING="$MISSING MESHMAPPER_API_KEY"
     [ -z "$SIGNING_STORE_PASSWORD" ] && MISSING="$MISSING SIGNING_STORE_PASSWORD"
     if [ -n "$MISSING" ]; then
         echo "Error: Missing required secrets:$MISSING"
@@ -101,17 +119,6 @@ if [ "$NONINTERACTIVE" = "1" ]; then
     fi
     export SIGNING_STORE_PASSWORD SIGNING_KEY_PASSWORD
 else
-    # API key - prompt if not set via environment variable
-    if [ -z "$MESHMAPPER_API_KEY" ]; then
-        echo "Enter MeshMapper API key:"
-        read -s MESHMAPPER_API_KEY
-        if [ -z "$MESHMAPPER_API_KEY" ]; then
-            echo "Error: API key is required."
-            exit 1
-        fi
-        echo ""
-    fi
-
     # Android signing - prompt for passwords if not set
     if [ -z "$SIGNING_STORE_PASSWORD" ]; then
         echo "Enter keystore password:"
@@ -141,8 +148,12 @@ else
     echo "No .build_version found, assuming $LAST_VERSION"
 fi
 
-# Generate single epoch for all builds (used as build-number regardless of release type)
+# Generate single epoch for all builds. EPOCH is the API epoch in Unix seconds
+# (APP-<epoch> on beta builds); NATIVE_BUILD is the store build ID (Android
+# versionCode, iOS CFBundleVersion). They start equal but are separate values:
+# release tools read the store ID from NATIVE_BUILD, the server reads the epoch.
 EPOCH=$(date +%s)
+NATIVE_BUILD="$EPOCH"
 
 # Release type - from --type flag, or prompt
 if [ -n "$CLI_TYPE" ]; then
@@ -190,6 +201,7 @@ if [ "$RELEASE_TYPE" = "2" ]; then
 
     APP_VERSION="APP-$VERSION_NUMBER"
     FILE_TAG="$VERSION_NUMBER"
+    CHANNEL="stable"
 else
     # Dev build - target version from --version flag, or prompt
     if [ -n "$CLI_VERSION" ]; then
@@ -223,11 +235,31 @@ else
 
     APP_VERSION="APP-$EPOCH"
     FILE_TAG="$EPOCH"
+    CHANNEL="beta"
 fi
 
 # Output directories
 ANDROID_DIR="$HOME/Documents/MeshMapper_Apps/Andriod"
 IOS_DIR="$HOME/Documents/MeshMapper_Apps/IOS"
+RECORD_DIR="$HOME/Documents/MeshMapper_Apps/records"
+RECORD_PATH="$RECORD_DIR/MeshMapper-$FILE_TAG.release.json"
+
+# The only build defines. Every build below uses exactly this list.
+FLUTTER_DEFINES=(--dart-define="APP_VERSION=$APP_VERSION")
+BUILD_FLAGS=(--release --build-name="$VERSION_NUMBER" --build-number="$NATIVE_BUILD" "${FLUTTER_DEFINES[@]}")
+IPA_FLAGS=("${BUILD_FLAGS[@]}" --export-options-plist=ios/ExportOptions.plist)
+
+# The artifact checker and the release record need python3
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "Error: python3 not found on PATH"
+    exit 1
+fi
+CHECK=(python3 tool/check_app_artifacts.py)
+
+# An official iOS build without production App Attest would offer account
+# approval to every user, so refuse before building anything
+"${CHECK[@]}" project ios/Runner.xcodeproj/project.pbxproj
+IOS_TEAM="$(sed -n 's/^[[:space:]]*MESHMAPPER_DEVELOPMENT_TEAM = \([A-Z0-9]\{10\}\);/\1/p' ios/Runner.xcodeproj/project.pbxproj | head -1)"
 
 # The Flutter SDK on PATH builds everything, and regenerates code with it too
 FLUTTER_BIN="$(command -v flutter || true)"
@@ -253,18 +285,26 @@ if [ "$DRY_RUN" = "1" ]; then
     echo "Release type: $([ "$RELEASE_TYPE" = "2" ] && echo Production || echo Dev)"
     echo "Version: $APP_VERSION"
     echo "Build name: $VERSION_NUMBER"
-    echo "Build number: $EPOCH"
-    echo "Secrets: present (API key + signing passwords)"
+    echo "Channel: $CHANNEL"
+    echo "API epoch: $EPOCH"
+    echo "Build number: $NATIVE_BUILD"
+    echo "Secrets: signing passwords present (mobile builds carry no App key)"
     echo "Flutter SDK: $FLUTTER_VERSION_LINE ($FLUTTER_BIN)"
     echo ""
     echo "Would run first:"
     echo "  flutter pub run build_runner build --delete-conflicting-outputs"
     echo "  (fails the build if it fails or rewrites pubspec.lock)"
     echo ""
-    echo "Would produce:"
+    echo "Would build:"
+    echo "  flutter build apk ${BUILD_FLAGS[*]}"
+    echo "  flutter build appbundle ${BUILD_FLAGS[*]}"
+    echo "  flutter build ipa ${IPA_FLAGS[*]}"
+    echo ""
+    echo "Would produce, scan and record:"
     echo "  APK: $ANDROID_DIR/MeshMapper-$FILE_TAG.apk"
     echo "  AAB: $ANDROID_DIR/MeshMapper-$FILE_TAG.aab"
     echo "  IPA: $IOS_DIR/MeshMapper-$FILE_TAG.ipa"
+    echo "  Release record: $RECORD_PATH"
     echo ""
     echo ".build_version and .last_build not modified"
     echo "============================================"
@@ -275,7 +315,8 @@ echo ""
 echo "============================================"
 echo "MeshMapper Build Script"
 echo "Version: $APP_VERSION"
-echo "Build number: $EPOCH"
+echo "Channel: $CHANNEL"
+echo "Build number: $NATIVE_BUILD"
 echo "Flutter SDK: $FLUTTER_VERSION_LINE ($FLUTTER_BIN)"
 echo "============================================"
 echo ""
@@ -301,51 +342,78 @@ echo ""
 # Ensure output directories exist
 mkdir -p "$ANDROID_DIR"
 mkdir -p "$IOS_DIR"
+mkdir -p "$RECORD_DIR"
+
+# Each artifact is scanned as soon as it exists: no shared-key or personal
+# define, no radio tag encoder, production App Attest on iOS. Set
+# MESHMAPPER_SCAN_SECRETS_FILE to a file of values that must not appear
+# (one per line); matches are reported by location, never printed.
+APK_PATH="$ANDROID_DIR/MeshMapper-$FILE_TAG.apk"
+AAB_PATH="$ANDROID_DIR/MeshMapper-$FILE_TAG.aab"
+IPA_PATH="$IOS_DIR/MeshMapper-$FILE_TAG.ipa"
 
 # Build Android APK
 echo "[1/3] Building Android APK..."
-flutter build apk --release --build-name="$VERSION_NUMBER" --build-number="$EPOCH" --dart-define="APP_VERSION=$APP_VERSION" --dart-define="API_KEY=$MESHMAPPER_API_KEY"
-cp build/app/outputs/flutter-apk/app-release.apk "$ANDROID_DIR/MeshMapper-$FILE_TAG.apk"
+flutter build apk "${BUILD_FLAGS[@]}"
+cp build/app/outputs/flutter-apk/app-release.apk "$APK_PATH"
+"${CHECK[@]}" scan --official "$APK_PATH"
 echo "✓ Built: MeshMapper-$FILE_TAG.apk"
 echo ""
 
 # Build Android AAB
 echo "[2/3] Building Android AAB..."
-flutter build appbundle --release --build-name="$VERSION_NUMBER" --build-number="$EPOCH" --dart-define="APP_VERSION=$APP_VERSION" --dart-define="API_KEY=$MESHMAPPER_API_KEY"
-cp build/app/outputs/bundle/release/app-release.aab "$ANDROID_DIR/MeshMapper-$FILE_TAG.aab"
+flutter build appbundle "${BUILD_FLAGS[@]}"
+cp build/app/outputs/bundle/release/app-release.aab "$AAB_PATH"
+"${CHECK[@]}" scan --official "$AAB_PATH"
 echo "✓ Built: MeshMapper-$FILE_TAG.aab"
 echo ""
 
 # Build iOS IPA
 echo "[3/3] Building iOS IPA..."
 (cd ios && pod install)
-flutter build ipa --release --build-name="$VERSION_NUMBER" --build-number="$EPOCH" --dart-define="APP_VERSION=$APP_VERSION" --dart-define="API_KEY=$MESHMAPPER_API_KEY" --export-options-plist=ios/ExportOptions.plist
-cp build/ios/ipa/mesh_mapper.ipa "$IOS_DIR/MeshMapper-$FILE_TAG.ipa"
+flutter build ipa "${IPA_FLAGS[@]}"
+cp build/ios/ipa/mesh_mapper.ipa "$IPA_PATH"
+"${CHECK[@]}" scan --official "$IPA_PATH"
 echo "✓ Built: MeshMapper-$FILE_TAG.ipa"
+echo ""
+
+# Release record: what was built, from this build step. The APK names its own
+# signer; the Play delivery signer and the store registration of the IPA are
+# confirmed later, when the manifest for the server is written (DEVELOPMENT.md
+# "Release records").
+"${CHECK[@]}" record --channel "$CHANNEL" --version "$VERSION_NUMBER" --epoch "$EPOCH" \
+    --native-build "$NATIVE_BUILD" --ios-team "$IOS_TEAM" \
+    --git-commit "$(git rev-parse HEAD 2>/dev/null || echo unknown)" \
+    ${MESHMAPPER_SCAN_SECRETS_FILE:+--secrets-file "$MESHMAPPER_SCAN_SECRETS_FILE"} \
+    --apk "$APK_PATH" --aab "$AAB_PATH" --ipa "$IPA_PATH" --out "$RECORD_PATH"
 echo ""
 
 echo "============================================"
 echo "Build Complete!"
 echo "Version: $APP_VERSION"
-echo "Build number: $EPOCH"
+echo "Build number: $NATIVE_BUILD"
 echo ""
 echo "Outputs:"
-echo "  APK: $ANDROID_DIR/MeshMapper-$FILE_TAG.apk"
-echo "  AAB: $ANDROID_DIR/MeshMapper-$FILE_TAG.aab"
-echo "  IPA: $IOS_DIR/MeshMapper-$FILE_TAG.ipa"
+echo "  APK: $APK_PATH"
+echo "  AAB: $AAB_PATH"
+echo "  IPA: $IPA_PATH"
+echo "  Release record: $RECORD_PATH"
 echo "============================================"
 
 # Record build metadata for the release flow (gitignored; only written on full success)
 LAST_BUILD_FILE="$(dirname "$0")/.last_build"
 {
     echo "RELEASE_TYPE=$([ "$RELEASE_TYPE" = "2" ] && echo prod || echo dev)"
+    echo "CHANNEL=$CHANNEL"
     echo "VERSION_NUMBER=$VERSION_NUMBER"
     echo "EPOCH=$EPOCH"
+    echo "NATIVE_BUILD=$NATIVE_BUILD"
     echo "APP_VERSION=$APP_VERSION"
     echo "FILE_TAG=$FILE_TAG"
-    echo "APK_PATH=$ANDROID_DIR/MeshMapper-$FILE_TAG.apk"
-    echo "AAB_PATH=$ANDROID_DIR/MeshMapper-$FILE_TAG.aab"
-    echo "IPA_PATH=$IOS_DIR/MeshMapper-$FILE_TAG.ipa"
+    echo "APK_PATH=$APK_PATH"
+    echo "AAB_PATH=$AAB_PATH"
+    echo "IPA_PATH=$IPA_PATH"
+    echo "RELEASE_RECORD=$RECORD_PATH"
     echo "ARCHIVE_PATH=$(pwd)/build/ios/archive/Runner.xcarchive"
     echo "GIT_COMMIT=$(git rev-parse HEAD 2>/dev/null || echo unknown)"
     echo "BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)"

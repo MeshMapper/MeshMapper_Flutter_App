@@ -10,7 +10,7 @@
 # Needs the Android command-line tools with the emulator and the
 # system-images;android-36;google_apis;arm64-v8a image, and Homebrew openjdk@21.
 # The meshmapper_store_api36 AVD (Pixel 2, 1080x1920) is created if it is
-# missing. Secrets come from ~/.meshmapper_release.env and are never printed.
+# missing. The capture build needs no secrets: it carries no App key.
 #
 # For iterating (not used by the release flow):
 #   SKIP_BUILD=1          reuse build/app/outputs/flutter-apk/app-debug.apk
@@ -166,14 +166,6 @@ case "$ANDROID_TAIL_START" in
 esac
 DRIVE=("${TAIL[@]:$ANDROID_TAIL_START}")
 
-# Secrets: loaded into the environment, never echoed.
-[ -f "$HOME/.meshmapper_release.env" ] || die "missing ~/.meshmapper_release.env"
-set -a
-# shellcheck disable=SC1091
-source "$HOME/.meshmapper_release.env"
-set +a
-: "${MESHMAPPER_API_KEY:?MESHMAPPER_API_KEY is not set in ~/.meshmapper_release.env}"
-
 # ---------------------------------------------------------------- build
 cd "$REPO_ROOT"
 if [ "${SKIP_BUILD:-0}" = "1" ]; then
@@ -181,7 +173,6 @@ if [ "${SKIP_BUILD:-0}" = "1" ]; then
 else
     log "building the debug APK"
     flutter build apk --debug --target-platform android-arm64 \
-        --dart-define="API_KEY=$MESHMAPPER_API_KEY" \
         --dart-define="APP_VERSION=APP-$VERSION" >&2
 fi
 [ -f "$APK_PATH" ] || die "no APK at $APK_PATH"

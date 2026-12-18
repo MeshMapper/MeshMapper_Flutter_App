@@ -110,14 +110,27 @@ void main() {
   group('a refused key', () {
     tearDown(ServerConfig.resetForTest);
 
-    test('on Live keeps the wording it always had', () {
+    test('in the browser on Live keeps the wording it always had', () {
       ServerConfig.resetForTest();
-      expect(badKeyMessage(), 'Invalid API key. Please check configuration.');
+      expect(badKeyMessage(browser: true),
+          'Invalid API key. Please check configuration.');
     });
 
-    test('on the dev server names that server', () {
+    test('in the browser on the dev server names that server', () {
       ServerConfig.useDev();
-      expect(badKeyMessage(), 'This key is not valid on dev.meshmapper.net.');
+      expect(badKeyMessage(browser: true),
+          'This key is not valid on dev.meshmapper.net.');
+    });
+
+    test('on a phone never mentions a key', () {
+      for (final dev in [false, true]) {
+        ServerConfig.resetForTest();
+        if (dev) ServerConfig.useDev();
+        final message = badKeyMessage();
+        expect(message, isNot(contains('key')));
+        expect(message, contains(ServerConfig.baseDomain));
+        expect(message, contains('Update MeshMapper'));
+      }
     });
   });
 }

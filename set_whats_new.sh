@@ -46,7 +46,8 @@ usage() {
     echo ""
     echo "  --notes-file    File holding the What to Test text ('-' reads stdin)."
     echo "                  Defaults to stdin when piped, else WhatToTest.txt."
-    echo "  --build-number  TestFlight build number. Defaults to EPOCH from .last_build."
+    echo "  --build-number  TestFlight build number. Defaults to NATIVE_BUILD from"
+    echo "                  .last_build (EPOCH in records written before it existed)."
     echo "  --locale        App Store Connect locale. Defaults to the app's own"
     echo "                  primary locale, which is what TestFlight falls back to."
     echo "  --yes           Skip the confirmation prompt."
@@ -70,6 +71,27 @@ while [ $# -gt 0 ]; do
             ;;
     esac
 done
+
+# ---------------------------------------------------------------------------
+# Resolve the build number
+# ---------------------------------------------------------------------------
+
+# The store build ID, not the API epoch: Build.sh records them separately.
+if [ -z "$BUILD_NUMBER" ] && [ -f .last_build ]; then
+    BUILD_NUMBER=$(grep '^NATIVE_BUILD=' .last_build | cut -d= -f2-)
+    if [ -z "$BUILD_NUMBER" ]; then
+        BUILD_NUMBER=$(grep '^EPOCH=' .last_build | cut -d= -f2-)
+    fi
+fi
+if [ -z "$BUILD_NUMBER" ]; then
+    echo "Error: No build number. Pass --build-number, or run ./Build.sh so .last_build exists."
+    exit 1
+fi
+if ! [[ "$BUILD_NUMBER" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+    echo "Error: Build number must be one to three dot-separated numbers, got: $BUILD_NUMBER"
+    exit 1
+fi
+echo "Build number: $BUILD_NUMBER"
 
 # Local release secrets (optional, never committed; lives outside the repo)
 RELEASE_ENV="$HOME/.meshmapper_release.env"
@@ -146,18 +168,6 @@ WHATS_NEW=$(printf '%s\n' "$WHATS_NEW" | awk '
 CHAR_COUNT=$(printf '%s' "$WHATS_NEW" | python3 -c 'import sys; sys.stdout.write(str(len(sys.stdin.read())))')
 if [ "$CHAR_COUNT" -gt "$MAX_WHATS_NEW" ]; then
     echo "Error: What to Test is $CHAR_COUNT characters. App Store Connect caps it at $MAX_WHATS_NEW."
-    exit 1
-fi
-
-# ---------------------------------------------------------------------------
-# Resolve the build number
-# ---------------------------------------------------------------------------
-
-if [ -z "$BUILD_NUMBER" ] && [ -f .last_build ]; then
-    BUILD_NUMBER=$(grep '^EPOCH=' .last_build | cut -d= -f2-)
-fi
-if [ -z "$BUILD_NUMBER" ]; then
-    echo "Error: No build number. Pass --build-number, or run ./Build.sh so .last_build exists."
     exit 1
 fi
 

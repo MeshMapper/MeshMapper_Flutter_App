@@ -6,7 +6,12 @@ import 'package:http/http.dart' as http;
 
 import 'server_config.dart';
 
+/// A status answer is a small JSON object. Anything larger is not one.
+const int maxProbeBodyBytes = 64 * 1024;
+
 /// Reads the fixed Dev server's public status without changing selection.
+/// It sends no credential, follows no redirect and reads at most
+/// [maxProbeBodyBytes] within [timeout].
 Future<String> probeDevServer({
   required http.Client client,
   required double lat,
@@ -17,7 +22,8 @@ Future<String> probeDevServer({
 }) async {
   const host = ServerConfig.devDomain;
 
-  http.Response response;
+  int status;
+  List<int>? body;
   try {
     final request = http.Request(
       'POST', Uri.https(host, '/wardrive-api.php/status'),
@@ -31,8 +37,7 @@ Future<String> probeDevServer({
         'ver': appVersion,
         'timestamp': DateTime.now().millisecondsSinceEpoch ~/ 1000,
       });
-    response = await client.send(request).then(http.Response.fromStream)
-        .timeout(timeout);
+    (status, body) = await _read(client, request).timeout(timeout);
   } on TimeoutException {
     return 'No answer from $host within ${timeout.inSeconds} seconds. Check '
         'that this phone can reach it.';
@@ -44,16 +49,15 @@ Future<String> probeDevServer({
 
   Map<String, dynamic>? data;
   try {
-    final decoded = json.decode(response.body);
+    final decoded = body == null ? null : json.decode(utf8.decode(body));
     if (decoded is Map<String, dynamic>) data = decoded;
   } catch (_) {}
   if (data == null) {
-    return '$host answered (HTTP ${response.statusCode}), but not as a '
-        'MeshMapper server.';
+    return '$host answered (HTTP $status), but not as a MeshMapper server.';
   }
 
   final reason = data['reason'];
-  if (response.statusCode == 401 ||
+  if (status == 401 ||
       reason == 'bad_key' ||
       reason == 'invalid_key') {
     return '$host answered, but public status is unavailable there.';
@@ -61,11 +65,11 @@ Future<String> probeDevServer({
   if (data['maintenance'] == true) {
     return '$host answered: it is in maintenance mode.';
   }
-  if (data['success'] != true || response.statusCode != 200) {
+  if (data['success'] != true || status != 200) {
     final message = data['message'];
     final detail = message is String && message.trim().isNotEmpty
         ? message.trim()
-        : (reason is String ? reason : 'HTTP ${response.statusCode}');
+        : (reason is String ? reason : 'HTTP $status');
     return '$host accepted the request but refused it: $detail';
   }
   if (data['in_zone'] == true) {
@@ -88,4 +92,15 @@ Future<String> probeDevServer({
       : '';
   return 'Working. $host reports that you are outside every region '
       'there.$near';
+}
+
+/// The status code and body, or a null body when it is over the limit.
+Future<(int, List<int>?)> _read(http.Client client, http.Request request) async {
+  final response = await client.send(request);
+  final body = <int>[];
+  await for (final chunk in response.stream) {
+    body.addAll(chunk);
+    if (body.length > maxProbeBodyBytes) return (response.statusCode, null);
+  }
+  return (response.statusCode, body);
 }

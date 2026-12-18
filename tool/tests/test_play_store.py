@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import struct
 import sys
@@ -729,15 +730,111 @@ class StatusAndPromoteTest(unittest.TestCase):
                   ('POST', '/edits/%s:commit' % EDIT): {}}
         fake = FakePlay(routes)
         with _Patched(fake):
-            _run(play_store.cmd_promote, _parse('promote', '--from', 'beta', '--to', 'production'))
+            _run(play_store.cmd_promote, _parse('promote', '--from', 'beta', '--to', 'production',
+                                                '--version-code', '1790000000'))
         self.assertEqual(fake.writes(), [])
         fake = FakePlay(routes)
         with _Patched(fake):
             _run(play_store.cmd_promote,
-                 _parse('promote', '--from', 'beta', '--to', 'production', '--apply'))
+                 _parse('promote', '--from', 'beta', '--to', 'production',
+                        '--version-code', '1790000000', '--apply'))
         self.assertTrue(fake.committed())
         put = [b for m, p, b, _ in fake.calls if m == 'PUT'][0]
         self.assertEqual(put['releases'][0]['versionCodes'], ['1790000000'])
+
+    PROMOTE_TRACKS = {'tracks': [
+        {'track': 'beta', 'releases': [{'name': '1.4.1 (1790000000)', 'status': 'completed',
+                                        'versionCodes': ['1790000000']}]},
+        {'track': 'production', 'releases': []}]}
+
+    def promote(self, *flags: str) -> FakePlay:
+        fake = FakePlay({('GET', '/edits/%s/tracks' % EDIT): self.PROMOTE_TRACKS,
+                         ('PUT', '/edits/%s/tracks/production' % EDIT): {},
+                         ('POST', '/edits/%s:commit' % EDIT): {}})
+        with _Patched(fake), self.assertRaises(PlayError):
+            _run(play_store.cmd_promote,
+                 _parse('promote', '--from', 'beta', '--to', 'production', '--apply', *flags))
+        self.assertFalse(fake.committed())
+        self.assertEqual(fake.writes(), [])
+        return fake
+
+    def test_promoting_to_production_names_the_exact_build_before_any_request(self) -> None:
+        self.assertEqual(self.promote().calls, [])
+        self.promote('--version-code', '1790000001')
+
+    def test_a_build_recorded_as_beta_is_never_promoted_to_production(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            record, last = _write_record(Path(tmp), 'beta', aab_code='1790000000')
+            with mock.patch.object(play_store, 'LAST_BUILD', last):
+                self.promote('--version-code', '1790000000')
+
+
+def _write_record(base: Path, channel: str, aab_code: str = '1790000001',
+                  aab_sha: str = '0' * 64) -> tuple:
+    """A release record and the .last_build that names it, in base."""
+    record = base / 'MeshMapper.release.json'
+    record.write_text(json.dumps({
+        'format': 'meshmapper.app-release.v1', 'synthetic': True, 'environment': 'live',
+        'channel': channel, 'version': '1.4.1', 'epoch': 1790000000,
+        'artifacts': [{'kind': 'aab', 'platform': 'android', 'sha256': aab_sha,
+                       'native_build': aab_code, 'signer': None}]}), encoding='utf-8')
+    last = base / '.last_build'
+    last.write_text(f'EPOCH=1790000000\nNATIVE_BUILD={aab_code}\nRELEASE_RECORD={record}\n',
+                    encoding='utf-8')
+    return record, str(last)
+
+
+class ReleaseRecordTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.aab = self.tmp / 'MeshMapper.aab'
+        _make_aab(self.aab, 'net.meshmapper.app', 1790000001, '1.4.1')
+        self.notes = str(self.tmp / 'notes.txt')
+        Path(self.notes).write_text('Fixes.', encoding='utf-8')
+
+    def upload(self, track: str):
+        bundles = '/edits/%s/bundles' % EDIT
+        fake = FakePlay({('GET', bundles): {'bundles': []},
+                         ('POST', bundles): {'versionCode': 1790000001, 'sha1': 'abc'},
+                         ('PUT', '/edits/%s/tracks/%s' % (EDIT, track)): {},
+                         ('POST', '/edits/%s:commit' % EDIT): {}})
+        args = _parse('upload', '--track', track, '--notes-file', self.notes, '--aab', str(self.aab), '--apply')
+        with _Patched(fake):
+            return fake, _run(play_store.cmd_upload, args)
+
+    def test_a_bundle_recorded_as_beta_is_refused_on_production_before_any_request(self) -> None:
+        _, last = _write_record(self.tmp, 'beta', aab_sha=play_store.sha256_file(str(self.aab)))
+        with mock.patch.object(play_store, 'LAST_BUILD', last):
+            fake = FakePlay()
+            with _Patched(fake), self.assertRaises(PlayError) as ctx:
+                _run(play_store.cmd_upload, _parse('upload', '--track', 'production', '--notes-file',
+                                                   self.notes, '--aab', str(self.aab), '--apply'))
+        self.assertEqual(fake.calls, [])
+        self.assertIn('separate stable release', str(ctx.exception))
+
+    def test_a_beta_bundle_goes_to_a_testing_track_and_a_stable_one_to_production(self) -> None:
+        sha = play_store.sha256_file(str(self.aab))
+        for channel, track in (('beta', 'beta'), ('stable', 'production')):
+            with self.subTest(track=track):
+                _, last = _write_record(self.tmp, channel, aab_sha=sha)
+                with mock.patch.object(play_store, 'LAST_BUILD', last):
+                    fake, (_, out) = self.upload(track)
+                self.assertTrue(fake.committed())
+                self.assertNotIn('no release record covers', out)
+
+    def test_an_unrecorded_bundle_is_named_as_unregistered(self) -> None:
+        _, last = _write_record(self.tmp, 'beta', aab_sha='f' * 64)
+        with mock.patch.object(play_store, 'LAST_BUILD', last):
+            _, (_, out) = self.upload('production')
+        self.assertIn('no release record covers this build', out)
+
+    def test_the_store_build_id_comes_from_native_build_not_the_epoch(self) -> None:
+        self.assertEqual(play_store.native_build_of({'EPOCH': '1790000000', 'NATIVE_BUILD': '1790000123'}),
+                         1790000123)
+        self.assertEqual(play_store.native_build_of({'EPOCH': '1790000000'}), 1790000000)
+        self.assertIsNone(play_store.native_build_of({}))
 
 
 class ExplainApiErrorTest(unittest.TestCase):

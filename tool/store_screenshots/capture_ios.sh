@@ -9,7 +9,7 @@
 #
 # Needs Xcode 26.x and the iOS 26.5 / watchOS 26.5 simulators. Xcode 27 builds
 # crash at launch on iOS 27, so the iOS 27 simulators are never used here.
-# Secrets come from ~/.meshmapper_release.env and are never printed.
+# The capture build needs no secrets: it carries no App key.
 #
 # For iterating on one set (not used by the release flow):
 #   CAPTURE_SETS="ipad"   which sets to capture: iphone ipad watch (default: all)
@@ -167,14 +167,6 @@ done < <(grep -oE '\(4[0-9.]+, -7[0-9.]+\)' "$ROUTE_FILE" | tail -6 | tr -d '() 
 [ "${#TAIL[@]}" -eq 6 ] || die "expected 6 route points in $ROUTE_FILE, found ${#TAIL[@]}"
 log "drive tail: ${TAIL[*]}"
 
-# Secrets: loaded into the environment, never echoed.
-[ -f "$HOME/.meshmapper_release.env" ] || die "missing ~/.meshmapper_release.env"
-set -a
-# shellcheck disable=SC1091
-source "$HOME/.meshmapper_release.env"
-set +a
-: "${MESHMAPPER_API_KEY:?MESHMAPPER_API_KEY is not set in ~/.meshmapper_release.env}"
-
 # ---------------------------------------------------------------- build
 cd "$REPO_ROOT"
 if [ "${SKIP_BUILD:-0}" = "1" ]; then
@@ -182,7 +174,6 @@ if [ "${SKIP_BUILD:-0}" = "1" ]; then
 else
     log "building the simulator app (debug, $XCODE_VERSION)"
     flutter build ios --simulator --debug -d "$IPHONE" \
-        --dart-define="API_KEY=$MESHMAPPER_API_KEY" \
         --dart-define="APP_VERSION=APP-$VERSION"
 fi
 [ -d "$APP_PATH" ] || die "no simulator app at $APP_PATH"

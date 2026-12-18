@@ -126,7 +126,7 @@ Matching is implemented once in a pure Flutter matcher used by `MeshCoreConnecti
 
 ## App API Contract
 
-Both operations use `POST /wardrive-api.php/devices` and the existing API key whose key type is `App`. The route is recognized before normal wardrive parameter inference and handled immediately after the App-key check, before session, zone, or location work.
+Both operations use `POST /wardrive-api.php/devices`. The list is public. The Android and iOS app sends an unknown-device report signed by its installation under `device.report` and carries no API key; the browser client sends the existing API key whose key type is `App`. The route is recognized before normal wardrive parameter inference and handled immediately after that authorization check, before session, zone, or location work.
 
 ### List request
 
@@ -315,7 +315,7 @@ Captured audit metadata may include database IDs and non-secret display names. I
 
 - Add a guarded device-catalog module responsible for schema setup, bootstrap, validation, queries, normalization, and transactional mutations.
 - Add the guarded seed resource generated from the existing Flutter JSON.
-- Add the `/devices` route and two actions to `wardrive-api.php` behind the existing App-key gate.
+- Add the `/devices` route and two actions to `wardrive-api.php` behind the existing authorization gate (installation-signed reports from phones, the App key from the browser).
 - Add the Devices tab, POST handlers, tables, filters, and modals to `master_admin.php`.
 - Register every new mutation in `admin_audit.php`.
 - Document the App API contract in `docs/APP_API.md`.

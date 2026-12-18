@@ -20,7 +20,8 @@ flutter pub get
 # Run code generation (for Hive models)
 flutter pub run build_runner build --delete-conflicting-outputs
 
-# Run the app (the retained browser client uses the released Live API key)
+# Run the app. Android and iOS take no key; only the retained browser client
+# reads the released Live API key from a define
 flutter run                                                   # Android/iOS
 flutter run -d chrome --dart-define=API_KEY=<your-key>          # Web (Chrome required)
 flutter run -d chrome --dart-define=API_KEY=<your-key> --web-browser-flag="--disable-web-security"  # Web + CORS
@@ -66,15 +67,13 @@ delivery races still need a wrist.
 # before building, and stops if that fails or rewrites pubspec.lock.
 # It also refuses to build unless the flutter on PATH is REQUIRED_FLUTTER_VERSION
 # (top of Build.sh). Bump it together with flutter-version in ci.yml.
-# Use Build.sh — prompts for API key and signing passwords
+# Use Build.sh. It prompts for the Android signing passwords only: mobile
+# builds carry no App key
 ./Build.sh
 
-# Or set API key via environment variable to skip prompt
-MESHMAPPER_API_KEY=<your-key> ./Build.sh
-
-# Non-interactive (secrets from ~/.meshmapper_release.env or env vars)
-./Build.sh --type prod --version 1.3.1                # or --type dev
-./Build.sh --type prod --version 1.3.1 --dry-run      # print resolved plan, build nothing
+# Non-interactive (signing passwords from ~/.meshmapper_release.env or env vars)
+./Build.sh --type prod --version 1.3.1                # stable channel, or --type dev for beta
+./Build.sh --type prod --version 1.3.1 --dry-run      # print resolved plan and build commands, build nothing
 
 # Upload the built iOS archive to App Store Connect (needs ASC API key, see upload_ios.sh)
 ./upload_ios.sh
@@ -85,12 +84,91 @@ MESHMAPPER_API_KEY=<your-key> ./Build.sh
 ./set_whats_new.sh --notes-file notes.txt
 ```
 
+Release checks (the "Release records" section below has the details):
+
+```bash
+python3 tool/check_app_artifacts.py --self-test        # the scanner's own checks
+python3 tool/check_app_artifacts.py scan --official MeshMapper-1.3.1.apk
+python3 -m unittest discover -s tool/tests -t .       # release tool tests
+flutter test test/app_release_guard_test.dart          # build and release guards
+```
+
 The upload export uses explicit App Store profiles from
 `ios/ExportOptionsUpload.plist`. The Runner profile must include the App Group
 entitlement, and the App Intents extension needs its own profile with the same
 group. When either target's capabilities change, regenerate and reinstall the
 named profiles before exporting; an existing profile is not automatically
 updated by adding the developer-portal capability.
+
+### Release records
+
+Phones never hold a shared App key: every protected request is signed by the
+installation (see "Signed request transport"). Build.sh therefore reads no key,
+drops `MESHMAPPER_API_KEY` if an old release environment still sets it, and
+passes exactly one define, `APP_VERSION`, to the APK, AAB and IPA builds. It
+refuses to run when `PERSONAL_CLIENT` or `DART_DEFINES` is set: the personal
+signing switch is for builds you sign yourself and never ships in a store
+build. The two capture scripts in `tool/store_screenshots/` need no secrets for
+the same reason.
+
+Before building, `tool/check_app_artifacts.py project` checks that the Runner's
+Release and Profile configurations set `APP_ATTEST_ENVIRONMENT = production`
+and that `Info.plist` and the entitlements take it. Without it an official iOS
+build cannot attest and would offer account approval to every user, so the
+build stops instead. `upload_ios.sh` runs the same artifact check on the
+archive before it reads any App Store Connect credential.
+
+After each build, `tool/check_app_artifacts.py scan --official` inspects the
+artifact offline, opening nested archives (APK, AAB, IPA, xcarchive or a plain
+folder). It fails on an `API_KEY` define (raw, or in the base64 form Flutter
+hands to native builds), the `PERSONAL_CLIENT` define, the retired radio tag
+encoder, an iOS app whose `AppAttestEnvironment` is not `production` (and a
+signed entitlement that disagrees), and any value listed in the file named by
+`--secrets-file` or `MESHMAPPER_SCAN_SECRETS_FILE` (raw, UTF-16, base64 at any
+alignment, hex). A match is reported by rule and archive member only; the
+matched bytes are never printed. `--self-test` builds synthetic artifacts,
+including a marked non-secret fixture that must fail, and checks that no match
+is ever echoed.
+
+Build.sh then writes a release record (`format` `meshmapper.app-release.v1`)
+to `~/Documents/MeshMapper_Apps/records/MeshMapper-<tag>.release.json` and names
+it in `.last_build` as `RELEASE_RECORD`. It holds the channel (`--type prod` is
+`stable`, `--type dev` is `beta`), the stable version (build name), the API
+epoch in Unix seconds, the verification environment (`live`), the commit, and
+per artifact its SHA-256, scan verdict, platform, publisher and signer:
+
+| Artifact | Publisher | Signer in the record |
+|---|---|---|
+| APK | `net.meshmapper.app` | sorted SHA-256 digests of the APK's own v3/v2 signing certificates, which is what an installed phone reports |
+| AAB | `net.meshmapper.app` | none: Play re-signs what it delivers, so the upload key is not the delivered signer. Taken from Play Console app signing when the manifest is written |
+| IPA | `<team>.net.meshmapper.app` (from the provisioning profile, else the project's team) | `appattest:production`, from the built `AppAttestEnvironment` |
+
+`EPOCH` (the API epoch, `APP-<epoch>` on beta builds) and `NATIVE_BUILD` (the
+store build ID: versionCode and CFBundleVersion) are separate lines in
+`.last_build`. They start equal; the release tools read the store ID from
+`NATIVE_BUILD` (`EPOCH` in older files) and the server reads the epoch.
+
+The server admits a signed build only through its reviewed release mapping
+(Server `bin/app_release_import.php releases FILE`). Write that file once the
+store registration and delivery certificates are confirmed:
+
+```bash
+python3 tool/check_app_artifacts.py manifest --environment live \
+  --confirm apk --confirm aab=<Play app signing SHA-256> --confirm ipa \
+  ~/Documents/MeshMapper_Apps/records/MeshMapper-<tag>.release.json > releases.json
+```
+
+Only confirmed kinds are included; the rest are listed as not included. A
+record marked `synthetic` (test-signed) is refused, and so is a record whose
+artifact failed the scan or that names another environment. One build
+identity (platform, publisher, signer, native build) maps to exactly one
+channel, version and epoch, and one artifact digest to one channel. A beta
+build therefore never becomes the stable release by being delivered again:
+build a separate stable release. On Google Play, `play_store.py` refuses to
+put a bundle recorded as beta on production and needs `--version-code` naming
+the exact build to promote to production. On iOS a TestFlight install
+(beta) of a build mapped as stable is refused by the server, so test with
+beta builds and ship a separate stable build.
 
 ### Debug Logging
 - Web: Add `?debug=1` to URL to enable debug logging in browser console
@@ -3831,8 +3909,10 @@ Offline Mode follows the same post-connect decisions without the auth step.
 **Base URL**: `https://meshmapper.net/`
 
 **Credentials**: The retained browser client can read its Live App key from
-`--dart-define=API_KEY=...`. The mobile client excludes the build-time key.
-The endpoints below describe the released API.
+`--dart-define=API_KEY=...`. Android and iOS builds carry no App key: Build.sh
+passes only `APP_VERSION` and the release artifact check fails a build that
+carries one (see "Release records"). The endpoints below describe the
+released API.
 
 - **POST /wardrive-api.php/status**: Check zone status (geo-auth)
 - **POST /wardrive-api.php/auth**: Acquire/release session (geo-auth)

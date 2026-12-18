@@ -1041,6 +1041,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   AuthStatus? _lastUploadStatus;
   bool get _hasUploadAccess => kIsWeb || grants != null &&
       identical(grants, _authorizedBy) && grants!.authorityEpoch == _authorizedEpoch;
+  /// Test only: replaces the signed transport under [MappingAuthorization]
+  /// so the layers above it can be exercised without native keys. Release
+  /// builds ignore it (see [_initialize]).
+  @visibleForTesting
   final SignedMappingPost? signedMappingPost;
 
   /// Every protected mobile request leaves through this transport. A browser
@@ -4533,7 +4537,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       installation: kIsWeb
           ? null
           : MappingAuthorization(() => grants,
-              send: signedMappingPost,
+              send: kReleaseMode ? null : signedMappingPost,
               transport: SignedTransport(
                   installation: InstallationAuthority(() => grants),
                   regional: ReadGrants(
