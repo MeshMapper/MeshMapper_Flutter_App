@@ -28,6 +28,13 @@ class DriveDeadline {
   /// Use the Date header from the pinned response and the original send
   /// time. Charge the whole round trip and the server's second granularity.
   /// An old activity receipt must never move a previously known expiry.
+  ///
+  /// The server stamps Date when the request arrives and grants 300 seconds
+  /// from the second in which it handles the request. Both instants lie
+  /// inside the round trip measured here, so the grant can read as 300 plus
+  /// one second boundary for every whole second of that round trip, plus
+  /// one. That much excess counts as 300 from the send time, which is never
+  /// later than the real grant. Anything beyond it is not a grant.
   bool confirm(String sessionId,
       {required int sentMs,
       required int nowMs,
@@ -46,8 +53,12 @@ class DriveDeadline {
         serverSeconds <= 0) {
       return false;
     }
-    final remaining = expiresAt - serverSeconds;
-    if (remaining < 1 || remaining > 300 || expiresAt <= _expiry) return false;
+    final granted = expiresAt - serverSeconds;
+    final boundaries = (nowMs - sentMs) ~/ 1000 + 1;
+    if (granted < 1 || granted > 300 + boundaries || expiresAt <= _expiry) {
+      return false;
+    }
+    final remaining = granted > 300 ? 300 : granted;
     _expiry = expiresAt;
     _until = sentMs + (remaining - 1) * 1000 + 1;
     _recoverUntil = _until! + 1500000;

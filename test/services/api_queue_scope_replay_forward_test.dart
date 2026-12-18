@@ -101,4 +101,61 @@ void main() {
     expect(uploaded.single.$2, ['DISC']);
     api.dispose();
   });
+
+  test('an uploaded TX keeps its tag for MeshMapper and is forwarded without it',
+      () async {
+    final posted = <List<dynamic>>[];
+    final api = ApiService(client: MockClient((request) async {
+      if (request.url.path.endsWith('/auth')) {
+        return http.Response(
+            json.encode({
+              'success': true,
+              'session_id': 'YOW-20260927-0001',
+              'tx_allowed': true,
+              'rx_allowed': true,
+            }),
+            200);
+      }
+      posted.add((json.decode(request.body) as Map)['data'] as List);
+      return http.Response(json.encode({'success': true}), 200);
+    }));
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'AB' * 32, lat: 45.0, lon: -75.0);
+    final forwarded = <List<dynamic>>[];
+    final custom = CustomApiService(
+      prefsGetter: () => const UserPreferences(
+          customApiEnabled: true,
+          customApiUrl: 'https://example.invalid/ingest',
+          customApiKey: 'k'),
+      client: MockClient((request) async {
+        forwarded.add((json.decode(request.body) as Map)['data'] as List);
+        return http.Response('{}', 200);
+      }),
+    );
+    final queue = ApiQueueService(apiService: api)..customApiService = custom;
+    await queue.enqueueTx(
+      latitude: 45.0,
+      longitude: -75.0,
+      heardRepeats: 'None',
+      timestamp: 1757400000,
+      externalAntenna: false,
+      pingCounter: 7,
+      wireTag: 'Kp3x',
+    );
+    await queue.flushQueue();
+    for (var i = 0; i < 5; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    expect(posted.single.single['wire_tag'], 'Kp3x');
+    expect(posted.single.single['ping_counter'], 7);
+    expect(forwarded, hasLength(1));
+    final row = forwarded.single.single as Map;
+    expect(row['type'], 'TX');
+    expect(row['timestamp'], 1757400000);
+    expect(row.containsKey('wire_tag'), isFalse);
+    expect(row.containsKey('ping_counter'), isFalse);
+    expect(queue.queueSize, 0);
+    api.dispose();
+  });
 }

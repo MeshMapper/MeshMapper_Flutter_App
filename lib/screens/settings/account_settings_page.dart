@@ -375,7 +375,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
     final summary = access.awaitingConsent
         ? 'Finish authorizing uploads in your browser or cancel this request.'
         : status != null
-            ? verificationMessage(status)
+            ? verificationMessage(status, clockOff: access.clockOff)
             : personal && active
                 ? 'This installation uses a personal approval.'
                 : access.enrolled
@@ -388,7 +388,8 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
       } on GrantFailure catch (failure) {
         if (!context.mounted || appState.grants != access) return;
         final delay = failure.retryAfter;
-        AppToast.error(context, delay == null ? verificationMessage(failure.status)
+        AppToast.error(context, delay == null
+            ? verificationMessage(failure.status, clockOff: access.clockOff)
             : 'Try again in ${_formatBackoff(delay)}.');
       }
     }
@@ -455,7 +456,8 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
             (access.needsRecovery || status == AuthStatus.approvalPending ||
                 status == AuthStatus.verificationUnavailable || status == AuthStatus.rateLimited ||
                 status == AuthStatus.proofInvalid || status == AuthStatus.installRevoked && !personal ||
-                status == AuthStatus.updateRequired || status == AuthStatus.buildBlocked))
+                status == AuthStatus.updateRequired || status == AuthStatus.buildBlocked ||
+                status == AuthStatus.deviceUnsupported))
           TextButton(onPressed: enabled ? () => run(() async { await access.verifyAgain(); }) : null,
               child: Text(status == AuthStatus.approvalPending ? 'Check approval' : 'Try again')),
         if ((showConsent || canReturn) && !appState.isPortalLoggedIn)

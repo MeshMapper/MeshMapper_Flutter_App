@@ -1,4 +1,5 @@
 import CryptoKit
+import DeviceCheck
 import Security
 import XCTest
 @testable import Runner
@@ -60,9 +61,11 @@ private final class MockAttest: Attesting {
   var onAssertion: (() async throws -> Void)?
   var busy = false
   var expectedHash = Data()
+  var refusal: Error?
   var id: String { Data(repeating: UInt8(generated), count: 32).base64EncodedString() }
 
   func generateKey() async throws -> String {
+    if let refusal { throw refusal }
     generated += 1
     try await Task.sleep(nanoseconds: 1_000_000)
     return id
@@ -698,6 +701,41 @@ final class InstallationKeysTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: file), Data([1]))
     try FileManager.default.removeItem(at: folder)
     XCTAssertNotEqual(try source.installation(), marker)
+  }
+
+  func testOnlyTheFlagAndTheBuildIdentityAreReportedAsUnsupported() async throws {
+    // The capability flag of the device.
+    service.isSupported = false
+    await failure(.unsupported) { try await self.invoke("createAppleKey", ["alias": apple]) }
+    service.isSupported = true
+    // A build that is not the official app can never attest as it.
+    let personal = InstallationKeys(vault: vault, attest: service, development: false, official: false)
+    await failure(.unsupported) { try await self.invoke("createAppleKey", ["alias": apple], on: personal) }
+    XCTAssertEqual(service.generated, 0)
+    // An error from App Attest is a failed attempt, whatever it claims.
+    for code in [DCError.featureUnsupported, .serverUnavailable, .unknownSystemFailure] {
+      XCTAssertEqual(InstallationFailure(reporting: DCError(code)), .unavailable)
+      service.refusal = DCError(code)
+      do {
+        _ = try await invoke("createAppleKey", ["alias": apple])
+        XCTFail("Unexpected success")
+      } catch {
+        XCTAssertEqual(InstallationFailure(reporting: error), .unavailable)
+      }
+    }
+    service.refusal = nil
+    for code in [DCError.invalidKey, .invalidInput] {
+      XCTAssertEqual(InstallationFailure(reporting: DCError(code)), .denied)
+    }
+    let keychain = NSError(domain: NSOSStatusErrorDomain, code: Int(errSecInteractionNotAllowed))
+    XCTAssertEqual(InstallationFailure(reporting: keychain), .unavailable)
+    XCTAssertEqual(InstallationFailure(reporting: CancellationError()), .unavailable)
+    for known in [InstallationFailure.unsupported, .denied, .locked, .missing, .unavailable] {
+      XCTAssertEqual(InstallationFailure(reporting: known), known)
+    }
+    // The same device attests once App Attest answers.
+    _ = try await invoke("createAppleKey", ["alias": apple])
+    XCTAssertEqual(service.generated, 1)
   }
 
   func testUnsupportedAndDevelopmentCannotDowngrade() async throws {

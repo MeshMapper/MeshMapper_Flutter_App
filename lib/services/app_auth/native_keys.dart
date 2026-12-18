@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import '../server_config.dart';
 import 'models.dart';
 
+/// `unsupported` is the platform peer's own statement that this device or
+/// build has no attestation at all. It is never inferred from an error.
 enum NativeKeyFailure { unavailable, unsupported, denied, locked, missing }
 
 class NativeKeyException implements Exception {
@@ -230,7 +232,8 @@ class NativeKeys {
       });
       if (value != null) return value;
     } on MissingPluginException {
-      throw const NativeKeyException(NativeKeyFailure.unsupported);
+      // No peer answered. That says nothing about what the device can do.
+      throw const NativeKeyException(NativeKeyFailure.unavailable);
     } on PlatformException catch (e) {
       final failure = NativeKeyFailure.values.firstWhere(
         (failure) => failure.name == e.code,

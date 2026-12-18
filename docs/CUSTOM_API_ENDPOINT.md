@@ -2,6 +2,8 @@
 
 **Upcoming app change.** Read `power_dbm` when present. Older versions send only `power`. Both fields describe reported output, which may differ from the firmware setting. Neither field is included on DEFER or SCOPES.
 
+**Upcoming app change.** Forwarded items do not carry `wire_tag` or `ping_counter`. Both are proof of a MeshMapper transmission and stay between the app and MeshMapper. Older versions send them on TX items, so ignore them when they arrive and do not require them.
+
 When a user enables Custom API Endpoint in MeshMapper settings, the app forwards successful ping uploads to your endpoint. This includes offline sessions uploaded later, in batches of up to 50 rows.
 
 Raw repeater adverts (`ADVERT`) stay between the app and MeshMapper. The app excludes them from live and offline forwarding. An advert-only upload sends no request to your endpoint.
@@ -60,8 +62,6 @@ A transmitted ping broadcast on the wardriving channel, with repeater echo resul
 | Field | Type | Description |
 |-------|------|-------------|
 | `heard_repeats` | `string` | Comma-separated repeater echoes: `"id(snr),id(snr)"` or `"None"` if no repeaters heard. IDs are upper-case hex: 2, 4 or 6 characters depending on the path's bytes per hop (8 is possible). SNR is in dB with two decimals, or `null` when the echo came through the user's own CARpeater (for example `"4E(null)"`). |
-| `wire_tag` | `string\|absent` | The encrypted tag the ping carried on air instead of its coordinates (e.g., `"MM:Ab3dEf9hIj"`). Only MeshMapper holds the key that decrypts it. Decrypted, it names the session and the ping that sent it, which is how MeshMapper matches a ping heard by an observer in another region back to its session (cross-region spillover). Can be absent: a TX that carried no tag, for example from an offline session saved by an older app version, has none. |
-| `ping_counter` | `integer\|absent` | The ping's number within the user's MeshMapper session. Sent only together with `wire_tag`. |
 
 Echoes that reached the user through more than one repeater are not in `heard_repeats`. They arrive as separate `RX` items at the TX ping's location.
 
@@ -82,8 +82,6 @@ Echoes that reached the user through more than one repeater are not in `heard_re
   "external_antenna": false,
   "power_dbm": 22,
   "power": "0.16w",
-  "ping_counter": 42,
-  "wire_tag": "MM:Ab3dEf9hIj",
   "contact": "D873B1F2",
   "iata": "YOW"
 }
@@ -106,8 +104,6 @@ Echoes that reached the user through more than one repeater are not in `heard_re
   "external_antenna": false,
   "power_dbm": 22,
   "power": "0.16w",
-  "ping_counter": 43,
-  "wire_tag": "MM:Kl2mNo4pQr",
   "contact": "D873B1F2",
   "iata": "YOW"
 }
@@ -307,8 +303,6 @@ A forwarded batch can mix all the ping types above. `DEFER` items only appear wh
       "external_antenna": false,
       "power_dbm": 22,
       "power": "0.16w",
-      "ping_counter": 42,
-      "wire_tag": "MM:Ab3dEf9hIj",
       "contact": "D873B1F2",
       "iata": "YOW"
     },

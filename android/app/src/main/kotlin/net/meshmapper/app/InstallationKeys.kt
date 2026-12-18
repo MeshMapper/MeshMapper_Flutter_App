@@ -16,6 +16,8 @@ internal interface InstallationVault {
 internal interface InstallationKeyStore {
     fun generate(alias: String, challenge: ByteArray?)
     fun lookup(alias: String): KeyInfo?
+    /** True only when Keystore itself reports this key as software backed. */
+    fun softwareOnly(alias: String): Boolean
     fun evidence(alias: String): List<ByteArray>
     fun sign(alias: String, bytes: ByteArray): ByteArray
 }
@@ -76,6 +78,11 @@ internal class InstallationKeys(
                 }
                 info = createRequestKey(site.audience, hash, alias)
                 if (hash != null) {
+                    // A software key can never carry hardware attestation, so the
+                    // key store's own report about this key is the one definitive
+                    // "this device cannot attest". Every failure and every other
+                    // chain stays an error below.
+                    if (store.softwareOnly(alias)) throw InstallationError("unsupported")
                     val chain = store.evidence(alias)
                     require(chain.size in 4..5 && chain.all { it.size in 1..16384 })
                     return mapOf("alias" to alias, "jwk" to info.jwk, "certificate_chain" to chain)

@@ -13,7 +13,8 @@ const verificationPrivacy =
     'Personal uploads also include your account approval. MeshMapper keeps key history, access decisions '
     'and upload receipts without a scheduled expiry. Coverage and credit stay with the radio.';
 
-String verificationMessage(AuthStatus status) => switch (status) {
+String verificationMessage(AuthStatus status, {bool clockOff = false}) =>
+    switch (status) {
       AuthStatus.approvalPending =>
         'Your upload request is waiting for review. Check the decision in Account settings.',
       AuthStatus.signInRequired =>
@@ -29,11 +30,16 @@ String verificationMessage(AuthStatus status) => switch (status) {
         'This radio is blocked. Contact a MeshMapper administrator for review.',
       AuthStatus.verificationUnsupported =>
         'This installation could not be verified. You can request personal uploads in Account settings.',
+      AuthStatus.deviceUnsupported =>
+        'This phone or this build of the app cannot prove that it runs the official MeshMapper app, so it cannot be verified automatically. '
+            'You can sign in and request personal uploads for this installation in Account settings. MeshMapper decides each request.',
       AuthStatus.buildBlocked ||
       AuthStatus.updateRequired =>
         'Update MeshMapper through your original app source to continue.',
-      AuthStatus.proofInvalid =>
-        'Verification failed. Check your device clock and app version, then try again. Contact support if this continues.',
+      AuthStatus.proofInvalid => clockOff
+          ? "Check the phone's date and time. They differ from the server by more than a minute, "
+              'so uploads cannot be verified. Turn on automatic date and time in your phone settings, then try again.'
+          : 'Verification failed. Check your device clock and app version, then try again. Contact support if this continues.',
       AuthStatus.operationConflict =>
         'The server has a different record of this upload. Keep the recording and contact support.',
       _ => 'Verification is temporarily unavailable.',
@@ -43,14 +49,16 @@ Future<StartChoice?> showVerificationDialog(
         BuildContext context, GrantFailure failure,
         {required bool allowOffline,
         StoreLink? update,
-        VoidCallback? account}) =>
+        VoidCallback? account,
+        bool clockOff = false}) =>
     showDialog<StartChoice>(
         context: context,
         builder: (_) => VerificationDialog(
             failure: failure,
             allowOffline: allowOffline,
             update: update,
-            account: account));
+            account: account,
+            clockOff: clockOff));
 
 class VerificationDialog extends StatefulWidget {
   const VerificationDialog(
@@ -58,11 +66,15 @@ class VerificationDialog extends StatefulWidget {
       required this.failure,
       required this.allowOffline,
       this.update,
-      this.account});
+      this.account,
+      this.clockOff = false});
   final GrantFailure failure;
   final bool allowOffline;
   final StoreLink? update;
   final VoidCallback? account;
+
+  /// The refusal came with evidence that the phone's clock is wrong.
+  final bool clockOff;
 
   @override
   State<VerificationDialog> createState() => _VerificationDialogState();
@@ -96,6 +108,7 @@ class _VerificationDialogState extends State<VerificationDialog> {
         status == AuthStatus.verificationUnavailable;
     final account = {
       AuthStatus.verificationUnsupported,
+      AuthStatus.deviceUnsupported,
       AuthStatus.approvalPending,
       AuthStatus.signInRequired,
       AuthStatus.consentWithdrawn
@@ -109,7 +122,7 @@ class _VerificationDialogState extends State<VerificationDialog> {
         title: Text(
             outage ? 'Verification temporarily unavailable' : 'Uploads paused'),
         content: Text([
-          if (!outage) verificationMessage(status),
+          if (!outage) verificationMessage(status, clockOff: widget.clockOff),
           if (widget.allowOffline)
             'You can record this drive on your phone. Choose Upload later when access is available.'
           else

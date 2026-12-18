@@ -66,6 +66,11 @@ class CustomApiService {
     'scope_token',
   };
 
+  /// Proof of a MeshMapper transmission: the tag the radio sent and its
+  /// counter. Both matter only to MeshMapper, which checks them against the
+  /// session, so no forwarded row carries either.
+  static const transmissionFields = <String>{'wire_tag', 'ping_counter'};
+
   CustomApiService({
     required UserPreferences Function() prefsGetter,
     http.Client? client,
@@ -127,7 +132,8 @@ class CustomApiService {
       final enrichedPing = Map<String, dynamic>.from(ping);
       // The auto mode stamp is MeshMapper analytics, never a third party's.
       enrichedPing.remove('auto_mode');
-      enrichedPing.removeWhere((name, _) => privateFields.contains(name));
+      enrichedPing.removeWhere((name, _) =>
+          privateFields.contains(name) || transmissionFields.contains(name));
       // An altitude without a proved reference is never forwarded either; a
       // row from an older offline session can still carry one.
       final ref = enrichedPing['altitude_ref'];

@@ -11589,6 +11589,15 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           severity: ErrorSeverity.warning,
           autoSwitch: false);
     };
+    _apiQueueService.onUploadDropped = (rows) {
+      logError(
+          '$rows unconfirmed ${rows == 1 ? 'record was' : 'records were'} '
+          'removed. The server can no longer say whether '
+          '${rows == 1 ? 'it' : 'they'} arrived: more than 90 days passed, '
+          'or the account or the upload key of this app changed.',
+          severity: ErrorSeverity.warning,
+          autoSwitch: false);
+    };
     if (!_offlineSessionService.signed) return;
     _apiQueueService.recordings = _offlineSessionService;
     _apiQueueService.onOfflineRow = () async {
@@ -12709,6 +12718,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   void _onGrantChanged() {
     if (_isDisposed) return;
+    // A rotated key or another account can never read an older record.
+    _apiQueueService.enrollmentChanged();
     final status = grants?.status;
     if (status == AuthStatus.radioRevoked &&
         grants?.radioSession != _apiService.sessionId) {
@@ -12735,7 +12746,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       unawaited(_stopAutoPingGracefully().catchError((Object _) {
         debugWarn('[AUTH] Could not finish pausing the radio');
       }).whenComplete(() => _stoppingUploads = false));
-      logError('Uploads paused. Check upload access in Account settings.',
+      logError(
+          grants?.clockOff == true
+              ? "Uploads paused. Check the phone's date and time."
+              : 'Uploads paused. Check upload access in Account settings.',
           severity: ErrorSeverity.warning, autoSwitch: false);
     }
     notifyListeners();
@@ -12925,6 +12939,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         build: build,
       )..addListener(_onGrantChanged);
       await previous?.close();
+      _apiQueueService.enrollmentChanged();
     } on AuthStoreException catch (e) {
       debugWarn('[AUTH] Installation storage unavailable (${e.failure.name})');
     }

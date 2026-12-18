@@ -447,6 +447,8 @@ actor InstallationKeys {
     pendingApple[alias] = nil
   }
 
+  // The two definitive answers: this build is not the official app, or the
+  // device reports that it has no App Attest. Both hold for every attempt.
   private func appleSite(_ site: InstallationSite, alias: String) throws -> String {
     guard official else { throw InstallationFailure.unsupported }
     try requireInstallation(!development || site.environment == "dev")
@@ -514,6 +516,21 @@ actor InstallationKeys {
   }
 }
 
+extension InstallationFailure {
+  /// The code the channel reports for an error. "unsupported" is never derived
+  /// from one, not even from an App Attest error that claims it: only the
+  /// checks in appleSite name it, from the device flag and the build identity.
+  init(reporting error: Error) {
+    if let known = error as? InstallationFailure { self = known }
+    else if let device = error as? DCError {
+      switch device.code {
+      case .invalidKey, .invalidInput: self = .denied
+      default: self = .unavailable
+      }
+    } else { self = .unavailable }
+  }
+}
+
 #if canImport(Flutter)
 extension InstallationKeys {
   private static let shared: InstallationKeys? = {
@@ -558,15 +575,7 @@ extension InstallationKeys {
           if let data = reply as? Data { result(FlutterStandardTypedData(bytes: data)) }
           else { result(reply) }
         } catch {
-          let failure: InstallationFailure
-          if let known = error as? InstallationFailure { failure = known }
-          else if let device = error as? DCError {
-            switch device.code {
-            case .featureUnsupported: failure = .unsupported
-            case .invalidKey, .invalidInput: failure = .denied
-            default: failure = .unavailable
-            }
-          } else { failure = .unavailable }
+          let failure = InstallationFailure(reporting: error)
           result(FlutterError(code: failure.rawValue, message: nil, details: nil))
         }
       }

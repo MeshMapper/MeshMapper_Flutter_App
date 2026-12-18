@@ -388,6 +388,10 @@ enum AuthStatus {
   operationConflict(409, 'operation_conflict'),
   rateLimited(429, 'rate_limited'),
   verificationUnavailable(503, 'verification_unavailable'),
+
+  /// Decided on the phone and never sent by the server: the platform itself
+  /// reports that this device or build cannot produce an attestation.
+  deviceUnsupported(null, ''),
   unknown(null, '');
 
   const AuthStatus(this.httpStatus, this.reason);

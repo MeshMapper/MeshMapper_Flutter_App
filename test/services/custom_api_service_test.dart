@@ -217,6 +217,53 @@ void main() {
     expect(sent.single['altitude_acc'], 6);
   });
 
+  for (final source in ['online', 'offline']) {
+    test('the wire tag and ping counter are never forwarded ($source)',
+        () async {
+      ServerConfig.useLive();
+      addTearDown(ServerConfig.resetForTest);
+      final t = build();
+      final original = [
+        {
+          'type': 'TX',
+          'lat': 45.0,
+          'lon': -75.0,
+          'timestamp': 1757400000,
+          'heard_repeats': '4e(11.5)',
+          'ping_counter': 7,
+          'wire_tag': 'Kp3x',
+          'radio_freq': '910.525,62.5,7,5',
+        },
+        {'type': 'RX', 'lat': 45.0, 'lon': -75.0, 'timestamp': 1757400001},
+      ];
+      t.svc.forwardPings(original, source: source);
+      final sent = await t.sent.timeout(const Duration(seconds: 5));
+      expect(sent, [
+        {
+          'type': 'TX',
+          'lat': 45.0,
+          'lon': -75.0,
+          'timestamp': 1757400000,
+          'heard_repeats': '4e(11.5)',
+          'radio_freq': '910.525,62.5,7,5',
+          'contact': 'D873B1F2',
+          'iata': 'YOW',
+        },
+        {
+          'type': 'RX',
+          'lat': 45.0,
+          'lon': -75.0,
+          'timestamp': 1757400001,
+          'contact': 'D873B1F2',
+          'iata': 'YOW',
+        },
+      ]);
+      // The queue still needs both to settle the upload with MeshMapper.
+      expect(original.first['ping_counter'], 7);
+      expect(original.first['wire_tag'], 'Kp3x');
+    });
+  }
+
   test('credentials, proofs and server identifiers are never forwarded',
       () async {
     ServerConfig.useLive();

@@ -1,6 +1,7 @@
 package net.meshmapper.app
 
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.UserManager
@@ -52,18 +53,28 @@ internal object InstallationChannel {
                     }
                     main.post { result.success(value) }
                 } catch (error: Exception) {
-                    val code = when (error) {
-                        is InstallationError -> error.code
-                        is UserNotAuthenticatedException -> "locked"
-                        is IllegalArgumentException -> "denied"
-                        else -> "unavailable"
-                    }
+                    val code = installationCode(error)
                     main.post { result.error(code, null, null) }
                 }
             }
         }
     }
 }
+
+// "unsupported" is never derived from a failure. Only InstallationKeys names
+// it, from Keystore's own statement about a key it generated.
+internal fun installationCode(error: Exception): String = when (error) {
+    is InstallationError -> error.code
+    is UserNotAuthenticatedException -> "locked"
+    is IllegalArgumentException -> "denied"
+    else -> "unavailable"
+}
+
+// What Keystore reports for one key. Android 12 and later name a security
+// level, earlier releases only say inside secure hardware or not. An unknown
+// level is not a statement that the key is in software.
+internal fun softwareOnly(level: Int?, insideSecureHardware: Boolean): Boolean =
+    if (level == null) !insideSecureHardware else level == KeyProperties.SECURITY_LEVEL_SOFTWARE
 
 private const val KEYSTORE = "AndroidKeyStore"
 private fun keyStore() = KeyStore.getInstance(KEYSTORE).apply { load(null) }
@@ -92,6 +103,13 @@ private class AndroidInstallationKeys : InstallationKeyStore {
             info.keySize == 256 && info.purposes == KeyProperties.PURPOSE_SIGN &&
             KeyProperties.DIGEST_SHA256 in info.digests && !info.isUserAuthenticationRequired)
         return KeyInfo(alias, ks.getCertificate(alias).publicKey as ECPublicKey)
+    }
+
+    override fun softwareOnly(alias: String): Boolean {
+        val info = KeyFactory.getInstance(KeyProperties.KEY_ALGORITHM_EC, KEYSTORE)
+            .getKeySpec(keyStore().getKey(alias, null) as PrivateKey, AndroidKeyInfo::class.java)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) softwareOnly(info.securityLevel, true)
+        else softwareOnly(null, @Suppress("DEPRECATION") info.isInsideSecureHardware)
     }
 
     override fun evidence(alias: String): List<ByteArray> {

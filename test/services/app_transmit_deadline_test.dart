@@ -390,6 +390,60 @@ void main() {
     expect(d.canTransmit(1830101, sid), false,
         reason: 'reboot must invalidate');
   });
+  test('a second boundary between arrival and grant is capped at 300', () {
+    // The Date header is stamped when the request arrives. The grant is
+    // computed later, inside the same measured round trip.
+    final d = DriveDeadline();
+    expect(
+        d.confirm(sid,
+            sentMs: 1000, nowMs: 1020, serverSeconds: 100, expiresAt: 401),
+        true);
+    expect(d.until, 300001, reason: 'send-time anchor, never more than 300');
+    expect(d.canTransmit(300000, sid), true);
+    expect(d.canTransmit(300001, sid), false);
+    expect(
+        d.confirm(sid,
+            sentMs: 300010, nowMs: 300030, serverSeconds: 100, expiresAt: 401),
+        false,
+        reason: 'receipt replay');
+    expect(
+        d.confirm(sid,
+            sentMs: 300040, nowMs: 300060, serverSeconds: 399, expiresAt: 700),
+        true,
+        reason: 'heartbeat on the same drive');
+    expect(d.until, 599041);
+    expect(d.recoverable(2099040, sid), true);
+    expect(d.recoverable(2099041, sid), false);
+
+    final slow = DriveDeadline();
+    expect(
+        slow.confirm(sid,
+            sentMs: 1000, nowMs: 3500, serverSeconds: 100, expiresAt: 403),
+        true,
+        reason: 'a 2.5 s round trip can cross three boundaries');
+    expect(slow.until, 300001);
+
+    for (final (received, expires) in [
+      (1020, 402),
+      (1999, 402),
+      (3500, 404),
+      (1020, 700),
+      (1020, 100),
+      (1020, 99),
+    ]) {
+      final refused = DriveDeadline();
+      expect(
+          refused.confirm(sid,
+              sentMs: 1000,
+              nowMs: received,
+              serverSeconds: 100,
+              expiresAt: expires),
+          false,
+          reason: '$received $expires');
+      expect(refused.until, null);
+      expect(refused.canTransmit(received, sid), false);
+    }
+  });
   test('native elapsed clock advances', () async {
     final start = elapsedMilliseconds();
     expect(start, greaterThan(0));

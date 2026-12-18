@@ -365,6 +365,7 @@ class _ThemedAppState extends State<_ThemedApp> {
           if (navigator == null || overlay == null || !mounted) return null;
           return showVerificationDialog(overlay.context, failure,
               allowOffline: allowOffline, update: update,
+              clockOff: appState.grants?.clockOff ?? false,
               account: () => navigator.push(MaterialPageRoute<void>(
                   builder: (_) => const AccountSettingsPage())));
         };

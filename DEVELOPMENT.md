@@ -1256,15 +1256,25 @@ row.
 
 The journal also records whether a request for the frozen batch may have
 left the phone. `LiveBatchJournal.leaving` flushes a `sent` mark, with the
-time and the key generation, before each request is handed to the network
-(`ApiService.batchLeaving`, called from the transport right before the
-send). The mark is taken back only when that one request could not open a
-connection at all (`requestNeverLeft`: failed host lookup, connection
-refused, network or host unreachable) and no earlier request left. A
-timeout, a lost connection or any other failure counts as possibly sent. A
-session refusal that answers the first request that could have reached the
-server releases the batch (`ApiService.batchRefused`): the server holds
-nothing for it. A refusal of a later retry leaves it marked.
+time, the key generation and a digest of the installation identity
+(server, installation, method and approval), before each request is handed
+to the network (`ApiService.batchLeaving`, called from the transport right
+before the send). The mark is taken back only when that one request could
+not open a connection at all (`requestNeverLeft`) and no earlier request
+left. That is decided by the phase of the failure, not by its text: the
+signed transport's default client (`openingClient`,
+`lib/services/app_auth/opening_client_io.dart`) wraps the one call that
+opens the connection and turns a socket error raised there into
+`ConnectionNotOpened`. `requestNeverLeft` accepts only that type, and then
+only for a failed host lookup, a refused connection or an unreachable
+network or host. The same operating system text on a connection that was
+already open (a reused keep-alive socket, a failure while writing or
+reading) is a plain error and counts as possibly sent, as do a timeout and
+a lost connection. A browser build has no such client and counts every
+failure as possibly sent. A session refusal that answers the first request
+that could have reached the server releases the batch
+(`ApiService.batchRefused`): the server holds nothing for it. A refusal of
+a later retry leaves it marked.
 
 A frozen batch without the mark never left, so a disconnect, an offline
 switch or a session error saves its rows to Offline Sessions with the rest,
@@ -1276,8 +1286,9 @@ retries it once under its operation ID while the drive is still open,
 because only a live retry can finish an interrupted batch exactly once. A
 recorded success removes the rows. Without an answer the batch is kept
 back: `EndedBatches` (`lib/services/app_auth/ended_batches.dart`) moves its
-rows into `ended_<owner>` and its exact text, session, operation ID, time
-and key generation into `drive_ended_v1`, then clears the journal slot.
+rows into `ended_<owner>` and its exact text, session, operation ID, time,
+key generation and installation identity into `drive_ended_v1`, then clears
+the journal slot.
 Only that batch's rows are kept back. Every other row is saved as usual.
 The same move happens at the next bind for a journal a killed app left
 behind under an earlier session, and when another owner binds the same
@@ -1304,15 +1315,35 @@ pins installation, approval and account), the batch is less than 90 days
 old, no admission or release of this app's own is on the wire, and a second
 replay gets the same refusal. Then the untagged rows return to the owner
 queue for a new operation. A transmission tagged under the ended session is
-dropped, never re-sent. Past 90 days or under another key generation no
-answer can say what happened: the rows stay kept, are not asked about again
-on that drive and are never uploaded automatically. Every other answer
+dropped, never re-sent. Every other answer
 (timeout, 503, 429, a conflict, a hold on the installation) keeps the
 batch and is retried with backoff, at most eight rounds per drive and never
 sooner than the server's `Retry-After`. A refusal on such a replay stays
 with that batch and does not touch the write grant. Clear Queue discards
 the connected owner's kept-back batches, and a stationary discard drops
 those of its session.
+
+A kept-back batch whose result can no longer be learned is dropped, so
+nothing shows as stuck. That is the case when the key generation changed
+(a rotation), when the installation identity changed (another account,
+approval or installation), or 90 days after the batch was first sent, which
+is never later than the end of its session
+(`EndedBatches.recordLifetime`). `EndedBatches.dropUnknowable` marks the
+entry `dropped`, deletes exactly that operation's rows from `ended_<owner>`
+and then the entry, so an interrupted drop finishes on the next run and
+touches nothing else: not the queue, not another kept batch, not Offline
+Sessions. An entry without a readable send time or identity is treated the
+same way. `ApiQueueService.sweepHeld` runs it at start, when a bind loads
+the owner's batches, before each settling pass and when the enrollment
+changes (`enrollmentChanged`, called from the grant listener). It compares
+with the enrollment only while one is known: a signed-out or unenrolled
+phone drops by age alone. The log line carries counts only,
+`onUploadDropped` tells the driver how many records were removed and why,
+and `heldRecordCount` never includes a dropped batch, so Settings > Data >
+Unconfirmed Uploads shows only batches that can still be settled. Nothing
+tries to settle a batch before a rotation. A rotation that lands while a
+read is out is caught by the generation check on the reply, and the next
+sweep drops the batch.
 
 `ApiService.requestAuth` waits for a batch request that is still out, first
 attempt or replay, before it sends a release or a new admission, and a
@@ -1368,10 +1399,15 @@ Forwarding to a custom third-party endpoint removes every credential, proof
 and server side identifier from each item (`CustomApiService.privateFields`:
 keys, tokens, grants, proofs, signatures, session, operation, transfer,
 recording and installation identifiers, key aliases and scope tokens),
-whatever a queue row or a saved recording carries. Its logs name an error
-type only, never a reply body or a URL. The Dev server still forwards
-nothing. A success that arrives through reconciliation is credited and
-forwarded once, like the answer it replaces.
+whatever a queue row or a saved recording carries. It also removes
+`wire_tag` and `ping_counter` (`CustomApiService.transmissionFields`): both
+are proof of a MeshMapper transmission and mean nothing to anyone else.
+Every forwarding path, live answers, rows credited from the server's
+record, the upload of a saved recording and offline forwarding, goes
+through `CustomApiService.forwardPings`, so no item carries either. Its
+logs name an error type only, never a reply body or a URL. The Dev server
+still forwards nothing. A success that arrives through reconciliation is
+credited and forwarded once, like the answer it replaces.
 
 - **Storage**: Hive-based persistent queue survives app restarts
 - **Batch Size**: Max 50 messages per batch. A periodic batch timer uploads every 15 seconds (60 seconds on a constrained link), and a ping flush runs 5 seconds after a ping is enqueued (60 seconds constrained)
@@ -1451,11 +1487,30 @@ grant authority before publishing Connected and enabling the heartbeat.
 
 `EnrollmentClient` exchanges challenges only with the selected main origin.
 A supported installation proves its key silently. Portal sign-in and linking
-have no effect on verified grants. Only an authenticated unsupported verdict
-or a personal build selected explicitly with `--dart-define=PERSONAL_CLIENT=true`
-allows an initial personal application. A local verifier error or outage keeps
-the original verification method. A new application after withdrawal needs
-fresh consent. Never ship a verified distribution with that override.
+have no effect on verified grants. Three things allow an initial personal
+application: an authenticated unsupported verdict, a personal build selected
+explicitly with `--dart-define=PERSONAL_CLIENT=true`, and the platform's own
+statement that this device or build cannot attest. A local verifier error or
+outage keeps the original verification method. A new application after
+withdrawal needs fresh consent. Never ship a verified distribution with that
+override.
+
+"Cannot attest" is the native peer's `unsupported` code and nothing else.
+iOS reports it when `DCAppAttestService.isSupported` is false or the build
+identity is not the official one (simulator, another bundle ID, no App Attest
+environment). Android has no capability flag, so it reports it only when
+Keystore itself says the freshly created, challenged request key is software
+backed (`KeyInfo.securityLevel` on API 31 and later, `isInsideSecureHardware`
+before that). `denied`, `locked`, `unavailable`, a missing peer, a failed or
+malformed attestation, a chain of the wrong length and every Keystore or
+App Attest error stay errors, `DCError.featureUnsupported` included, and never
+open the account path. At a first enrollment that sent nothing,
+`GrantCoordinator` drops the pending enrollment and keeps
+`AuthStatus.deviceUnsupported` in the checkpoint. The prompt explains the
+limit and points to Account settings, where the driver can sign in and ask
+for personal uploads, or use **Try again** to verify the usual way. The
+server still decides eligibility and approves each installation. On an
+enrolled installation the same code is only a failed attempt.
 
 In Account settings, confirm the intended account and complete the separate
 browser authorization. The portal token authenticates `upload_start` only on
@@ -1561,6 +1616,29 @@ to a key anywhere on the mobile path. `SignedResponse`, `PreparedOperation`
 and `ProofCredential` print no contents, and library or socket errors are
 replaced by a plain unavailable failure so request bytes cannot reach a log.
 
+Two things can explain a `403 proof_invalid` on a mapping route without the
+installation being at fault, and `MappingAuthorization` checks both before
+the hold.
+
+- The phone clock. A proof is valid for 60 seconds either side of server
+  time. When the refusal's Date header differs from the phone's time at
+  sending by more than that (`clockOutsideProofWindow`), the hold is marked
+  `GrantCoordinator.clockOff` and the prompt, the Account page and the error
+  log say "Check the phone's date and time" in place of the generic text.
+  The mark lives in memory and ends with the next accepted grant. A reply
+  without a readable Date gives the generic text.
+- The drive binding. The server gives the same answer for an open drive it
+  no longer binds to this key, which a key rotation leaves behind when the
+  session was timed out at that moment. The live `/wardrive` door posts with
+  `openDrive`, so such a refusal arrives as `DriveProofRefused` and nothing
+  is held yet. `ApiService._admittedAfresh` then runs the usual expired
+  session recovery once. If that admits a new drive, the batch stays queued
+  and is sent under it. If the admission is refused, cannot be tried or
+  leaves the old drive in place, the refusal becomes the hold on the
+  installation as before. Only an accepted live request allows another such
+  attempt, so a refusal on the freshly admitted drive holds at once. A
+  refusal explained by the clock skips the admission.
+
 Regional reads use `ReadGrants`: a short lived read grant per region site,
 requested from the main site's public `/app-auth/read` with a new P-256 key
 that exists only in memory for that grant. The server refuses an
@@ -1607,6 +1685,8 @@ key without generating one. Keep both aliases through an uncertain result.
 Use the proposed key to recover a committed rotation, even if the previous
 key was lost. Only a lost unsupported decision can be recovered with the
 previous key. A platform or network error never authorizes portal fallback.
+The peer's `unsupported` code is a statement about the device, not an error
+(see Online verification above).
 When an advanced generation and stale trust context prevent recovery of
 that decision, honor the retry delay. The newer generation invalidates the
 old challenge. An explicit retry from the outage prompt or Account can sign
@@ -1930,6 +2010,15 @@ trip and rounding the server's second conservatively. Darwin uses
 No wall-clock comparison or persisted anchor grants transmission permission.
 An unavailable or regressing clock needs fresh confirmation. A duplicate or
 older expiry cannot move the deadline.
+
+The server stamps Date when the request arrives and grants 300 seconds from
+the second in which it handles the request, so `expires_at` minus Date can
+read 301 or more when a second boundary falls in between. Both instants lie
+inside the round trip the phone measured. `DriveDeadline.confirm` therefore
+accepts an excess of one second for every whole second of that round trip,
+plus one, and counts it as 300 from the send time, which is never later
+than the real grant. A larger excess, a difference below one second and an
+unreadable Date are refused as before.
 
 - Schedule the next heartbeat about one minute before expiry. Enforce the
   30-second spacing floor, one in-flight request, the six-per-minute circuit
@@ -2809,7 +2898,8 @@ The session server supplies the complete 14-character radio tag,
 unchanged on `#wardriving` and tracks that same payload for echoes. Broadcast
 My Coordinates optionally appends `:lat,lon` to the radio payload only.
 The queue retains the bare `wire_tag` and `ping_counter` in Hive fields
-17 and 16. Without both an issued tag and permission, skip the tagged send.
+17 and 16, for MeshMapper only: neither is forwarded to a custom endpoint.
+Without both an issued tag and permission, skip the tagged send.
 Never synthesize a tag or switch to coordinates. The legacy codec lives
 only in tests for the historical vectors.
 

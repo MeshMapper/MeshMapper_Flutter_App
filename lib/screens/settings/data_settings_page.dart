@@ -66,8 +66,9 @@ class DataSettingsPage extends StatelessWidget {
                     'Sent but not confirmed: ${appState.heldUploadCount}. '
                     'Kept on this phone and checked with the server when '
                     'the radio and account that sent them connect again. '
-                    'Clearing the queue while that radio is connected '
-                    'discards them.'),
+                    'Removed unchecked after 90 days, or when the account '
+                    'or the upload key of this app changes. Clearing the '
+                    'queue while that radio is connected discards them.'),
               ),
             ListTile(
               leading: const Icon(Icons.delete_sweep),

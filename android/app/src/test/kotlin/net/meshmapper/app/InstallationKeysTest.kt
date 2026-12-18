@@ -39,6 +39,10 @@ class InstallationKeysTest {
     private var locked = false
     private var failWrite = false
     private var failAfter = false
+    // What the key store reports for a challenged key, and how it can fail.
+    private var software = false
+    private var chain = 4
+    private var keystoreFailure: Exception? = null
     private val vault = object : InstallationVault {
         override fun checkUnlocked() { if (locked) throw InstallationError("locked") }
         override fun read(name: String) = files[name]
@@ -50,6 +54,7 @@ class InstallationKeysTest {
     }
     private val backing = object : InstallationKeyStore {
         override fun generate(alias: String, challenge: ByteArray?) {
+            if (challenge != null) keystoreFailure?.let { throw it }
             assertFalse(alias in pairs)
             pairs[alias] = KeyPairGenerator.getInstance("EC").apply {
                 initialize(ECGenParameterSpec("secp256r1"))
@@ -58,7 +63,8 @@ class InstallationKeysTest {
         override fun lookup(alias: String) = pairs[alias]?.let {
             KeyInfo(alias, it.public as ECPublicKey)
         }
-        override fun evidence(alias: String) = List(4) { byteArrayOf(it.toByte()) }
+        override fun softwareOnly(alias: String) = software
+        override fun evidence(alias: String) = List(chain) { byteArrayOf(it.toByte()) }
         override fun sign(alias: String, bytes: ByteArray) =
             Signature.getInstance("SHA256withECDSA").run {
                 initSign(pairs.getValue(alias).private)
@@ -191,6 +197,90 @@ class InstallationKeysTest {
         deny { create(old, c) }
         pairs.remove(old)
         deny { create(old, c) }
+    }
+
+    private fun refused(code: String, block: () -> Unit) {
+        try { block(); fail("accepted") } catch (e: InstallationError) { assertEquals(code, e.code) }
+    }
+
+    @Test fun onlyTheKeyStoreCanSayThatThisDeviceCannotAttest() {
+        val op = op("create", 5)
+        val c = challenge("enroll", op, 0)
+        replace(state(op = op))
+        // The key store reports the challenged key it just made as software
+        // backed. No hardware attestation can exist, whatever chain follows.
+        software = true
+        for (length in listOf(4, 3, 1, 0)) {
+            chain = length
+            refused("unsupported") { create(old, c) }
+        }
+        keys = restart()
+        refused("unsupported") { create(old, c) }
+        assertEquals(setOf(old), pairs.keys)
+        // A plain key for an account approval needs no attestation.
+        val consent = op("authorize", 10) + ("consent_id" to id(11))
+        replace(state(next, op = consent, source = "portal"))
+        val plain = create(next)
+        sign(next, "enrollment", control(challenge("portal_consent", consent, 0, "portal") +
+            ("request_key_thumbprint" to plain.thumbprint)))
+        // The same statement at a rotation. What follows is not decided here.
+        software = false
+        chain = 4
+        files.clear()
+        pairs.clear()
+        keys = restart()
+        val k = enroll()
+        val rotate = op("rotate", 12) + ("old_key_thumbprint" to k.thumbprint)
+        replace(state(gen = 1, op = rotate))
+        software = true
+        refused("unsupported") { create(next, challenge("rotate", rotate, 1)) }
+    }
+
+    @Test fun keyStoreFailuresAndBadChainsAreNeverCalledUnsupported() {
+        val op = op("create", 5)
+        val c = challenge("enroll", op, 0)
+        replace(state(op = op))
+        // A hardware key with a missing, short, long or oversized chain.
+        for (length in listOf(0, 1, 3, 6)) {
+            chain = length
+            deny { create(old, c) }
+        }
+        chain = 4
+        assertEquals("denied", installationCode(IllegalArgumentException()))
+        // The key store fails before it can say anything about the key.
+        files.clear()
+        pairs.clear()
+        keys = restart()
+        replace(state(op = op))
+        for (failure in listOf(java.security.ProviderException(), IOException(),
+            java.security.KeyStoreException(), IllegalStateException(), NullPointerException())) {
+            keystoreFailure = failure
+            try { create(old, c); fail("accepted") } catch (e: Exception) {
+                assertSame(failure, e)
+                assertEquals("unavailable", installationCode(e))
+            }
+        }
+        keystoreFailure = null
+        create(old, c)
+        // Only the explicit statement travels as "unsupported".
+        assertEquals("unsupported", installationCode(InstallationError("unsupported")))
+        assertEquals("locked", installationCode(InstallationError("locked")))
+        assertEquals("missing", installationCode(InstallationError("missing")))
+    }
+
+    @Test fun softwareOnlyFollowsWhatTheKeyStoreReports() {
+        // Before Android 12 the key store only says inside secure hardware or not.
+        assertFalse(softwareOnly(null, true))
+        assertTrue(softwareOnly(null, false))
+        // From Android 12 it names the level. Only "software" is a statement
+        // that no secure hardware holds the key. Unknown is not.
+        assertTrue(softwareOnly(android.security.keystore.KeyProperties.SECURITY_LEVEL_SOFTWARE, true))
+        for (level in listOf(android.security.keystore.KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT,
+            android.security.keystore.KeyProperties.SECURITY_LEVEL_STRONGBOX,
+            android.security.keystore.KeyProperties.SECURITY_LEVEL_UNKNOWN_SECURE,
+            android.security.keystore.KeyProperties.SECURITY_LEVEL_UNKNOWN, 99)) {
+            assertFalse(softwareOnly(level, false))
+        }
     }
 
     private fun opening(k: KeyInfo, kind: String = "registered") = site + mapOf(

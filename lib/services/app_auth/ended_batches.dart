@@ -41,10 +41,17 @@ class EndedBatch {
 /// so nothing uploads, stages or clears them by accident. Only the server's
 /// record for the original session and operation settles one: a recorded
 /// result removes it, a verdict that nothing was committed returns its
-/// untagged rows to the queue. Until then the rows stay here.
+/// untagged rows to the queue. Until then the rows stay here, unless the
+/// record can never be read again: then the batch is dropped.
 abstract final class EndedBatches {
+  /// The server keeps a batch result for 90 days after its session ended.
+  static const recordLifetime = Duration(days: 90);
+
   static Future<Box<String>> _entries() =>
       Hive.openBox<String>('drive_ended_v1', crashRecovery: false);
+
+  /// Whether the store was read since the app started.
+  static bool get opened => Hive.isBoxOpen('drive_ended_v1');
 
   static Future<Box<ApiQueueItem>> _rows(String owner) =>
       Hive.openBox<ApiQueueItem>('ended_$owner', crashRecovery: false);
@@ -86,6 +93,7 @@ abstract final class EndedBatches {
             'rows': data.length,
             'sent': entry['sent'],
             'generation': entry['generation'],
+            'identity': entry['identity'],
           }));
       await entries.flush();
     }
@@ -107,20 +115,79 @@ abstract final class EndedBatches {
     }
   }
 
+  /// A decision was already written for [entry]: its rows go back to the
+  /// queue or are dropped, and no answer of the server is awaited for it.
+  static bool _decided(Map<String, dynamic> entry) =>
+      entry['released'] == true || entry['dropped'] == true;
+
   /// The unanswered batches of [owner] on the selected server.
   static Future<List<EndedBatch>> of(String owner) async => [
         for (final entry in _all(await _entries()))
-          if (entry['owner'] == owner && entry['released'] != true)
-            EndedBatch._(entry)
+          if (entry['owner'] == owner && !_decided(entry)) EndedBatch._(entry)
       ];
 
-  /// How many observations wait here on the selected server, for any owner.
+  /// How many observations still wait here for the server's record, on the
+  /// selected server and for any owner.
   static Future<int> count() async {
     var total = 0;
     for (final entry in _all(await _entries())) {
-      total += entry['rows'] as int;
+      if (!_decided(entry)) total += entry['rows'] as int;
     }
     return total;
+  }
+
+  /// Whether the server's record for [entry] can never be read again: the
+  /// batch was sent [recordLifetime] ago or more, under another key
+  /// generation, or for another installation, method or approval than
+  /// [enrolled]. The server answers for a result only to the same account,
+  /// approval and key generation, and forgets it after that time. A mark
+  /// that was never written cannot be matched either. With [enrolled]
+  /// unknown only the age counts, and a clock that reads earlier than the
+  /// send proves no age at all.
+  static bool _unknowable(Map<String, dynamic> entry, int now,
+      ({String identity, int generation})? enrolled) {
+    final sent = entry['sent'];
+    if (sent is! int || now - sent >= recordLifetime.inMilliseconds) {
+      return true;
+    }
+    if (enrolled == null) return false;
+    return entry['generation'] != enrolled.generation ||
+        entry['identity'] != enrolled.identity;
+  }
+
+  /// Drops every batch on the selected server whose record can never be
+  /// read again, and finishes a drop that was interrupted. The decision is
+  /// written first, then the rows of that operation are removed, then the
+  /// entry, so every step can be repeated. Nothing else is touched: not
+  /// the live queue, not another operation and not a saved recording.
+  /// Returns how many batches and observations were dropped.
+  static Future<({int batches, int rows})> dropUnknowable(int now,
+      ({String identity, int generation})? enrolled) async {
+    final entries = await _entries();
+    var batches = 0;
+    var total = 0;
+    for (final entry in _all(entries).toList()) {
+      if (entry['released'] == true) continue;
+      if (entry['dropped'] != true && !_unknowable(entry, now, enrolled)) {
+        continue;
+      }
+      final owner = entry['owner'] as String;
+      final operation = entry['op'] as String;
+      final count = entry['rows'] as int;
+      if (entry['dropped'] != true) {
+        await entries.put(
+            _key(owner, operation), jsonEncode({...entry, 'dropped': true}));
+        await entries.flush();
+      }
+      final rows = await _rows(owner);
+      await rows.deleteAll([for (var i = 0; i < count; i++) _row(operation, i)]);
+      await rows.flush();
+      await entries.delete(_key(owner, operation));
+      await entries.flush();
+      batches++;
+      total += count;
+    }
+    return (batches: batches, rows: total);
   }
 
   /// The server holds a result for [batch]. It is forgotten before its rows

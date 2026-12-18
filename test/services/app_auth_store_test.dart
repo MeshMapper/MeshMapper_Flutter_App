@@ -1059,10 +1059,12 @@ void main() {
               .having((error) => error.toString(), 'text',
                   isNot(contains('secret')))));
     }
+    // No platform peer says nothing about the device: that is an error, never
+    // the peer's own "this device cannot attest".
     messenger.setMockMethodCallHandler(channel, null);
     await expectLater(
         const NativeKeys().createRequestKey(_live, null),
         throwsA(isA<NativeKeyException>().having((error) => error.failure,
-            'failure', NativeKeyFailure.unsupported)));
+            'failure', NativeKeyFailure.unavailable)));
   });
 }

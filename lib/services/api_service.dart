@@ -694,8 +694,9 @@ class ApiService {
   String? Function()? frozenBatchText;
 
   /// The frozen batch is about to be handed to the network, signed under
-  /// this key generation. It completes before the request can leave.
-  Future<void> Function(int generation)? batchLeaving;
+  /// this key generation for this installation identity. It completes
+  /// before the request can leave.
+  Future<void> Function(int generation, String identity)? batchLeaving;
 
   /// That request could not open a connection: nothing left the phone.
   Future<void> Function()? batchStayed;
@@ -900,6 +901,34 @@ class ApiService {
     }
   }
 
+  bool _freshAdmissionUsed = false;
+  Future<bool>? _freshAdmission;
+
+  /// An invalid proof on drive [id] can mean only that the server no longer
+  /// binds that drive to the current key. One fresh admission, signed by the
+  /// same key and grant, tells that apart from a verdict on the installation:
+  /// it either opens a new drive or is refused itself. It is tried once. A
+  /// proof refused again before the server accepted any request of the new
+  /// drive gets no second admission.
+  Future<bool> _admittedAfresh(String id) {
+    final running = _freshAdmission;
+    if (running != null) return running;
+    if (_freshAdmissionUsed || id != _sessionId) return Future.value(false);
+    _freshAdmissionUsed = true;
+    debugWarn('[SESSION] Proof refused on the open drive, trying one fresh '
+        'admission');
+    late final Future<bool> attempt;
+    attempt = _recoverExpiredSession()
+        .then((result) =>
+            result == SessionRecoveryResult.recovered ||
+            _sessionId != null && _sessionId != id)
+        .catchError((Object _) => false)
+        .whenComplete(() {
+      if (identical(_freshAdmission, attempt)) _freshAdmission = null;
+    });
+    return _freshAdmission = attempt;
+  }
+
   Future<http.Response> _signedWardrive(Map<String, dynamic> payload) async {
     final id = _sessionId!;
     final epoch = _driveEpoch;
@@ -958,18 +987,23 @@ class ApiService {
       }
     }
     final sent = _elapsed();
-    final http.Response response;
+    http.Response? answer;
+    DriveProofRefused? refused;
     final wire = payload['action'] == 'batch' ? Completer<void>() : null;
     if (wire != null) _batchOnWire = wire;
     try {
-      response = await installation!.post('wardrive', payload,
+      answer = await installation!.post('wardrive', payload,
           operationId: operation,
           stillCurrent: current,
           text: frozen,
           leaving: frozen == null || leaves == null
               ? null
-              : (grant) => leaves(grant.generation),
-          stayed: frozen == null ? null : stays);
+              : (grant) =>
+                  leaves(grant.generation, installation!.identityOf(grant)),
+          stayed: frozen == null ? null : stays,
+          openDrive: true);
+    } on DriveProofRefused catch (refusal) {
+      refused = refusal;
     } on GrantFailure catch (failure) {
       if (current() && failure.status == AuthStatus.rateLimited) {
         _wardriveBlockedUntil =
@@ -980,6 +1014,12 @@ class ApiService {
       wire?.complete();
       if (identical(_batchOnWire, wire)) _batchOnWire = null;
     }
+    if (refused != null) {
+      // The request is answered, so an admission may follow it now.
+      if (!await _admittedAfresh(id)) await refused.hold();
+      throw refused;
+    }
+    final response = answer!;
     if (!current()) throw unavailable;
     final data = jsonDecode(response.body) as Map;
     if (response.statusCode != 200 || data['success'] != true) {
@@ -1024,6 +1064,8 @@ class ApiService {
       }
       return response;
     }
+    // The server accepted a request of this drive: its binding is good.
+    _freshAdmissionUsed = false;
     if (refill != null &&
         seq >= _applied &&
         data['tx_allowed'] == true &&

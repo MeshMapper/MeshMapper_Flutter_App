@@ -11,10 +11,13 @@ import 'package:pointycastle/export.dart';
 
 import '../../utils/constants.dart';
 import '../server_config.dart';
+import 'drive_deadline.dart' show serverDate;
 import 'enrollment_client.dart';
 import 'grant_coordinator.dart';
 import 'models.dart';
 import 'native_keys.dart';
+import 'opening_client_stub.dart'
+    if (dart.library.io) 'opening_client_io.dart';
 
 /// D of an absent query and of an empty body.
 const emptyBodyHash = '47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU';
@@ -55,18 +58,39 @@ bool connectionWasAlreadyClosed(Object error) =>
     error is http.ClientException &&
     error.message.contains('Connection closed before full header was received');
 
+/// No connection could be opened for a request, so none of it was written
+/// to the network. Only the client that opens the connection can tell, so
+/// only [openingClient] creates this error.
+class ConnectionNotOpened extends http.ClientException {
+  ConnectionNotOpened(super.message, [super.uri]);
+}
+
 /// The connection could not be opened at all, so nothing was written to the
-/// network. A timeout or a connection lost later proves no such thing.
+/// network. A timeout or a connection lost later proves no such thing, and
+/// neither does the same operating system text on a connection that was
+/// already open: that request may have been delivered.
 bool requestNeverLeft(Object error) {
-  if (error is! http.ClientException &&
-      !error.runtimeType.toString().contains('SocketException')) {
-    return false;
-  }
-  final text = error.toString();
+  if (error is! ConnectionNotOpened) return false;
+  final text = error.message;
   return text.contains('Failed host lookup') ||
       text.contains('Connection refused') ||
       text.contains('Network is unreachable') ||
       text.contains('No route to host');
+}
+
+/// The server accepts a proof whose time is within this many seconds of its
+/// own clock, in either direction.
+const proofWindowSeconds = 60;
+
+/// Whether the reply to a request sent at [sentSeconds] on the phone's clock
+/// shows that clock outside the proof window. The proof carries the phone's
+/// time at sending and the Date header is the server's time at arrival, so
+/// this is the comparison the server made. A missing or unreadable header
+/// shows nothing.
+bool clockOutsideProofWindow(String? dateHeader, int sentSeconds) {
+  final server = serverDate(dateHeader);
+  return server != null &&
+      (server - sentSeconds).abs() > proofWindowSeconds;
 }
 
 /// A report, device or repeater action can be refused for what it says, be
@@ -400,7 +424,7 @@ class SignedTransport {
       Random? random})
       : _installation = installation,
         _regional = regional,
-        _client = client ?? http.Client(),
+        _client = client ?? openingClient(),
         _now = now ?? (() => DateTime.now().millisecondsSinceEpoch ~/ 1000),
         _random = random ?? Random.secure();
 

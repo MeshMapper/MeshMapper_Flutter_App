@@ -464,7 +464,7 @@ class ApiQueueService {
       _apiService.onStationary = discardStationary;
       _apiService.retryTagTransfer = _retryTagTransfer;
       try {
-        _heldRecords = await EndedBatches.count();
+        await sweepHeld();
       } catch (_) {
         // The count is for display. Each owner's records are read at bind.
       }
@@ -550,9 +550,13 @@ class ApiQueueService {
           // are kept back, apart from the queue, for the server's record of
           // that operation. Everything else is saved below as usual.
           final parked = batch.size;
+          final operation = batch.saved()['batch_id'] as String;
           await batch.park();
           await _loadEnded(owner);
-          onUploadHeld?.call(parked);
+          // A batch whose record can no longer be read was dropped at once.
+          if (_ended.any((kept) => kept.operation == operation)) {
+            onUploadHeld?.call(parked);
+          }
         } else if (batch.unsettled) {
           // Frozen for a request that never left the phone.
           await batch.release();
@@ -737,10 +741,10 @@ class ApiQueueService {
   void _watch(LiveBatchJournal batch) {
     var first = false;
     var departures = 0;
-    _apiService.batchLeaving = (generation) async {
+    _apiService.batchLeaving = (generation, identity) async {
       departures++;
       final marked = await batch.leaving(
-          generation, clock.now().millisecondsSinceEpoch);
+          generation, identity, clock.now().millisecondsSinceEpoch);
       first = first || marked;
     };
     _apiService.batchStayed = () async {
@@ -764,7 +768,8 @@ class ApiQueueService {
 
   /// Observations of batches that were sent, never answered and kept back
   /// when their drive ended, for every owner on the selected server. They
-  /// are in no queue and no manual recording.
+  /// are in no queue and no manual recording, and the server's record can
+  /// still settle each of them.
   int get heldRecordCount => _heldRecords;
   int _heldRecords = 0;
 
@@ -772,14 +777,65 @@ class ApiQueueService {
   /// the server may already hold it.
   void Function(int rows)? onUploadHeld;
 
+  /// This many kept-back observations were dropped: the server's record of
+  /// their batches can never be read again.
+  void Function(int rows)? onUploadDropped;
+
   var _ended = <EndedBatch>[];
   final _unknowable = <String>{};
   int _endedTries = 0;
   DateTime? _endedRetryAt;
   static const _endedTryLimit = 8;
-  static const _recordLifetime = Duration(days: 90);
+  static const _recordLifetime = EndedBatches.recordLifetime;
+
+  Future<void> _sweeps = Future.value();
+  ({String identity, int generation})? _sweptFor;
+
+  /// The enrolled installation may have changed: a key rotation, another
+  /// account or a first enrollment. Sweeps once for each new state, and
+  /// only once [init] has read the store: before that the sweep of [init]
+  /// itself is still to come.
+  void enrollmentChanged() {
+    final now = _apiService.installation?.enrolled;
+    if (now == null || now == _sweptFor || !EndedBatches.opened) return;
+    unawaited(sweepHeld().catchError((Object _) {
+      debugWarn('[API QUEUE] Could not review unanswered batches');
+    }));
+  }
+
+  /// Drops the kept-back batches whose record can never be read again: sent
+  /// 90 days ago or more, under another key generation, or for another
+  /// installation, method or approval than the one enrolled now. Then
+  /// counts what is left. Runs when the app starts, at every bind, before
+  /// each round of reads and whenever the enrolled installation changes.
+  /// Sweeps never overlap, and the log carries counts only.
+  Future<void> sweepHeld() {
+    final run = _sweeps.then((_) async {
+      final gateway = _apiService.installation;
+      if (gateway == null) return;
+      final enrolled = gateway.enrolled;
+      final dropped = await EndedBatches.dropUnknowable(
+          clock.now().millisecondsSinceEpoch, enrolled);
+      _sweptFor = enrolled;
+      final owner = _owner;
+      if (owner != null && dropped.batches > 0) {
+        _ended = await EndedBatches.of(owner);
+      }
+      _heldRecords = await EndedBatches.count();
+      if (dropped.batches > 0) {
+        debugLog('[API QUEUE] Dropped ${dropped.batches} unanswered '
+            'batch(es), ${dropped.rows} row(s): the server record can no '
+            'longer be read');
+        onUploadDropped?.call(dropped.rows);
+        onQueueUpdated?.call(queueSize);
+      }
+    });
+    _sweeps = run.then<void>((_) {}, onError: (Object _) {});
+    return run;
+  }
 
   Future<void> _loadEnded(String owner) async {
+    await sweepHeld();
     _ended = await EndedBatches.of(owner);
     _heldRecords = await EndedBatches.count();
   }
@@ -795,12 +851,15 @@ class ApiQueueService {
   /// than 90 days old, no admission or release of our own is on the wire,
   /// and a second request gets the same refusal. Any other answer leaves
   /// the rows where they are. Past 90 days or under another key generation
-  /// no answer can say what happened, so they stay kept and are not asked
-  /// about again on this drive.
+  /// no answer can say what happened. Such a batch is dropped before it is
+  /// asked about. One that turns out so only with the reply is not asked
+  /// about again on this drive and is dropped by the next sweep.
   Future<void> _settleEnded() async {
     final owner = _owner;
     final box = _box;
     if (owner == null || box == null || _ended.isEmpty || _terminal) return;
+    await sweepHeld();
+    if (_owner != owner || _box != box || _ended.isEmpty || _terminal) return;
     if (_endedRetryAt?.isAfter(clock.now()) == true ||
         _endedTries >= _endedTryLimit) {
       return;

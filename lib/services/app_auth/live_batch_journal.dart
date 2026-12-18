@@ -51,13 +51,20 @@ class LiveBatchJournal {
   bool get held => unsettled && (sent || conflicted);
 
   /// Call before a request for the frozen batch is handed to the network,
-  /// never after. Records the time and the key [generation] it is signed
-  /// under. True when this is the first request that may leave.
-  Future<bool> leaving(int generation, int now) => _serial(() async {
+  /// never after. Records the time, the key [generation] it is signed under
+  /// and the installation [identity] it is sent for. True when this is the
+  /// first request that may leave.
+  Future<bool> leaving(int generation, String identity, int now) =>
+      _serial(() async {
         final entry = _entry;
         if (entry == null || !unsettled) throw const OfflineSaveException();
         if (entry['sent'] != null) return false;
-        await _decide({...entry, 'sent': now, 'generation': generation});
+        await _decide({
+          ...entry,
+          'sent': now,
+          'generation': generation,
+          'identity': identity
+        });
         return true;
       });
 
@@ -68,7 +75,8 @@ class LiveBatchJournal {
         if (entry == null || !unsettled || !sent || conflicted) return;
         await _decide({...entry}
           ..remove('sent')
-          ..remove('generation'));
+          ..remove('generation')
+          ..remove('identity'));
       });
 
   /// The drive is over and the batch may be on the server. Its rows leave

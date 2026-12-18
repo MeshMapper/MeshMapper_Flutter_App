@@ -26,6 +26,18 @@ typedef EndedReply = ({
   bool vouched,
 });
 
+/// The server refused the proof of a request under an open drive. It gives
+/// the same answer for a drive it no longer binds to this key, which a key
+/// rotation leaves behind when the session was timed out at that moment. So
+/// this is not yet a verdict on the installation: the owner of the drive
+/// tries one fresh admission and calls [hold] when that settles nothing.
+class DriveProofRefused extends GrantFailure {
+  DriveProofRefused(this.hold) : super(AuthStatus.proofInvalid);
+
+  /// Treats the refusal as the verdict on the installation.
+  final Future<void> Function() hold;
+}
+
 /// The authorization boundary for both live and isolated upload sessions.
 /// The body is serialized once. The transport signs it anew for each HTTP
 /// attempt and never puts the grant, proof or receipts in a forwarding body.
@@ -82,6 +94,32 @@ class MappingAuthorization {
         .toString();
   }
 
+  /// Who the server keeps a batch result for: one installation with its
+  /// method and approval on one server. The radio is no part of it, since
+  /// any radio can connect again under the same identity.
+  static String _identity(String audience, String installId,
+          AuthProvider provider, String? approvalId) =>
+      sha256
+          .convert(utf8.encode(
+              jsonEncode([audience, installId, provider.wire, approvalId])))
+          .toString();
+
+  /// The identity a request under [grant] is sent for.
+  String identityOf(Grant grant) => _identity(grant.audience, grant.installId,
+      grant.provider, grant.credentials.approvalId);
+
+  /// The identity and key generation this phone is enrolled with now. Null
+  /// while they are not known, which is never the same as changed.
+  ({String identity, int generation})? get enrolled {
+    final now = _current()?.enrollment;
+    if (now == null) return null;
+    return (
+      identity: _identity(
+          now.audience, now.installId, now.provider, now.approvalId),
+      generation: now.generation,
+    );
+  }
+
   void reset() {
     _sessions.clear();
     _admitted.clear();
@@ -91,6 +129,8 @@ class MappingAuthorization {
   /// [stayed] reports that this request could not even open a connection.
   /// [ended] sends saved bytes under a session that is no longer open here:
   /// the reply is a read of the server's record and changes nothing.
+  /// With [openDrive] an invalid proof on a request of an open drive is
+  /// thrown as [DriveProofRefused] and left to the caller to settle.
   Future<http.Response> post(String route, Map<String, dynamic> body,
       {bool Function()? stillCurrent,
       String? operationId,
@@ -99,10 +139,11 @@ class MappingAuthorization {
       String? text,
       Future<void> Function(Grant grant)? leaving,
       Future<void> Function()? stayed,
-      bool ended = false}) async {
+      bool ended = false,
+      bool openDrive = false}) async {
     try {
       return await _post(route, body, stillCurrent, operationId, acceptSession,
-          scope, text, leaving, stayed, ended);
+          scope, text, leaving, stayed, ended, openDrive);
     } on GrantFailure {
       rethrow;
     } catch (_) {
@@ -156,7 +197,7 @@ class MappingAuthorization {
       bool Function()? stillCurrent, String? operationId,
       bool Function(Map<String, Object?>)? acceptSession, AuthScope scope,
       String? text, Future<void> Function(Grant grant)? leaving,
-      Future<void> Function()? stayed, bool ended) async {
+      Future<void> Function()? stayed, bool ended, bool openDrive) async {
     final auth = _current();
     final send = _send;
     final signed = transport;
@@ -202,6 +243,8 @@ class MappingAuthorization {
         throw unavailable;
       }
       final http.Response response;
+      // The phone's time as the proof of this attempt carries it.
+      final sentAt = auth.nowSeconds;
       var left = false;
       Future<void> depart() async {
         left = true;
@@ -269,10 +312,22 @@ class MappingAuthorization {
       if (!(ended
           ? refusalOfOneRequest(status)
           : refusalStaysWithRequest(scope, status))) {
-        await auth.handleStatus(status,
+        // A reply dated outside the proof window explains an invalid proof
+        // by the phone's clock, whatever else may be wrong.
+        final clockOff = status == AuthStatus.proofInvalid &&
+            clockOutsideProofWindow(response.headers['date'], sentAt);
+        Future<void> hold() => auth.handleStatus(status,
             forGrant: grant,
             retryAfter: delay,
-            sessionId: ended ? null : session);
+            sessionId: ended ? null : session,
+            clockOff: clockOff);
+        if (openDrive &&
+            session != null &&
+            status == AuthStatus.proofInvalid &&
+            !clockOff) {
+          throw DriveProofRefused(hold);
+        }
+        await hold();
       }
       throw GrantFailure(status, retryAfter: delay);
     }

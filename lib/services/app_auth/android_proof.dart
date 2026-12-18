@@ -58,7 +58,9 @@ class AndroidProof {
     return operation;
   }
 
-  /// A local platform error carries no permission to change methods.
+  /// A local platform error carries no permission to change methods. The
+  /// platform's own "cannot attest here" is not an error and is handled by
+  /// the coordinator, before anything is sent.
   static bool offerPortal(AuthStatusReply? decision) =>
       decision?.status == AuthStatus.verificationUnsupported;
 

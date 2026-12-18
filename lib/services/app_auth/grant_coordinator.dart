@@ -180,6 +180,14 @@ class GrantCoordinator extends ChangeNotifier {
   }
 
   AuthStatus? get status => _hold ?? _event;
+
+  /// The server refused a proof and dated its reply more than the proof
+  /// window away from this phone's clock, which explains the refusal. Known
+  /// only until the next change of authority or restart, and never for any
+  /// other refusal.
+  bool get clockOff =>
+      _clockOffAt == _epoch && status == AuthStatus.proofInvalid;
+  int? _clockOffAt;
   Duration? get retryAfter {
     final until = _journal['retry'] as int?;
     final remaining = until == null ? 0 : until - _now().millisecondsSinceEpoch;
@@ -190,6 +198,7 @@ class GrantCoordinator extends ChangeNotifier {
   bool get _canApply =>
       _state?.pendingOperation == null &&
       (_hold == AuthStatus.verificationUnsupported ||
+          _hold == AuthStatus.deviceUnsupported ||
           _hold == AuthStatus.consentWithdrawn ||
           personal &&
               !hasApplication &&
@@ -212,6 +221,28 @@ class GrantCoordinator extends ChangeNotifier {
       (!personal || _sessionMatches);
 
   bool usable(Grant grant) => owns(grant) && _now().isBefore(grant.expiresAt);
+
+  /// The enrolled installation with its method, approval and key generation,
+  /// as every grant of it carries them. Null while nothing is enrolled or
+  /// this coordinator is not the current one: unknown, never "changed".
+  ({
+    String audience,
+    String installId,
+    AuthProvider provider,
+    String? approvalId,
+    int generation
+  })? get enrollment {
+    final state = _state;
+    final id = state?.installId;
+    if (state == null || id == null) return null;
+    return (
+      audience: store.audience,
+      installId: id,
+      provider: state.provider,
+      approvalId: state.approvalId,
+      generation: state.generation,
+    );
+  }
 
   void _check(int epoch) {
     if (!current || epoch != _epoch) throw unavailable;
@@ -737,8 +768,14 @@ class GrantCoordinator extends ChangeNotifier {
 
   /// Pass the exact grant used by the request. A late 401 must not
   /// invalidate the successor shared by a concurrent sender.
+  ///
+  /// [clockOff] says the refused request showed the phone's clock outside
+  /// the proof window. It changes what the driver is told, never the hold.
   Future<void> handleStatus(AuthStatus status,
-      {Grant? forGrant, Duration? retryAfter, String? sessionId}) async {
+      {Grant? forGrant,
+      Duration? retryAfter,
+      String? sessionId,
+      bool clockOff = false}) async {
     if (!current || forGrant != null && !owns(forGrant)) return;
     if (status == AuthStatus.grantExpired) {
       _grant = null;
@@ -776,6 +813,8 @@ class GrantCoordinator extends ChangeNotifier {
       _event = status;
       notifyListeners();
     } else {
+      _clockOffAt =
+          clockOff && status == AuthStatus.proofInvalid ? _epoch + 1 : null;
       _invalidate(status);
     }
     await _exclusive((epoch) => _remember(epoch, failure));
@@ -911,6 +950,30 @@ class GrantCoordinator extends ChangeNotifier {
         if (!allowed) throw invalidProof;
       }
       rethrow;
+    } on NativeKeyException catch (failure) {
+      _check(epoch);
+      if (failure.failure == NativeKeyFailure.unsupported &&
+          op.purpose == AuthPurpose.enroll &&
+          method != AuthProvider.portal &&
+          !recovering &&
+          !_uncertain &&
+          !enrolled) {
+        // The platform says this device or build cannot attest at all. That
+        // is a fact, not a failed proof: nothing was sent and nothing was
+        // refused. Drop the enrollment and keep the outcome, so the driver
+        // can ask for an account approval. The server decides that request.
+        // Every other native answer stays a failed attempt below.
+        final pending = _state!;
+        await _save(
+            epoch,
+            pending.checkpoint(journal: {
+              ..._confirmed(pending),
+              'hold': AuthStatus.deviceUnsupported.name,
+            }));
+        throw const GrantFailure(AuthStatus.deviceUnsupported);
+      }
+      if (optional && !_uncertain) await _discardExpired(epoch);
+      rethrow;
     } catch (_) {
       _check(epoch);
       // Before the first send an optional upgrade has made no server
@@ -1034,6 +1097,7 @@ class GrantCoordinator extends ChangeNotifier {
       throw unavailable;
     }
     _event = null;
+    _clockOffAt = null;
     _missing = false;
     return _grant = Grant._(store.audience, alias, method, issued, expiry);
   }

@@ -35,6 +35,7 @@ import 'package:mesh_mapper/services/meshcore/packet_metadata.dart';
 import 'package:mesh_mapper/services/meshcore/packet_validator.dart';
 import 'package:mesh_mapper/services/meshcore/rx_logger.dart';
 import 'package:mesh_mapper/widgets/ping_controls.dart';
+import 'package:mesh_mapper/widgets/verification_dialog.dart';
 
 // ignore: depend_on_referenced_packages
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
@@ -108,6 +109,11 @@ void main() {
   http.Response? consentReply;
   bool appleOffline = false;
   bool interruptFinal = false;
+  // What the platform peer answers when asked for attestation: a refusal
+  // code, no peer at all, or a certificate chain of this length.
+  String? attestRefusal;
+  bool attestPeer = true;
+  int attestChain = 4;
   int? profileId;
 
   Future<http.Response> serve(http.Request request) async {
@@ -250,6 +256,9 @@ void main() {
     consentReply = null;
     appleOffline = false;
     interruptFinal = false;
+    attestRefusal = null;
+    attestPeer = true;
+    attestChain = 4;
     exchanges.clear();
     starts.clear();
     browser.clear();
@@ -293,6 +302,12 @@ void main() {
           keys.putIfAbsent(alias, () => FixtureSigner.jwk);
           return {'alias': alias, 'jwk': keys[alias]};
         case 'createRequestKey':
+          if (args['challenge'] != null) {
+            if (!attestPeer) throw MissingPluginException();
+            if (attestRefusal case final code?) {
+              throw PlatformException(code: code);
+            }
+          }
           keys.putIfAbsent(
               alias,
               () => contexts[keys.isEmpty ? 'android' : 'rotation']['jwk']
@@ -302,7 +317,7 @@ void main() {
             'jwk': keys[alias],
             if (args['challenge'] != null)
               'certificate_chain':
-                  List.generate(4, (i) => Uint8List.fromList([i]))
+                  List.generate(attestChain, (i) => Uint8List.fromList([i]))
           };
         case 'readRequestKey':
           if (!keys.containsKey(alias)) {
@@ -338,6 +353,10 @@ void main() {
           }
           return Uint8List(64);
         case 'createAppleKey':
+          if (!attestPeer) throw MissingPluginException();
+          if (attestRefusal case final code?) {
+            throw PlatformException(code: code);
+          }
           if (appleOffline) throw PlatformException(code: 'unsupported');
           return {'alias': alias, 'apple_key_id': base64.encode(Uint8List(32))};
         case 'appleEvidence':
@@ -484,6 +503,124 @@ void main() {
     expect(store.state!.approvalId, approval);
     expect(records.values.single, isNot(contains(b(14, 32))));
     expect(records.values.single, isNot(contains(tokens.token)));
+  });
+  for (final target in [AuthPlatform.ios, AuthPlatform.android]) {
+    test(
+        'a device that cannot attest is offered account approval (${target.name})',
+        () async {
+      platform = target;
+      await restart();
+      attestRefusal = 'unsupported';
+      await expectLater(
+          require(),
+          throwsA(isA<GrantFailure>().having(
+              (f) => f.status, 'status', AuthStatus.deviceUnsupported)));
+      // Nothing was sent and the enrollment is gone, not parked for a retry.
+      expect(exchanges, isEmpty);
+      expect(store.state!.pendingOperation, isNull);
+      expect(store.state!.installId, isNull);
+      expect(coordinator.needsRecovery, false);
+      expect(coordinator.status, AuthStatus.deviceUnsupported);
+      expect(coordinator.canConsent, true);
+      // The outcome is kept: no attestation is tried again unasked.
+      final asked = methods.length;
+      await expectLater(require(), failed);
+      expect(methods.length, asked);
+      await restart();
+      expect(coordinator.status, AuthStatus.deviceUnsupported);
+      expect(coordinator.canConsent, true);
+      await expectLater(require(), failed);
+      expect(methods.length, asked);
+      // The driver asks, the server decides: a plain key and a browser
+      // approval for this installation, with no attestation involved.
+      await coordinator.beginConsent(AuthPurpose.portalConsent);
+      await callback();
+      final grant = await require();
+      expect(grant.provider, AuthProvider.portal);
+      expect(grant.credentials.approvalId, approval);
+      expect(exchanges.map((x) => x['purpose']), ['portal_consent']);
+      expect(exchanges.single.containsKey('evidence'), false);
+      expect(coordinator.status, isNull);
+    });
+    test(
+        'an explicit retry after "cannot attest" verifies again the usual way (${target.name})',
+        () async {
+      platform = target;
+      await restart();
+      attestRefusal = 'unsupported';
+      await expectLater(require(), failed);
+      await expectLater(coordinator.verifyAgain(), failed);
+      expect(coordinator.status, AuthStatus.deviceUnsupported);
+      expect(coordinator.canConsent, true);
+      expect(exchanges, isEmpty);
+      attestRefusal = null;
+      final grant = await coordinator.verifyAgain();
+      expect(grant.provider,
+          target == AuthPlatform.ios ? AuthProvider.apple : AuthProvider.android);
+      expect(exchanges.map((x) => x['purpose']), ['enroll']);
+      expect(coordinator.status, isNull);
+      expect(coordinator.canConsent, false);
+    });
+    for (final cause in [
+      'denied',
+      'locked',
+      'unavailable',
+      'missing',
+      'anything else',
+      'no peer',
+      if (target == AuthPlatform.android) ...['short chain', 'long chain'],
+    ]) {
+      test(
+          'a native error ($cause) at enrollment never opens account approval (${target.name})',
+          () async {
+        platform = target;
+        await restart();
+        switch (cause) {
+          case 'no peer':
+            attestPeer = false;
+          case 'short chain':
+            attestChain = 3;
+          case 'long chain':
+            attestChain = 6;
+          default:
+            attestRefusal = cause;
+        }
+        for (var attempt = 0; attempt < 2; attempt++) {
+          await expectLater(
+              attempt == 0 ? require() : coordinator.verifyAgain(),
+              throwsA(isA<GrantFailure>().having((f) => f.status, 'status',
+                  AuthStatus.verificationUnavailable)));
+          expect(exchanges, isEmpty);
+          expect(coordinator.status, AuthStatus.verificationUnavailable);
+          expect(coordinator.canConsent, false);
+          expect(store.state!.journal.containsKey('hold'), false);
+          await restart();
+          expect(coordinator.canConsent, false);
+          expect(coordinator.status, isNull);
+        }
+        await expectLater(
+            coordinator.beginConsent(AuthPurpose.portalConsent), failed);
+        expect(starts, isEmpty);
+      });
+    }
+  }
+  test('"cannot attest" on an enrolled installation is only a failed attempt',
+      () async {
+    final grant = await require();
+    attestRefusal = 'unsupported';
+    build = 'two';
+    await restart();
+    await expectLater(
+        require(),
+        throwsA(isA<GrantFailure>().having(
+            (f) => f.status, 'status', AuthStatus.verificationUnavailable)));
+    expect(exchanges.map((x) => x['purpose']), ['enroll']);
+    expect(coordinator.canConsent, false);
+    expect(store.state!.installId, grant.installId);
+    expect(store.state!.provider, AuthProvider.android);
+    expect(store.state!.journal.containsKey('hold'), false);
+    attestRefusal = null;
+    expect((await require()).generation, 2);
   });
   test(
       'approval_pending collect, lost collect, password reauth and same account',
@@ -1432,8 +1569,9 @@ void main() {
           wire.sent.add((op, jsonEncode(body)));
           if (wire.lose == 'request') throw TimeoutException('lost');
           if (wire.lose == 'offline') {
-            throw const SocketException("Failed host lookup: 'example.invalid'");
+            throw ConnectionNotOpened("Failed host lookup: 'example.invalid'");
           }
+          if (wire.fail case final Object error) throw error;
           final hold = wire.hold;
           final posted = wire.posted;
           final answer = wire.answer?.call(body, op) ?? peer.post(body, op);
@@ -1538,6 +1676,41 @@ void main() {
             'sent'],
         isNotNull);
   });
+
+  // The same operating system text on a connection that was already open
+  // says nothing about what the server received.
+  for (final (name, error) in <(String, Object)>[
+    ('no route', const SocketException('No route to host')),
+    ('unreachable', const SocketException('Network is unreachable')),
+    (
+      'refused text',
+      http.ClientException('SocketException: Connection refused')
+    ),
+    (
+      'lookup text',
+      http.ClientException("Failed host lookup: 'example.invalid'")
+    ),
+  ]) {
+    test('a failure on an open connection counts as sent ($name)', () async {
+      final (api, queue, _, wire) = await endedDrive();
+      final files = await manualFiles();
+      await fixtureRx(queue, 46);
+      wire.fail = error;
+      await queue.forceUpload();
+      expect(wire.sent.length, 1);
+      expect(
+          jsonDecode(Hive.box<String>('drive_batches_v1').get(api.driveOwner)!)[
+              'sent'],
+          isNotNull);
+      // It is kept back at the end of the drive, never saved for a manual
+      // upload that could credit it twice.
+      expect(
+          await queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
+          0);
+      expect(files.sessions, isEmpty);
+      expect(queue.heldRecordCount, 1);
+    });
+  }
 
   test('a batch still on the wire is kept back and its late answer is not lost',
       () async {
@@ -1867,49 +2040,212 @@ void main() {
     });
   });
 
-  for (final cause in ['after 90 days', 'under another key generation']) {
-    test('a refusal $cause leaves the rows kept and never sends them',
-        () async {
-      var now = DateTime.utc(2026, 12, 17, 12);
-      await withClock(Clock(() => now), () async {
-        final (api, queue, peer, wire) = await endedDrive();
-        final files = await manualFiles();
-        await fixtureRx(queue, 141);
-        wire.lose = 'request';
-        await queue.forceUpload();
-        await queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32);
-        wire.lose = null;
-        if (cause == 'after 90 days') {
-          now = now.add(const Duration(days: 90, minutes: 1));
-        } else {
-          final key = endedBox().keys.single;
-          final entry = jsonDecode(endedBox().get(key)!) as Map;
-          await endedBox().put(key,
-              jsonEncode({...entry, 'generation': entry['generation'] + 1}));
-        }
-        await nextDrive(api, queue);
-        await queue.forceUpload();
-        // One read. Its refusal cannot say what happened to the batch.
-        expect(wire.sent.length, 3);
-        expect(queue.heldRecordCount, 1);
-        expect(queue.queueSize, 0);
-        now = now.add(const Duration(hours: 2));
-        await fixtureRx(queue, 142);
-        await queue.forceUpload();
-        // The drive goes on. The kept rows are neither asked about again
-        // nor sent, and they are in no manual recording.
-        expect(wire.sent.length, 4);
-        expect(jsonDecode(wire.sent[3].$2)['data'].single['timestamp'], 142);
-        expect(peer.commits, 1);
-        expect(queue.heldRecordCount, 1);
-        expect(files.sessions, isEmpty);
-        // Only the driver's own clear removes them.
-        await queue.clear();
-        expect(queue.heldRecordCount, 0);
-        expect(endedBox().isEmpty, true);
+  /// What a drop must leave alone: the queue rows, every saved recording
+  /// and each file of the recording store.
+  String besides(ApiQueueService queue, OfflineSessionService files) =>
+      jsonEncode({
+        'queue': [for (final item in queue.testBox!.values) item.toApiJson()],
+        'saved': [for (final session in files.sessions) session.data],
+        'journal': Hive.box<String>('drive_batches_v1').toMap(),
+        'disk': {
+          for (final file in recordingsDir
+              .listSync(recursive: true)
+              .whereType<File>()
+              .toList()
+            ..sort((a, b) => a.path.compareTo(b.path)))
+            file.path: base64Encode(file.readAsBytesSync())
+        },
       });
+
+  /// A drive that ends with one batch sent and unanswered, one row saved
+  /// for a manual upload and one row still in the queue. [signed] saves
+  /// into the recording store a phone uses.
+  Future<(ApiService, ApiQueueService, _BatchPeer, _Wire, OfflineSessionService)>
+      keptBatch({bool signed = false}) async {
+    OfflineSessionService? disk;
+    if (signed) {
+      SharedPreferences.setMockInitialValues({});
+      disk = mobile();
+      await disk.init();
+    }
+    final (api, queue, peer, wire) = await endedDrive(saved: disk);
+    final files = disk ?? await manualFiles();
+    await fixtureRx(queue, 161);
+    wire.lose = 'request';
+    await queue.forceUpload();
+    await fixtureRx(queue, 162);
+    expect(await queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
+        1);
+    await fixtureRx(queue, 163);
+    wire.lose = null;
+    expect(queue.heldRecordCount, 1);
+    expect(endedBox().length, 1);
+    expect(Hive.box<ApiQueueItem>('ended_${api.driveOwner}').length, 1);
+    expect(files.sessions.single.data['pings'].single['timestamp'], 162);
+    expect(queue.queueSize, 1);
+    expect(wire.sent.length, 2);
+    return (api, queue, peer, wire, files);
+  }
+
+  for (final signed in [false, true]) {
+    test(
+        'a key rotation drops a kept batch and leaves a saved recording alone '
+        '(${signed ? 'phone' : 'plain'} store)', () async {
+      final (api, queue, peer, wire, files) = await keptBatch(signed: signed);
+      final owner = api.driveOwner!;
+      final before = besides(queue, files);
+      expect((await coordinator.verifyAgain(rotate: true)).generation, 2);
+      await nextDrive(api, queue);
+      // The record of that batch can never be read under the new key. It is
+      // gone, with its rows, and nothing was asked or sent for it.
+      expect(queue.heldRecordCount, 0);
+      expect(endedBox().isEmpty, true);
+      expect(Hive.box<ApiQueueItem>('ended_$owner').isEmpty, true);
+      expect(wire.sent.length, 2);
+      // The saved recording still waits for its manual upload, and the queue
+      // row is still queued.
+      expect(besides(queue, files), before);
+      expect(files.sessions.single.data['pings'].single['timestamp'], 162);
+      await queue.forceUpload();
+      expect(wire.sent.length, 3);
+      expect(jsonDecode(wire.sent[2].$2)['data'].single['timestamp'], 163);
+      expect(jsonDecode(wire.sent[2].$2)['session_id'], api.sessionId);
+      expect(peer.commits, 1);
+      expect(queue.queueSize, 0);
+      expect(besides(queue, files), isNot(before));
+      expect(files.sessions.single.data['pings'].single['timestamp'], 162);
     });
   }
+
+  test('a batch sent under a key rotated during the drive is not kept at all',
+      () async {
+    final (_, queue, peer, wire) = await endedDrive();
+    final held = <int>[];
+    final dropped = <int>[];
+    queue.onUploadHeld = held.add;
+    queue.onUploadDropped = dropped.add;
+    final files = await manualFiles();
+    await fixtureRx(queue, 171);
+    wire.lose = 'request';
+    await queue.forceUpload();
+    expect((await coordinator.verifyAgain(rotate: true)).generation, 2);
+    await fixtureRx(queue, 172);
+    expect(await queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
+        1);
+    // The driver is not told that it waits for a check that cannot happen.
+    expect(held, isEmpty);
+    expect(dropped, [1]);
+    expect(queue.heldRecordCount, 0);
+    expect(endedBox().isEmpty, true);
+    expect(files.sessions.single.data['pings'].single['timestamp'], 172);
+    expect(queue.queueSize, 0);
+    expect(peer.commits, 0);
+  });
+
+  test('a kept batch of another account is dropped, one of another radio stays',
+      () async {
+    final (api, queue, peer, wire, files) = await keptBatch();
+    final key = endedBox().keys.single;
+    final entry = jsonDecode(endedBox().get(key)!) as Map;
+    // The mark names the installation, method and approval, not the radio.
+    expect(entry['identity'], matches(RegExp(r'^[0-9a-f]{64}$')));
+    expect(entry['identity'], isNot(entry['owner']));
+    expect(entry['generation'], 1);
+    final before = besides(queue, files);
+
+    // Another radio on the same installation and account settles nothing
+    // and drops nothing: the first radio can still come back.
+    await api.requestAuth(reason: 'disconnect', publicKey: 'aa' * 32);
+    await queue.clearOnDisconnect();
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'bb' * 32, lat: 0, lon: 0);
+    expect(api.driveOwner, isNot(entry['owner']));
+    await queue.forceUpload();
+    expect(queue.heldRecordCount, 1);
+    expect(endedBox().get(key), jsonEncode(entry));
+    expect(wire.sent.length, 2);
+
+    // The same radio under another approval: the stored result belongs to
+    // an account this installation no longer uploads for.
+    await endedBox().put(key, jsonEncode({...entry, 'identity': 'f' * 64}));
+    await api.requestAuth(reason: 'disconnect', publicKey: 'bb' * 32);
+    await queue.clearOnDisconnect();
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'aa' * 32, lat: 0, lon: 0);
+    expect(queue.heldRecordCount, 0);
+    expect(endedBox().isEmpty, true);
+    expect(Hive.box<ApiQueueItem>('ended_${entry['owner']}').isEmpty, true);
+    expect(wire.sent.length, 2);
+    expect(besides(queue, files), before);
+    expect(peer.commits, 0);
+  });
+
+  test('a kept batch is dropped 90 days after it was sent, not before',
+      () async {
+    var now = DateTime.utc(2026, 12, 17, 12);
+    await withClock(Clock(() => now), () async {
+      final (api, queue, _, wire, files) = await keptBatch();
+      final owner = api.driveOwner!;
+      final before = besides(queue, files);
+      Future<int> shown() async {
+        final fresh = ApiQueueService(apiService: api);
+        addTearDown(fresh.dispose);
+        await fresh.init();
+        return fresh.heldRecordCount;
+      }
+
+      now = now.add(const Duration(days: 89, hours: 23));
+      expect(await shown(), 1);
+      expect(endedBox().length, 1);
+      now = now.add(const Duration(hours: 1));
+      // The count the Data settings tile shows is taken when the app
+      // starts, with no radio connected and nothing sent.
+      expect(await shown(), 0);
+      expect(endedBox().isEmpty, true);
+      expect(Hive.box<ApiQueueItem>('ended_$owner').isEmpty, true);
+      expect(wire.sent.length, 2);
+      expect(besides(queue, files), before);
+    });
+  });
+
+  test('an interrupted drop finishes and touches only its own entries',
+      () async {
+    final (api, queue, _, wire, files) = await keptBatch();
+    final owner = api.driveOwner!;
+    final key = endedBox().keys.single;
+    final entry = jsonDecode(endedBox().get(key)!) as Map;
+    final rows = Hive.box<ApiQueueItem>('ended_$owner');
+    // Rows of some other operation and a batch kept for another server.
+    await rows.put('other|0', rows.values.single.copy());
+    await endedBox().put(
+        'elsewhere|op',
+        jsonEncode({
+          ...entry,
+          'audience': 'https://elsewhere.example.invalid',
+          'generation': 7
+        }));
+    final before = besides(queue, files);
+    Future<int> restart() async {
+      final fresh = ApiQueueService(apiService: api);
+      addTearDown(fresh.dispose);
+      await fresh.init();
+      return fresh.heldRecordCount;
+    }
+
+    // The decision was written and the app died before anything was removed.
+    await endedBox().put(key, jsonEncode({...entry, 'dropped': true}));
+    expect(await restart(), 0);
+    expect(endedBox().keys, ['elsewhere|op']);
+    expect(rows.keys, ['other|0']);
+
+    // The rows were removed and the app died before the entry was.
+    await endedBox().put(key, jsonEncode({...entry, 'dropped': true}));
+    expect(await restart(), 0);
+    expect(endedBox().keys, ['elsewhere|op']);
+    expect(rows.keys, ['other|0']);
+    expect(wire.sent.length, 2);
+    expect(besides(queue, files), before);
+  });
 
   test('answers that are no verdict keep the batch and are not hammered',
       () async {
@@ -2889,6 +3225,289 @@ void main() {
     expect(posts, 1);
     expect(recovered, 1);
     expect(api.listeningOnly, true);
+  });
+
+  test('replies dated a second before the grant keep the drive transmitting',
+      () async {
+    var ms = 0;
+    var lag = 1;
+    final routes = <String>[];
+    final gateway = MappingAuthorization(() => coordinator,
+        send: (_, route, body, op) async {
+      routes.add(route == 'auth' ? route : '${body['action']}');
+      final now = time + ms ~/ 1000;
+      return http.Response(
+          jsonEncode({
+            'success': true,
+            'tx_allowed': true,
+            'rx_allowed': true,
+            'expires_at': now + 300,
+            if (route == 'auth') ...{
+              'session_id': 'ZZZ-20261217-0001',
+              'zone': {'code': 'ZZZ'},
+              ...block(1)
+            }
+          }),
+          200,
+          headers: {
+            // Stamped when the request arrived, before the grant was made.
+            'date': HttpDate.format(DateTime.fromMillisecondsSinceEpoch(
+                (now - lag) * 1000,
+                isUtc: true))
+          });
+    });
+    final api = ApiService(
+        installation: gateway,
+        elapsed: () => ms,
+        reservations:
+            TagReservations(load: (_) async => null, save: (_, __) async {}));
+    addTearDown(api.dispose);
+    final radio = 'ae' * 32;
+    await api.requestAuth(reason: 'connect', publicKey: radio, lat: 0, lon: 0);
+    expect(api.listeningOnly, false, reason: 'admission');
+    expect(api.sessionExpiresAt, time + 300);
+    expect(api.permit(radio).until, 299001);
+    ms = 100000;
+    await api.sendHeartbeat(lat: 0, lon: 0);
+    expect(api.listeningOnly, false, reason: 'heartbeat');
+    expect(api.sessionExpiresAt, time + 400);
+    expect(api.permit(radio).until, 399001);
+    ms = 200000;
+    expect(
+        await api.uploadBatch([
+          {'type': 'RX'}
+        ]),
+        UploadResult.success);
+    expect(api.listeningOnly, false, reason: 'batch');
+    expect(api.sessionExpiresAt, time + 500);
+    final command = api.permit(radio);
+    expect(command.until, 499001);
+    expect(routes, ['auth', 'heartbeat', 'batch']);
+
+    // More boundaries than the round trip can hold is not a Server grant.
+    ms = 300000;
+    lag = 2;
+    await api.sendHeartbeat(lat: 0, lon: 0);
+    expect(api.sessionExpiresAt, time + 500);
+    expect(api.permit(radio).until, 499001);
+    ms = 499000;
+    expect(command.allowed(), true);
+    ms = 499001;
+    expect(command.allowed(), false);
+  });
+
+  String dated(int seconds) => HttpDate.format(
+      DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true));
+  const clockText = "Check the phone's date and time";
+
+  test('only a reply dated outside the proof window shows a wrong clock', () {
+    expect(clockOutsideProofWindow(dated(1061), 1000), true);
+    expect(clockOutsideProofWindow(dated(939), 1000), true);
+    expect(clockOutsideProofWindow(dated(1060), 1000), false);
+    expect(clockOutsideProofWindow(dated(940), 1000), false);
+    expect(clockOutsideProofWindow(dated(1000), 1000), false);
+    expect(clockOutsideProofWindow(null, 1000), false);
+    expect(clockOutsideProofWindow('yesterday', 1000), false);
+    expect(verificationMessage(AuthStatus.proofInvalid, clockOff: true),
+        contains(clockText));
+    expect(verificationMessage(AuthStatus.proofInvalid),
+        isNot(contains(clockText)));
+    // The clock explains an invalid proof and nothing else.
+    for (final status in AuthStatus.values) {
+      if (status == AuthStatus.proofInvalid) continue;
+      expect(verificationMessage(status, clockOff: true),
+          verificationMessage(status));
+    }
+  });
+
+  for (final (name, offset, clock) in [
+    ('61 s ahead of the phone', 61, true),
+    ('61 s behind the phone', -61, true),
+    ('60 s ahead of the phone', 60, false),
+    ('60 s behind the phone', -60, false),
+    ('without a date', null, false),
+  ]) {
+    test('a refused proof dated $name: wrong clock is $clock', () async {
+      var refuse = true;
+      final api = ApiService(
+          installation: MappingAuthorization(() => coordinator,
+              send: (_, route, body, op) async => refuse
+                  ? http.Response(
+                      jsonEncode({'success': false, 'reason': 'proof_invalid'}),
+                      403,
+                      headers: {
+                          if (offset != null) 'date': dated(time + offset)
+                        })
+                  : reply({
+                      'success': true,
+                      'session_id': 'ZZZ-20261217-0001',
+                      'rx_allowed': true,
+                      'tx_allowed': false,
+                      'expires_at': time + 300,
+                      'zone': {'code': 'ZZZ'}
+                    })),
+          reservations:
+              TagReservations(load: (_) async => null, save: (_, __) async {}));
+      addTearDown(api.dispose);
+      Future<Map<String, dynamic>?> connect() => api.requestAuth(
+          reason: 'connect', publicKey: 'ae' * 32, lat: 0, lon: 0);
+      await expectLater(connect(), failed);
+      expect(coordinator.status, AuthStatus.proofInvalid);
+      expect(coordinator.clockOff, clock);
+      final text = verificationMessage(coordinator.status!,
+          clockOff: coordinator.clockOff);
+      expect(text.contains(clockText), clock);
+      // A later request under the hold says the same.
+      await expectLater(connect(), failed);
+      expect(coordinator.clockOff, clock);
+      // Once the phone verifies again nothing blames the clock, and a later
+      // refusal without that evidence does not inherit it.
+      refuse = false;
+      await coordinator.verifyAgain();
+      expect(coordinator.status, isNull);
+      expect(coordinator.clockOff, false);
+      await coordinator.handleStatus(AuthStatus.proofInvalid);
+      expect(coordinator.status, AuthStatus.proofInvalid);
+      expect(coordinator.clockOff, false);
+    });
+  }
+
+  // A drive whose server refuses the proof of every session named in
+  // [stale], as it does for a drive it no longer binds to the current key.
+  ApiService boundDrive(List<String> calls, Set<String> stale,
+      {bool Function()? admits, int Function()? lateBy}) {
+    var sessions = 0;
+    final api = ApiService(
+        installation: MappingAuthorization(() => coordinator,
+            send: (_, route, body, op) async {
+          if (route == 'auth') {
+            calls.add('auth');
+            if (admits?.call() == false) return denial(AuthStatus.proofInvalid);
+            return reply({
+              'success': true,
+              'session_id': 'ZZZ-20261217-000${++sessions}',
+              'rx_allowed': true,
+              'tx_allowed': false,
+              'expires_at': time + 300,
+              'zone': {'code': 'ZZZ'}
+            });
+          }
+          calls.add('${body['action']} ${body['session_id']}');
+          if (stale.contains(body['session_id'])) {
+            return http.Response(
+                jsonEncode({'success': false, 'reason': 'proof_invalid'}), 403,
+                headers: {
+                  if (lateBy != null) 'date': dated(time + lateBy())
+                });
+          }
+          return reply({
+            'success': true,
+            'expires_at': time + 300,
+            'tx_allowed': false,
+            'rejected': 0
+          });
+        }),
+        reservations:
+            TagReservations(load: (_) async => null, save: (_, __) async {}));
+    addTearDown(api.dispose);
+    api.onSessionExpiredRecovery = () async {
+      try {
+        final result = await api.requestAuth(
+            reason: 'connect', publicKey: 'ae' * 32, lat: 0, lon: 0);
+        return result?['success'] == true
+            ? SessionRecoveryResult.recovered
+            : SessionRecoveryResult.failed;
+      } catch (_) {
+        return SessionRecoveryResult.failed;
+      }
+    };
+    return api;
+  }
+
+  const first = 'ZZZ-20261217-0001';
+  const second = 'ZZZ-20261217-0002';
+  const rows = [
+    {'type': 'RX'}
+  ];
+
+  test('a proof refused on a live drive gets one fresh admission first',
+      () async {
+    final calls = <String>[];
+    final stale = <String>{};
+    final api = boundDrive(calls, stale);
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'ae' * 32, lat: 0, lon: 0);
+    // The key was rotated while this drive was timed out: the server still
+    // binds it to the earlier generation and refuses the proof.
+    stale.add(first);
+    expect(await api.uploadBatch(rows), UploadResult.held);
+    expect(calls, ['auth', 'batch $first', 'auth']);
+    expect(coordinator.status, isNull);
+    expect(api.sessionId, second);
+    expect(await api.uploadBatch(rows), UploadResult.success);
+    expect(calls.last, 'batch $second');
+    // The same on a heartbeat, once a request of the new drive was accepted.
+    stale.add(second);
+    await api.sendHeartbeat(lat: 0, lon: 0);
+    expect(calls.sublist(4), ['heartbeat $second', 'auth']);
+    expect(coordinator.status, isNull);
+    expect(api.sessionId, 'ZZZ-20261217-0003');
+  });
+
+  test('a refused fresh admission is the verdict on the installation',
+      () async {
+    final calls = <String>[];
+    final stale = <String>{first};
+    var admit = true;
+    final api = boundDrive(calls, stale, admits: () => admit);
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'ae' * 32, lat: 0, lon: 0);
+    admit = false;
+    expect(await api.uploadBatch(rows), UploadResult.held);
+    expect(calls, ['auth', 'batch $first', 'auth']);
+    expect(coordinator.status, AuthStatus.proofInvalid);
+    expect(await api.uploadBatch(rows), UploadResult.held);
+    await api.sendHeartbeat(lat: 0, lon: 0);
+    expect(calls.length, 3);
+  });
+
+  test('a proof refused again on the freshly admitted drive holds at once',
+      () async {
+    final calls = <String>[];
+    final stale = <String>{first, second};
+    final api = boundDrive(calls, stale);
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'ae' * 32, lat: 0, lon: 0);
+    expect(await api.uploadBatch(rows), UploadResult.held);
+    expect(coordinator.status, isNull);
+    expect(api.sessionId, second);
+    expect(await api.uploadBatch(rows), UploadResult.held);
+    expect(calls, ['auth', 'batch $first', 'auth', 'batch $second']);
+    expect(coordinator.status, AuthStatus.proofInvalid);
+  });
+
+  test('without a fresh admission the refused proof holds as before', () async {
+    final calls = <String>[];
+    final api = boundDrive(calls, {first});
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'ae' * 32, lat: 0, lon: 0);
+    api.onSessionExpiredRecovery = () async => SessionRecoveryResult.superseded;
+    expect(await api.uploadBatch(rows), UploadResult.held);
+    expect(calls, ['auth', 'batch $first']);
+    expect(coordinator.status, AuthStatus.proofInvalid);
+    expect(coordinator.clockOff, false);
+  });
+
+  test('a wrong clock explains the refusal: no fresh admission is tried',
+      () async {
+    final calls = <String>[];
+    final api = boundDrive(calls, {first}, lateBy: () => 300);
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'ae' * 32, lat: 0, lon: 0);
+    expect(await api.uploadBatch(rows), UploadResult.held);
+    expect(calls, ['auth', 'batch $first']);
+    expect(coordinator.status, AuthStatus.proofInvalid);
+    expect(coordinator.clockOff, true);
   });
 
   test(
@@ -4065,14 +4684,14 @@ void main() {
   /// A provider with an open signed drive and two rows waiting. [batch]
   /// answers every coverage upload.
   Future<AppStateProvider> openDrive(Future<http.Response> Function() batch,
-      {List<int>? uploads}) async {
+      {List<int>? uploads, bool verified = false}) async {
     final dir = await Directory.systemTemp.createTemp('signed-end-');
     Hive.init(dir.path);
     addTearDown(() async {
       await Hive.close();
       await dir.delete(recursive: true);
     });
-    await personal();
+    if (!verified) await personal();
     final app = await provider((_, route, body, ___) async {
       if (route == 'wardrive' && body['action'] == 'batch') {
         uploads?.add((body['data'] as List).length);
@@ -4104,7 +4723,7 @@ void main() {
         () async {
       final uploads = <int>[];
       final app = await openDrive(
-          () async => throw const SocketException(
+          () async => throw ConnectionNotOpened(
               "Failed host lookup: 'example.invalid'"),
           uploads: uploads);
       if (switching) {
@@ -4145,6 +4764,34 @@ void main() {
     ]);
   });
 
+  test('a key rotation removes the unconfirmed upload and tells the driver',
+      () async {
+    final app = await openDrive(() async => throw TimeoutException('lost'),
+        verified: true);
+    expect(await app.finishOnlineUploads(), true);
+    expect(app.heldUploadCount, 2);
+    expect(offline.sessions, isEmpty);
+    final kept = Hive.box<String>('drive_ended_v1');
+    expect(kept.length, 1);
+    var notified = 0;
+    app.addListener(() => notified++);
+    expect((await coordinator.verifyAgain(rotate: true)).generation, 2);
+    await pumpEventQueue();
+    // Nothing is left to wait for, so nothing shows as stuck.
+    expect(app.heldUploadCount, 0);
+    expect(kept.isEmpty, true);
+    expect(notified, greaterThan(0));
+    expect(offline.sessions, isEmpty);
+    expect(app.errorLogEntries.map((entry) => entry.message), [
+      'An upload of 2 records was sent but not confirmed. They are kept on '
+          'this phone, outside Offline Sessions, and checked with the server '
+          'when this radio and account connect again.',
+      '2 unconfirmed records were removed. The server can no longer say '
+          'whether they arrived: more than 90 days passed, or the account or '
+          'the upload key of this app changed.'
+    ]);
+  });
+
   test('a session refusal that answers an upload saves its rows and says so',
       () async {
     final app =
@@ -4163,6 +4810,89 @@ void main() {
         contains('Saved 2 pending records in Settings > Data > Offline Sessions.'));
     expect(messages, isNot(contains('Could not save pending uploads.')));
     expect(api.sessionId, isNull);
+  });
+
+  test('a drive paused by a wrong phone clock tells the driver to check it',
+      () async {
+    final app = await openDrive(
+        () async => http.Response(
+            jsonEncode({'success': false, 'reason': 'proof_invalid'}), 403,
+            headers: {'date': dated(time + 600)}),
+        verified: true);
+    await app.recordingQueue.forceUpload();
+    expect(coordinator.status, AuthStatus.proofInvalid);
+    expect(coordinator.clockOff, true);
+    final messages = [...app.errorLogEntries.map((entry) => entry.message)];
+    expect(messages,
+        contains("Uploads paused. Check the phone's date and time."));
+    expect(messages,
+        isNot(contains('Uploads paused. Check upload access in Account settings.')));
+  });
+
+  test('the app answers a refused drive proof with one fresh admission',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('signed-bound-');
+    Hive.init(dir.path);
+    addTearDown(() async {
+      await Hive.close();
+      await dir.delete(recursive: true);
+    });
+    await require();
+    final calls = <String>[];
+    final app = await provider((_, route, body, ___) async {
+      if (route == 'wardrive') {
+        calls.add('${body['action']} ${body['session_id']}');
+        // The first drive stays bound to the key it was admitted under.
+        if (body['session_id'] == first) return denial(AuthStatus.proofInvalid);
+        return reply({
+          'success': true,
+          'expires_at': time + 300,
+          'tx_allowed': true,
+          'rejected': 0
+        });
+      }
+      calls.add('auth');
+      return reply({
+        'success': true,
+        'session_id':
+            'ZZZ-20261217-000${calls.where((call) => call == 'auth').length}',
+        'zone': {'code': 'ZZZ'},
+        'tx_allowed': true,
+        'rx_allowed': true,
+        'expires_at': time + 300,
+        ...block(1)
+      });
+    }, connected: true);
+    final queue = app.recordingQueue;
+    await queue.init();
+    expect(await app.authorizeConnection(ServerConfig.revision.value), true);
+    expect((await app.createAuthCallback()())?['success'], true);
+    await fixtureRx(queue, 71);
+    // The fixture has no radio link to recover over, so it admits the way
+    // the connection does.
+    api.onSessionExpiredRecovery = () async =>
+        (await app.createAuthCallback()())?['success'] == true
+            ? SessionRecoveryResult.recovered
+            : SessionRecoveryResult.failed;
+    await queue.forceUpload();
+    expect(calls, ['auth', 'batch $first', 'auth']);
+    expect(coordinator.status, isNull);
+    expect(api.sessionId, second);
+    expect(
+        app.errorLogEntries
+            .map((entry) => entry.message)
+            .where((message) => message.startsWith('Uploads paused')),
+        isEmpty);
+    // The refused row waits for the server's record of its batch. The old
+    // drive refuses that read twice, so the row is sent under the new drive.
+    expect(queue.queueSize, 0);
+    expect(app.heldUploadCount, 1);
+    await queue.forceUpload();
+    expect(calls.sublist(3), ['batch $first', 'batch $first', 'batch $second']);
+    expect(queue.queueSize, 0);
+    expect(app.heldUploadCount, 0);
+    expect(coordinator.status, isNull);
+    expect(app.errorLogEntries, isEmpty);
   });
 
   test('a session refusal of a retry tells the driver the upload is kept back',
@@ -6009,6 +6739,49 @@ void main() {
     });
   });
 
+  testWidgets(
+      'the account page explains "cannot attest" and leaves the request to the driver',
+      (tester) async {
+    final app = (await tester.runAsync(() async {
+      attestRefusal = 'unsupported';
+      await expectLater(require(), failed);
+      return provider((_, __, ___, ____) async => fail('no drive'));
+    }))!;
+    await tester.pumpWidget(ChangeNotifierProvider.value(
+        value: app, child: const MaterialApp(home: AccountSettingsPage())));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('cannot be verified automatically'),
+        findsOneWidget);
+    expect(find.text('Try again'), findsOneWidget);
+    final request = find.text('Request personal uploads');
+    expect(request, findsOneWidget);
+    await tester.ensureVisible(request);
+    await tester.tap(request);
+    await tester.pumpAndSettle();
+    expect(find.text('Allow personal uploads?'), findsOneWidget);
+    expect(find.text('Continue in browser'), findsOneWidget);
+    // Nothing is asked of the server until the driver confirms.
+    expect(starts, isEmpty);
+    expect(exchanges, isEmpty);
+  });
+
+  testWidgets('the account page names the phone clock after such a refusal',
+      (tester) async {
+    final app = (await tester.runAsync(() async {
+      final grant = await require();
+      await coordinator.handleStatus(AuthStatus.proofInvalid,
+          forGrant: grant, clockOff: true);
+      return provider((_, __, ___, ____) async => fail('no drive'));
+    }))!;
+    await tester.pumpWidget(ChangeNotifierProvider.value(
+        value: app, child: const MaterialApp(home: AccountSettingsPage())));
+    await tester.pumpAndSettle();
+    expect(find.textContaining("Check the phone's date and time"),
+        findsOneWidget);
+    expect(find.textContaining('Verification failed'), findsNothing);
+    expect(find.text('Try again'), findsOneWidget);
+  });
+
   testWidgets('stale cached owner cannot hide the authenticated owner return',
       (tester) async {
     final app = (await tester.runAsync(() async {
@@ -6233,6 +7006,9 @@ class _Wire {
   /// 'request' loses a request before it arrives, 'reply' loses the answer
   /// on the way back, 'offline' fails before any connection is opened.
   String? lose;
+
+  /// Thrown for every batch request, as a failure on an open connection.
+  Object? fail;
 
   /// Answers instead of the peer when it returns a response.
   http.Response? Function(Map<String, dynamic> body, String operation)? answer;
