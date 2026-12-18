@@ -74,6 +74,36 @@ def _make_aab(path: Path, package: str, version_code: int, version_name: str) ->
         z.writestr('base/manifest/AndroidManifest.xml', _ld(1, element))
 
 
+def _isolate(test: unittest.TestCase) -> Path:
+    """An empty release records folder and no .last_build, for one test."""
+    tmp = tempfile.TemporaryDirectory()
+    test.addCleanup(tmp.cleanup)
+    base = Path(tmp.name)
+    (base / 'records').mkdir()
+    for name, value in (('RECORDS_DIR', str(base / 'records')),
+                        ('LAST_BUILD', str(base / '.last_build'))):
+        patcher = mock.patch.object(play_store, name, value)
+        patcher.start()
+        test.addCleanup(patcher.stop)
+    return base
+
+
+def _write_record(base: Path, channel: str, aab_code: str = '1790000001', aab_sha: str = '0' * 64,
+                  *, synthetic: bool = False, scan: str = 'pass', last_build: bool = False) -> Path:
+    """A release record in base/records, as Build.sh writes it. With
+    last_build, base/.last_build names it as the newest build."""
+    record = base / 'records' / f'MeshMapper-{aab_code}-{channel}.release.json'
+    record.write_text(json.dumps({
+        'format': 'meshmapper.app-release.v1', 'synthetic': synthetic, 'environment': 'live',
+        'channel': channel, 'version': '1.4.1', 'epoch': 1790000000,
+        'artifacts': [{'kind': 'aab', 'platform': 'android', 'sha256': aab_sha,
+                       'native_build': aab_code, 'signer': None, 'scan': scan}]}), encoding='utf-8')
+    if last_build:
+        (base / '.last_build').write_text(
+            f'EPOCH=1790000000\nNATIVE_BUILD={aab_code}\nRELEASE_RECORD={record}\n', encoding='utf-8')
+    return record
+
+
 class DefaultLanguageTest(unittest.TestCase):
     def test_uses_the_default_language_of_the_app(self) -> None:
         self.assertEqual(play_store.default_language({'defaultLanguage': 'en-US'}, None),
@@ -273,6 +303,7 @@ class _Patched:
 
 class UploadFlowTest(unittest.TestCase):
     def setUp(self) -> None:
+        _write_record(_isolate(self), 'stable', aab_code='1789991039')
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.notes = os.path.join(self._tmp.name, 'notes.txt')
@@ -572,6 +603,7 @@ class UploadAabFlowTest(unittest.TestCase):
         self.tmp = Path(self._tmp.name)
         self.aab = self.tmp / 'MeshMapper.aab'
         _make_aab(self.aab, 'net.meshmapper.app', self.CODE, '1.4.1')
+        _write_record(_isolate(self), 'stable', str(self.CODE), play_store.sha256_file(str(self.aab)))
         self.notes = str(self.tmp / 'notes.txt')
         Path(self.notes).write_text(self.NOTES, encoding='utf-8')
 
@@ -707,6 +739,9 @@ class UploadAabFlowTest(unittest.TestCase):
 
 
 class StatusAndPromoteTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.base = _isolate(self)
+
     def test_status_is_read_only(self) -> None:
         fake = FakePlay({
             ('GET', '/tracks/production/releases'): {'releases': []},
@@ -721,6 +756,7 @@ class StatusAndPromoteTest(unittest.TestCase):
         self.assertIn('en-US', out)
 
     def test_promote_dry_run_writes_nothing_and_apply_commits(self) -> None:
+        _write_record(self.base, 'stable', aab_code='1790000000')
         tracks = {'tracks': [
             {'track': 'beta', 'releases': [{'name': '1.4.1 (1790000000)', 'status': 'completed',
                                             'versionCodes': ['1790000000']}]},
@@ -763,72 +799,104 @@ class StatusAndPromoteTest(unittest.TestCase):
         self.promote('--version-code', '1790000001')
 
     def test_a_build_recorded_as_beta_is_never_promoted_to_production(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            record, last = _write_record(Path(tmp), 'beta', aab_code='1790000000')
-            with mock.patch.object(play_store, 'LAST_BUILD', last):
-                self.promote('--version-code', '1790000000')
+        _write_record(self.base, 'beta', aab_code='1790000000')
+        self.assertEqual(self.promote('--version-code', '1790000000').calls, [])
 
+    def test_promote_finds_the_record_of_the_named_build_not_the_newest(self) -> None:
+        """Build beta A, then stable B: promoting A still reads A's record."""
+        _write_record(self.base, 'beta', aab_code='1790000000')
+        _write_record(self.base, 'stable', aab_code='1790000002', last_build=True)
+        self.assertEqual(self.promote('--version-code', '1790000000').calls, [])
 
-def _write_record(base: Path, channel: str, aab_code: str = '1790000001',
-                  aab_sha: str = '0' * 64) -> tuple:
-    """A release record and the .last_build that names it, in base."""
-    record = base / 'MeshMapper.release.json'
-    record.write_text(json.dumps({
-        'format': 'meshmapper.app-release.v1', 'synthetic': True, 'environment': 'live',
-        'channel': channel, 'version': '1.4.1', 'epoch': 1790000000,
-        'artifacts': [{'kind': 'aab', 'platform': 'android', 'sha256': aab_sha,
-                       'native_build': aab_code, 'signer': None}]}), encoding='utf-8')
-    last = base / '.last_build'
-    last.write_text(f'EPOCH=1790000000\nNATIVE_BUILD={aab_code}\nRELEASE_RECORD={record}\n',
-                    encoding='utf-8')
-    return record, str(last)
+    def test_promoting_an_unrecorded_build_needs_the_override(self) -> None:
+        self.assertEqual(self.promote('--version-code', '1790000000').calls, [])
+        fake = FakePlay({('GET', '/edits/%s/tracks' % EDIT): self.PROMOTE_TRACKS,
+                         ('PUT', '/edits/%s/tracks/production' % EDIT): {},
+                         ('POST', '/edits/%s:commit' % EDIT): {}})
+        with _Patched(fake):
+            _, out = _run(play_store.cmd_promote,
+                          _parse('promote', '--from', 'beta', '--to', 'production', '--apply',
+                                 '--version-code', '1790000000', '--predates-records'))
+        self.assertTrue(fake.committed())
+        self.assertIn('predates release records', out)
 
 
 class ReleaseRecordTest(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.tmp = Path(self._tmp.name)
-        self.aab = self.tmp / 'MeshMapper.aab'
+        self.base = _isolate(self)
+        self.aab = self.base / 'MeshMapper.aab'
         _make_aab(self.aab, 'net.meshmapper.app', 1790000001, '1.4.1')
-        self.notes = str(self.tmp / 'notes.txt')
+        self.sha = play_store.sha256_file(str(self.aab))
+        self.notes = str(self.base / 'notes.txt')
         Path(self.notes).write_text('Fixes.', encoding='utf-8')
 
-    def upload(self, track: str):
+    def upload(self, track: str, *flags: str):
         bundles = '/edits/%s/bundles' % EDIT
         fake = FakePlay({('GET', bundles): {'bundles': []},
                          ('POST', bundles): {'versionCode': 1790000001, 'sha1': 'abc'},
                          ('PUT', '/edits/%s/tracks/%s' % (EDIT, track)): {},
                          ('POST', '/edits/%s:commit' % EDIT): {}})
-        args = _parse('upload', '--track', track, '--notes-file', self.notes, '--aab', str(self.aab), '--apply')
+        args = _parse('upload', '--track', track, '--notes-file', self.notes, '--aab', str(self.aab),
+                      '--apply', *flags)
         with _Patched(fake):
             return fake, _run(play_store.cmd_upload, args)
 
-    def test_a_bundle_recorded_as_beta_is_refused_on_production_before_any_request(self) -> None:
-        _, last = _write_record(self.tmp, 'beta', aab_sha=play_store.sha256_file(str(self.aab)))
-        with mock.patch.object(play_store, 'LAST_BUILD', last):
-            fake = FakePlay()
-            with _Patched(fake), self.assertRaises(PlayError) as ctx:
-                _run(play_store.cmd_upload, _parse('upload', '--track', 'production', '--notes-file',
-                                                   self.notes, '--aab', str(self.aab), '--apply'))
+    def refused(self, track: str, *flags: str) -> str:
+        fake = FakePlay()
+        with _Patched(fake), self.assertRaises(PlayError) as ctx:
+            _run(play_store.cmd_upload, _parse('upload', '--track', track, '--notes-file', self.notes,
+                                               '--aab', str(self.aab), '--apply', *flags))
         self.assertEqual(fake.calls, [])
-        self.assertIn('separate stable release', str(ctx.exception))
+        return str(ctx.exception)
+
+    def test_a_bundle_recorded_as_beta_is_refused_on_production_before_any_request(self) -> None:
+        _write_record(self.base, 'beta', aab_sha=self.sha, last_build=True)
+        self.assertIn('separate stable release', self.refused('production'))
+
+    def test_an_older_beta_bundle_is_found_by_its_digest_not_by_last_build(self) -> None:
+        """Build beta A, then beta B: uploading A to production reads A's record."""
+        _write_record(self.base, 'beta', aab_sha=self.sha)
+        _write_record(self.base, 'beta', aab_code='1790000002', aab_sha='e' * 64, last_build=True)
+        self.assertIn('separate stable release', self.refused('production'))
 
     def test_a_beta_bundle_goes_to_a_testing_track_and_a_stable_one_to_production(self) -> None:
-        sha = play_store.sha256_file(str(self.aab))
         for channel, track in (('beta', 'beta'), ('stable', 'production')):
             with self.subTest(track=track):
-                _, last = _write_record(self.tmp, channel, aab_sha=sha)
-                with mock.patch.object(play_store, 'LAST_BUILD', last):
-                    fake, (_, out) = self.upload(track)
+                record = _write_record(self.base, channel, aab_sha=self.sha)
+                fake, (_, out) = self.upload(track)
+                record.unlink()
                 self.assertTrue(fake.committed())
                 self.assertNotIn('no release record covers', out)
 
-    def test_an_unrecorded_bundle_is_named_as_unregistered(self) -> None:
-        _, last = _write_record(self.tmp, 'beta', aab_sha='f' * 64)
-        with mock.patch.object(play_store, 'LAST_BUILD', last):
-            _, (_, out) = self.upload('production')
+    def test_production_needs_a_record_unless_the_bundle_predates_them(self) -> None:
+        _write_record(self.base, 'stable', aab_sha='f' * 64, aab_code='1790000009', last_build=True)
+        self.assertIn('--predates-records', self.refused('production'))
+        fake, (_, out) = self.upload('production', '--predates-records')
+        self.assertTrue(fake.committed())
+        self.assertIn('predates release records', out)
+
+    def test_an_unrecorded_bundle_on_a_testing_track_is_named_as_unregistered(self) -> None:
+        fake, (_, out) = self.upload('beta')
+        self.assertTrue(fake.committed())
         self.assertIn('no release record covers this build', out)
+
+    def test_a_synthetic_or_failed_record_never_ships(self) -> None:
+        for kwargs, track, words in (({'synthetic': True}, 'production', 'test build'),
+                                     ({'scan': 'fail'}, 'production', 'artifact scan'),
+                                     ({'scan': 'fail'}, 'beta', 'artifact scan')):
+            with self.subTest(kwargs=kwargs, track=track):
+                record = _write_record(self.base, 'stable', aab_sha=self.sha, **kwargs)
+                self.assertIn(words, self.refused(track))
+                self.assertIn(words, self.refused(track, '--predates-records'))
+                record.unlink()
+
+    def test_the_override_never_overrules_a_record(self) -> None:
+        _write_record(self.base, 'beta', aab_sha=self.sha)
+        self.assertIn('separate stable release', self.refused('production', '--predates-records'))
+
+    def test_a_bundle_that_differs_from_its_record_is_refused_on_production(self) -> None:
+        _write_record(self.base, 'stable', aab_sha='d' * 64)
+        self.assertIn('differs', self.refused('production'))
 
     def test_the_store_build_id_comes_from_native_build_not_the_epoch(self) -> None:
         self.assertEqual(play_store.native_build_of({'EPOCH': '1790000000', 'NATIVE_BUILD': '1790000123'}),

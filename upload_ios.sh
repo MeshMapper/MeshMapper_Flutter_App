@@ -16,8 +16,12 @@
 # here. Run ./set_whats_new.sh after this, once App Store Connect registers the build.
 #
 # Before any credential is read, the archive is checked with
-# tool/check_app_artifacts.py: an official build must carry production App
-# Attest and no shared-key or personal define. A failing archive is never sent.
+# tool/check_app_artifacts.py: the compiled app must carry the official build
+# flavour (a personal build fails), production App Attest and no retired
+# radio tag encoder. A key compiled into the app is found only by its value:
+# MESHMAPPER_SCAN_SECRETS_FILE, from the environment or the release env file,
+# names the values to look for, and the scan says when none were checked. A
+# failing archive is never sent.
 #
 # Usage: ./upload_ios.sh [path/to/Runner.xcarchive]
 
@@ -36,13 +40,20 @@ if [ ! -d "$ARCHIVE_PATH" ]; then
     exit 1
 fi
 
+# Only the secrets file setting is taken from the release env file here; the
+# credentials are read after the archive passed.
+RELEASE_ENV="$HOME/.meshmapper_release.env"
+if [ -z "${MESHMAPPER_SCAN_SECRETS_FILE:-}" ] && [ -f "$RELEASE_ENV" ]; then
+    MESHMAPPER_SCAN_SECRETS_FILE="$(set -a; . "$RELEASE_ENV" >/dev/null 2>&1; printf '%s' "${MESHMAPPER_SCAN_SECRETS_FILE:-}")"
+fi
+export MESHMAPPER_SCAN_SECRETS_FILE
+
 if ! python3 tool/check_app_artifacts.py scan --official "$ARCHIVE_PATH"; then
     echo "Error: $ARCHIVE_PATH failed the release artifact check. Nothing was uploaded."
     exit 1
 fi
 
 # Local release secrets (optional, never committed; lives outside the repo)
-RELEASE_ENV="$HOME/.meshmapper_release.env"
 if [ -f "$RELEASE_ENV" ]; then
     source "$RELEASE_ENV"
 fi

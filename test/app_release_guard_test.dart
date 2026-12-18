@@ -13,6 +13,7 @@ import 'package:hive/hive.dart';
 import 'package:mesh_mapper/services/app_auth/native_storage.dart';
 import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/services/server_settings_store.dart';
+import 'package:mesh_mapper/utils/build_flavor.dart';
 
 final _repo = Directory.current.path;
 
@@ -112,6 +113,12 @@ const _buildFiles = [
 const _retiredKey = {'MESHMAPPER_API_KEY': 'synthetic-retired-key-not-a-secret'};
 
 String _out(ProcessResult result) => '${result.stdout}\n${result.stderr}';
+
+/// The main app's Info.plist of an official iOS build.
+const _officialPlist = '<?xml version="1.0"?>\n<plist version="1.0"><dict>'
+    '<key>CFBundleIdentifier</key><string>net.meshmapper.app</string>'
+    '<key>AppAttestEnvironment</key><string>production</string>'
+    '</dict></plist>\n';
 
 /// The flutter build commands the dry run says the release would run.
 List<String> _plannedBuilds(String output) => output
@@ -322,6 +329,41 @@ void main() {
       expect(_out(scanned), contains('personal-define'));
     });
 
+    test('a personal build is visible in the compiled app', () {
+      // The define name is folded away by the compiler, so the flavour is
+      // compiled in as text the scanner can read in the built artifact.
+      expect(personalClientBuild, isFalse);
+      expect(buildFlavorMarker, 'MM-BUILD-FLAVOR:official');
+      expect(File('$_repo/lib/main.dart').readAsStringSync(),
+          contains(r'$buildFlavorMarker'),
+          reason: 'logged at startup, so every build compiles it in');
+      expect(
+          File('$_repo/lib/services/app_auth/grant_coordinator.dart')
+              .readAsStringSync(),
+          contains('this.personalBuild = personalClientBuild'));
+
+      final bed = _Bed(_buildFiles);
+      addTearDown(bed.dispose);
+      ProcessResult scan(String dir, String code, {bool official = true}) {
+        bed.write('$dir/lib/arm64-v8a/libapp.so', code);
+        return bed.run('python3', [
+          'tool/check_app_artifacts.py', 'scan',
+          if (official) '--official', dir,
+        ]);
+      }
+
+      final official = scan('official', 'ELF $buildFlavorMarker');
+      expect(official.exitCode, 0, reason: _out(official));
+      final personal = scan('personal',
+          'ELF ${buildFlavorMarker.replaceFirst('official', 'personal')}',
+          official: false);
+      expect(personal.exitCode, isNot(0), reason: _out(personal));
+      expect(_out(personal), contains('personal-build'));
+      final unmarked = scan('unmarked', 'ELF snapshot');
+      expect(unmarked.exitCode, isNot(0), reason: _out(unmarked));
+      expect(_out(unmarked), contains('build-flavor'));
+    });
+
     test('the artifact scanner passes its own self-test', () {
       final bed = _Bed(_buildFiles);
       addTearDown(bed.dispose);
@@ -359,6 +401,48 @@ void main() {
       expect(_out(result), contains('app-attest'));
       expect(_out(result), isNot(contains('ASC_KEY_ID')),
           reason: 'the archive is refused before credentials are read');
+    });
+
+    test('the iOS upload checks the values named in the release environment',
+        () {
+      final bed = _Bed(['upload_ios.sh', 'tool/check_app_artifacts.py']);
+      addTearDown(bed.dispose);
+      const value = 'MM-GUARD-FIXTURE-NOT-A-SECRET';
+      const app = 'Runner.xcarchive/Products/Applications/Runner.app';
+      bed.write('values.txt', '$value\n');
+      bed.write('$app/Info.plist', _officialPlist);
+      bed.write('$app/Frameworks/App.framework/App', 'ELF $buildFlavorMarker');
+
+      final unchecked = bed.run('bash', ['upload_ios.sh', 'Runner.xcarchive']);
+      expect(unchecked.exitCode, isNot(0), reason: 'no store credentials');
+      expect(_out(unchecked), contains('no secret values were checked'));
+      expect(_out(unchecked), contains('ASC_KEY_ID'));
+
+      bed.write('$app/Frameworks/App.framework/App',
+          'ELF $buildFlavorMarker $value');
+      bed.write('home/.meshmapper_release.env',
+          'MESHMAPPER_SCAN_SECRETS_FILE=${bed.path}/values.txt\n');
+      final leaked = bed.run('bash', ['upload_ios.sh', 'Runner.xcarchive']);
+      expect(leaked.exitCode, isNot(0));
+      expect(_out(leaked), contains('secret-value'));
+      expect(_out(leaked), isNot(contains(value)));
+      expect(_out(leaked), isNot(contains('ASC_KEY_ID')),
+          reason: 'the archive is refused before credentials are read');
+    });
+
+    test('Build.sh releases an artifact only after it passes the scan', () {
+      final script = File('$_repo/Build.sh').readAsStringSync();
+      for (final output in [
+        'build/app/outputs/flutter-apk/app-release.apk',
+        'build/app/outputs/bundle/release/app-release.aab',
+        'build/ios/ipa/mesh_mapper.ipa',
+      ]) {
+        final scanned = script.indexOf(RegExp(
+            'scan --official "?${RegExp.escape(output)}'));
+        final copied = script.indexOf('cp $output');
+        expect(scanned, greaterThan(0), reason: output);
+        expect(copied, greaterThan(scanned), reason: output);
+      }
     });
   });
 }

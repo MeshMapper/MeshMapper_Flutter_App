@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import '../../utils/build_flavor.dart';
 import '../portal_account_service.dart';
 import '../portal_token_store.dart';
 import '../server_config.dart';
@@ -54,7 +55,7 @@ class GrantCoordinator extends ChangeNotifier {
     required this.platform,
     required this.portal,
     required this.build,
-    this.personalBuild = const bool.fromEnvironment('PERSONAL_CLIENT'),
+    this.personalBuild = personalClientBuild,
     EnrollmentClient? client,
     DateTime Function()? now,
     NativeKeys keys = const NativeKeys(),

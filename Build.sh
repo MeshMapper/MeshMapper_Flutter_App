@@ -344,10 +344,14 @@ mkdir -p "$ANDROID_DIR"
 mkdir -p "$IOS_DIR"
 mkdir -p "$RECORD_DIR"
 
-# Each artifact is scanned as soon as it exists: no shared-key or personal
-# define, no radio tag encoder, production App Attest on iOS. Set
+# Each artifact is scanned in the build output, before it is copied to the
+# release folder, so a failing artifact never sits there under a release
+# name: the compiled app must carry the official build flavour and no
+# personal one, no radio tag encoder, production App Attest on iOS. Set
 # MESHMAPPER_SCAN_SECRETS_FILE to a file of values that must not appear
-# (one per line); matches are reported by location, never printed.
+# (one per line), such as the retired App key: a key compiled into the app
+# is found only by its value. Matches are reported by location, never
+# printed. Without the file the scan and the record say no value was checked.
 APK_PATH="$ANDROID_DIR/MeshMapper-$FILE_TAG.apk"
 AAB_PATH="$ANDROID_DIR/MeshMapper-$FILE_TAG.aab"
 IPA_PATH="$IOS_DIR/MeshMapper-$FILE_TAG.ipa"
@@ -355,16 +359,16 @@ IPA_PATH="$IOS_DIR/MeshMapper-$FILE_TAG.ipa"
 # Build Android APK
 echo "[1/3] Building Android APK..."
 flutter build apk "${BUILD_FLAGS[@]}"
+"${CHECK[@]}" scan --official build/app/outputs/flutter-apk/app-release.apk
 cp build/app/outputs/flutter-apk/app-release.apk "$APK_PATH"
-"${CHECK[@]}" scan --official "$APK_PATH"
 echo "✓ Built: MeshMapper-$FILE_TAG.apk"
 echo ""
 
 # Build Android AAB
 echo "[2/3] Building Android AAB..."
 flutter build appbundle "${BUILD_FLAGS[@]}"
+"${CHECK[@]}" scan --official build/app/outputs/bundle/release/app-release.aab
 cp build/app/outputs/bundle/release/app-release.aab "$AAB_PATH"
-"${CHECK[@]}" scan --official "$AAB_PATH"
 echo "✓ Built: MeshMapper-$FILE_TAG.aab"
 echo ""
 
@@ -372,8 +376,8 @@ echo ""
 echo "[3/3] Building iOS IPA..."
 (cd ios && pod install)
 flutter build ipa "${IPA_FLAGS[@]}"
+"${CHECK[@]}" scan --official build/ios/ipa/mesh_mapper.ipa
 cp build/ios/ipa/mesh_mapper.ipa "$IPA_PATH"
-"${CHECK[@]}" scan --official "$IPA_PATH"
 echo "✓ Built: MeshMapper-$FILE_TAG.ipa"
 echo ""
 

@@ -24,6 +24,7 @@ import 'services/debug_file_logger.dart';
 import 'services/offline_map_service.dart';
 import 'services/server_settings_store.dart';
 import 'services/watch/watch_bridge_service.dart';
+import 'utils/build_flavor.dart';
 import 'utils/debug_logger_io.dart';
 
 void main() async {
@@ -56,7 +57,7 @@ void main() async {
 
   // Initialize debug logger (checks for ?debug=1 URL param on web)
   DebugLogger.initialize();
-  debugLog('[APP] MeshMapper starting...');
+  debugLog('[APP] MeshMapper starting ($buildFlavorMarker)...');
 
   // Initialize Hive for local storage
   await Hive.initFlutter();

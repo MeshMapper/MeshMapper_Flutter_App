@@ -116,26 +116,40 @@ Release and Profile configurations set `APP_ATTEST_ENVIRONMENT = production`
 and that `Info.plist` and the entitlements take it. Without it an official iOS
 build cannot attest and would offer account approval to every user, so the
 build stops instead. `upload_ios.sh` runs the same artifact check on the
-archive before it reads any App Store Connect credential.
+archive before it reads any App Store Connect credential, taking
+`MESHMAPPER_SCAN_SECRETS_FILE` from the environment or, that setting alone,
+from `~/.meshmapper_release.env`.
 
 After each build, `tool/check_app_artifacts.py scan --official` inspects the
-artifact offline, opening nested archives (APK, AAB, IPA, xcarchive or a plain
-folder). It fails on an `API_KEY` define (raw, or in the base64 form Flutter
-hands to native builds), the `PERSONAL_CLIENT` define, the retired radio tag
-encoder, an iOS app whose `AppAttestEnvironment` is not `production` (and a
-signed entitlement that disagrees), and any value listed in the file named by
-`--secrets-file` or `MESHMAPPER_SCAN_SECRETS_FILE` (raw, UTF-16, base64 at any
-alignment, hex). A match is reported by rule and archive member only; the
-matched bytes are never printed. `--self-test` builds synthetic artifacts,
-including a marked non-secret fixture that must fail, and checks that no match
-is ever echoed.
+artifact offline in the build output, opening nested archives (APK, AAB, IPA,
+xcarchive or a plain folder). Build.sh copies an artifact to the release
+folder only after it passes. Define names do not survive compilation, so the
+compiled app carries its build flavour as text instead
+(`lib/utils/build_flavor.dart`, logged at startup): every compiled Dart
+library (`libapp.so` per Android ABI, `App.framework` on iOS) of an official
+artifact must contain `MM-BUILD-FLAVOR:official`, and no artifact may contain
+`MM-BUILD-FLAVOR:personal`, so a `PERSONAL_CLIENT=true` build fails. The scan
+also fails on the retired radio tag encoder, an iOS app whose
+`AppAttestEnvironment` is not `production` (and a signed entitlement that
+disagrees), an `API_KEY` or `PERSONAL_CLIENT` define left in packaged
+configuration (raw, or in the base64 form Flutter hands to native builds),
+and any value listed in the file named by `--secrets-file` or
+`MESHMAPPER_SCAN_SECRETS_FILE` (raw, UTF-16, base64 at any alignment, hex).
+A key compiled into code is found only by that value check, so the scan
+prints how many values it checked, or a note that it checked none, and the
+record stores the count. Keeping the retired key in such a file on the build
+machine is the owner's choice; the check stays optional. A match is reported
+by rule and archive member only; the matched bytes are never printed.
+`--self-test` builds synthetic artifacts, including a marked non-secret
+fixture that must fail, and checks that no match is ever echoed.
 
 Build.sh then writes a release record (`format` `meshmapper.app-release.v1`)
 to `~/Documents/MeshMapper_Apps/records/MeshMapper-<tag>.release.json` and names
 it in `.last_build` as `RELEASE_RECORD`. It holds the channel (`--type prod` is
 `stable`, `--type dev` is `beta`), the stable version (build name), the API
-epoch in Unix seconds, the verification environment (`live`), the commit, and
-per artifact its SHA-256, scan verdict, platform, publisher and signer:
+epoch in Unix seconds, the verification environment (`live`), the commit,
+`secret_values_checked` (how many values the scan looked for), and per
+artifact its SHA-256, scan verdict, platform, publisher and signer:
 
 | Artifact | Publisher | Signer in the record |
 |---|---|---|
@@ -158,15 +172,22 @@ python3 tool/check_app_artifacts.py manifest --environment live \
   ~/Documents/MeshMapper_Apps/records/MeshMapper-<tag>.release.json > releases.json
 ```
 
-Only confirmed kinds are included; the rest are listed as not included. A
-record marked `synthetic` (test-signed) is refused, and so is a record whose
+Only confirmed kinds are included; the rest are listed as not included, and
+a record that checked no secret values is named in a note. A record marked
+`synthetic` (test-signed) is refused, and so is a record whose
 artifact failed the scan or that names another environment. One build
 identity (platform, publisher, signer, native build) maps to exactly one
 channel, version and epoch, and one artifact digest to one channel. A beta
 build therefore never becomes the stable release by being delivered again:
-build a separate stable release. On Google Play, `play_store.py` refuses to
-put a bundle recorded as beta on production and needs `--version-code` naming
-the exact build to promote to production. On iOS a TestFlight install
+build a separate stable release. On Google Play, `play_store.py` looks up the
+record of the bundle itself in `~/Documents/MeshMapper_Apps/records` (by its
+SHA-256, or by versionCode when assigning or promoting), not just the newest
+build. Production takes a bundle only when a stable, non-synthetic record
+whose scan passed covers it, so a bundle recorded as beta is refused there,
+and promoting to production needs `--version-code` naming the exact build. A
+bundle built before release records existed needs `--predates-records`,
+which never overrules a record that exists. No track takes a bundle whose
+record is synthetic or failed the scan. On iOS a TestFlight install
 (beta) of a build mapped as stable is refused by the server, so test with
 beta builds and ship a separate stable build.
 

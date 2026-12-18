@@ -30,13 +30,16 @@ upload is safe to re-run: a versionCode Play already has is assigned to the
 track instead of uploaded again, and a track that already holds exactly the
 release (versionCodes, status, notes) is left alone with nothing committed.
 
-Release records: Build.sh writes a release record for every build and names it
-in .last_build (RELEASE_RECORD). When the record covers the bundle (same
-SHA-256, or the same versionCode when assigning), production takes only a
-build recorded as stable. Promoting to production needs --version-code naming
-the exact build, so the stable release mapping registered for it is the one
-delivered; a build recorded as beta is refused there. Build a separate stable
-release instead (./Build.sh --type prod).
+Release records: Build.sh writes a release record for every build to
+~/Documents/MeshMapper_Apps/records. The record of a bundle is found there by
+the bundle's SHA-256 (or by versionCode when assigning or promoting), whichever
+build was the newest. Production takes a bundle only when a stable, real (not
+synthetic) record whose artifact scan passed covers it. A build recorded as
+beta is refused there: build a separate stable release instead
+(./Build.sh --type prod). Promoting to production needs --version-code naming
+the exact build. A bundle built before release records existed needs
+--predates-records, which never overrules a record that exists. No track takes
+a bundle whose record is synthetic or failed the scan.
 
 The listing text is never touched, and this script only writes English: it
 stops when the app has a listing in any language other than en*. Release notes
@@ -90,6 +93,7 @@ import zipfile
 
 REPO_DIR = os.path.dirname(os.path.abspath(__file__))
 LAST_BUILD = os.path.join(REPO_DIR, '.last_build')
+RECORDS_DIR = os.path.expanduser('~/Documents/MeshMapper_Apps/records')
 RELEASE_ENV = os.path.expanduser('~/.meshmapper_release.env')
 DEFAULT_PACKAGE = 'net.meshmapper.app'
 API_BASE = os.environ.get('PLAY_API_BASE', 'https://androidpublisher.googleapis.com').rstrip('/')
@@ -192,11 +196,7 @@ def native_build_of(last):
     return int(value) if value and value.isdigit() else None
 
 
-def release_record(last):
-    """The release record named by .last_build, or None."""
-    path = last.get('RELEASE_RECORD')
-    if not path or not os.path.isfile(path):
-        return None
+def load_record(path):
     try:
         with open(path, encoding='utf-8') as fh:
             record = json.load(fh)
@@ -207,6 +207,19 @@ def release_record(last):
     return record
 
 
+def release_records(last):
+    """Every release record in RECORDS_DIR, plus the one .last_build names,
+    as (path, record) pairs."""
+    paths = []
+    if os.path.isdir(RECORDS_DIR):
+        paths = [os.path.join(RECORDS_DIR, name) for name in sorted(os.listdir(RECORDS_DIR))
+                 if name.endswith('.release.json')]
+    named = last.get('RELEASE_RECORD')
+    if named and os.path.isfile(named) and os.path.abspath(named) not in map(os.path.abspath, paths):
+        paths.append(named)
+    return [(path, load_record(path)) for path in paths]
+
+
 def sha256_file(path):
     digest = hashlib.sha256()
     with open(path, 'rb') as fh:
@@ -215,22 +228,43 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def check_recorded_channel(record, track, version_code=None, sha256=None):
-    """Refuses a bundle on production whose release record puts it in another
-    channel. Returns the recorded channel, or None when the record does not
-    cover this bundle."""
-    if not record:
-        return None
-    covered = [a for a in record.get('artifacts') or [] if a.get('kind') == 'aab' and (
-        (sha256 and a.get('sha256') == sha256)
-        or (sha256 is None and version_code is not None and str(a.get('native_build')) == str(version_code)))]
-    if not covered:
-        return None
-    channel = record.get('channel')
-    if track == 'production' and channel != 'stable':
-        raise PlayError(f'The release record puts this build in the {channel} channel. Production takes '
-                        'only a stable build: build a separate stable release (./Build.sh --type prod).')
-    return channel
+def check_release_records(last, track, version_code=None, sha256=None, predates_records=False):
+    """Finds the records that cover this bundle, by SHA-256 when the bundle
+    file is at hand and by versionCode otherwise, and refuses what must not
+    ship. Returns the recorded channel, or None when no record covers it."""
+    covered, differing = [], []
+    for path, record in release_records(last):
+        for artifact in record.get('artifacts') or []:
+            if artifact.get('kind') != 'aab':
+                continue
+            same_code = version_code is not None and str(artifact.get('native_build')) == str(version_code)
+            if sha256 is not None and artifact.get('sha256') == sha256:
+                covered.append((path, record, artifact))
+            elif sha256 is None and same_code:
+                covered.append((path, record, artifact))
+            elif same_code:
+                differing.append(path)
+    for path, record, artifact in covered:
+        if record.get('synthetic') is not False:
+            raise PlayError(f'{path} records a test build, never a release.')
+        if artifact.get('scan') != 'pass':
+            raise PlayError(f'{path}: this bundle did not pass the artifact scan.')
+    channels = {record.get('channel') for _, record, _ in covered}
+    if track == 'production':
+        if differing and not covered:
+            raise PlayError(f'This bundle differs from the one recorded for versionCode {version_code} '
+                            f'({differing[0]}). Upload the recorded bundle.')
+        if channels - {'stable'}:
+            channel = sorted(channels - {'stable'})[0]
+            raise PlayError(f'The release record puts this build in the {channel} channel. Production takes '
+                            'only a stable build: build a separate stable release (./Build.sh --type prod).')
+        if not covered:
+            if not predates_records:
+                raise PlayError(f'No release record in {RECORDS_DIR} covers this bundle. Production takes only '
+                                'a recorded stable build. For a bundle built before release records existed, '
+                                'pass --predates-records.')
+            print('Note: --predates-records: this bundle predates release records and is sent without one.')
+    return channels.pop() if len(channels) == 1 else None
 
 
 def default_language(details: dict, override: str | None) -> str:
@@ -793,6 +827,8 @@ def upload_flags(args):
         parts += ['--notes-file', args.notes_file]
     if args.lang:
         parts += ['--lang', args.lang]
+    if args.predates_records:
+        parts += ['--predates-records']
     return ' ' + ' '.join(shlex.quote(part) for part in parts)
 
 
@@ -857,9 +893,9 @@ def cmd_upload(args):
                 print('Warning: versionCode not readable from the bundle manifest; Play will report it after upload.')
     HINT['version_code'] = version_code if version_code is not None else 'N'
 
-    record = release_record(last)
-    channel = check_recorded_channel(record, args.track, version_code=version_code,
-                                     sha256=sha256_file(aab) if aab else None)
+    channel = check_release_records(last, args.track, version_code=version_code,
+                                    sha256=sha256_file(aab) if aab else None,
+                                    predates_records=args.predates_records)
     if channel is None:
         print('Note: no release record covers this build. Register its exact release mapping '
               'before the server can admit it as verified.')
@@ -974,6 +1010,9 @@ def cmd_promote(args):
     if args.to_track == 'production' and args.version_code is None:
         raise PlayError('Promoting to production needs --version-code naming the exact build whose '
                         'stable release mapping you register. Or build a separate stable release.')
+    if args.to_track == 'production':
+        check_release_records(read_last_build(), 'production', version_code=args.version_code,
+                              predates_records=args.predates_records)
     api = PlayApi(load_credentials(), pkg)
     with Edit(api) as edit:
         tracks = {t.get('track'): t for t in list_tracks(edit)}
@@ -988,8 +1027,6 @@ def cmd_promote(args):
             if codes != [str(args.version_code)]:
                 raise PlayError(f"The latest {args.from_track} release holds {', '.join(codes)}, "
                                 f'not {args.version_code}.')
-            check_recorded_channel(release_record(read_last_build()), 'production',
-                                   version_code=args.version_code)
         release = build_release(latest.get('name'), latest['versionCodes'],
                                 latest.get('releaseNotes'), args.status, args.fraction)
 
@@ -1154,6 +1191,8 @@ def build_parser():
                     help="release notes language (default: the app's default language on Play)")
     up.add_argument('--release-name',
                     help='release name (default: versionName (versionCode) read from the AAB)')
+    up.add_argument('--predates-records', action='store_true',
+                    help='production only: send a bundle built before release records existed')
     add_status(up)
     add_write_mode(up, validatable=True)
 
@@ -1162,6 +1201,8 @@ def build_parser():
     pr.add_argument('--to', dest='to_track', required=True, help='destination track, e.g. production')
     pr.add_argument('--version-code', type=int,
                     help='required for production: the exact build being promoted')
+    pr.add_argument('--predates-records', action='store_true',
+                    help='production only: promote a build made before release records existed')
     add_status(pr)
     add_write_mode(pr, validatable=False)
 

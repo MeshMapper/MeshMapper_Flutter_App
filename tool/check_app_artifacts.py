@@ -6,11 +6,15 @@ path. This tool checks that in the artifacts themselves and describes each
 build in a versioned release record that the Server's release import reads.
 
   scan      inspect APK, AAB, IPA, xcarchive, .app or plain folders offline.
-            Fails on a shared-key build define, the personal signing switch,
-            the retired radio tag encoder, any value from --secrets-file in
-            raw, UTF-16, base64 or hex form, and (with --official) an iOS app
-            without production App Attest. A match is reported by rule and
-            location only. The matched bytes are never printed.
+            Fails on compiled app code that names the personal build flavour,
+            the retired radio tag encoder, shared-key or personal defines left
+            in packaged configuration, any value from --secrets-file in raw,
+            UTF-16, base64 or hex form, and (with --official) compiled app
+            code without the official build flavour or an iOS app without
+            production App Attest. A match is reported by rule and location
+            only. The matched bytes are never printed. Define names do not
+            survive compilation: a key compiled into code is found only by
+            its value, so the scan says how many values it checked.
   project   check that the iOS project gives every official configuration the
             production App Attest environment (Build.sh runs this first).
   record    write the release record of one build: platform, publisher or App
@@ -66,11 +70,23 @@ def _define_needles(name: str) -> list[bytes]:
     return [raw, prefix]
 
 
+# The build flavour the app compiles in (lib/utils/build_flavor.dart). The
+# PERSONAL_CLIENT define itself is folded away by the compiler, so this text
+# is the only trace of it in compiled code.
+FLAVOR_OFFICIAL = b'MM-BUILD-FLAVOR:official'
+FLAVOR_PERSONAL = b'MM-BUILD-FLAVOR:personal'
+
+# The two define rules match configuration that was packaged by mistake;
+# compiled code keeps no define names.
 RULES = [
     ('shared-key-define', _define_needles('API_KEY') + [b'MESHMAPPER_API_KEY']),
     ('personal-define', [b'PERSONAL_CLIENT'] + _define_needles('PERSONAL_CLIENT')[1:]),
+    ('personal-build', [FLAVOR_PERSONAL]),
     ('wire-codec', [b'WireTagCodec', b'wireTagEncode', b'wireTagDecode']),
 ]
+
+# The compiled Dart code: libapp.so per Android ABI, App.framework on iOS.
+COMPILED_APP = re.compile(r'(?:^|[/!])lib/[^/!]+/libapp\.so$|\.app/Frameworks/App\.framework/App$')
 
 
 class ToolError(Exception):
@@ -200,9 +216,12 @@ def scan(path: str, secrets: list[bytes], official: bool) -> dict:
                for kind, needle in secret_needles(value)]
     app_plists: dict[str, dict] = {}
     executables: dict[str, bytes] = {}
+    compiled: dict[str, bool] = {}
     names = []
     for name, data in iter_members(path):
         names.append(name)
+        if COMPILED_APP.search(name) and name.count('.app/') <= 1:
+            compiled[name] = FLAVOR_OFFICIAL in data
         for rule, patterns in RULES:
             if any(p in data for p in patterns):
                 findings.append((rule, name))
@@ -217,6 +236,12 @@ def scan(path: str, secrets: list[bytes], official: bool) -> dict:
             executables[name] = data
     ios = bool(app_plists) or path.rstrip('/').endswith(('.ipa', '.xcarchive', '.app')) or any(
         n.startswith('Payload/') for n in names)
+    if official:
+        if not compiled:
+            findings.append(('build-flavor: no compiled app code', os.path.basename(path.rstrip('/'))))
+        for name, marked in sorted(compiled.items()):
+            if not marked:
+                findings.append(('build-flavor: official build marker missing', name))
     if official and ios:
         if not app_plists:
             findings.append(('app-attest: no MeshMapper Info.plist', os.path.basename(path)))
@@ -245,6 +270,13 @@ def report(result: dict, out=None) -> bool:
     return not result['findings']
 
 
+def secrets_note(count: int) -> str:
+    if count:
+        return f'secret values checked: {count}'
+    return ('note: no secret values were checked. A key compiled into the app is found only by its '
+            'value: set MESHMAPPER_SCAN_SECRETS_FILE or pass --secrets-file.')
+
+
 def cmd_scan(args) -> int:
     secrets = read_secrets(args.secrets_file or os.environ.get('MESHMAPPER_SCAN_SECRETS_FILE'))
     ok = True
@@ -252,6 +284,7 @@ def cmd_scan(args) -> int:
         if not os.path.exists(path):
             raise ToolError(f'Not found: {path}')
         ok = report(scan(path, secrets, args.official)) and ok
+    print(secrets_note(len(secrets)))
     return 0 if ok else 1
 
 
@@ -461,6 +494,7 @@ def cmd_record(args) -> int:
         'epoch': _epoch(args.epoch),
         'app_version': f'APP-{args.version}' if channel == 'stable' else f'APP-{args.epoch}',
         'git_commit': args.git_commit,
+        'secret_values_checked': len(secrets),
         'artifacts': [artifact_entry(kind, path, args.native_build, args.ios_team, secrets)
                       for kind, path in (('apk', args.apk), ('aab', args.aab), ('ipa', args.ipa)) if path],
     }
@@ -473,6 +507,7 @@ def cmd_record(args) -> int:
         signer = artifact['signer'] or f"pending ({artifact['signer_source']})"
         print(f"  {artifact['kind']} {artifact['file']} sha256={artifact['sha256']} "
               f"scan={artifact['scan']} signer={signer}")
+    print(f'  {secrets_note(len(secrets))}')
     if failed:
         print(f"Error: the scan failed for {', '.join(failed)}", file=sys.stderr)
         return 1
@@ -515,13 +550,15 @@ def _confirmations(values: list[str]) -> dict:
     return confirmed
 
 
-def build_manifest(paths: list[str], environment: str, confirm: list[str]) -> tuple[dict, list[str]]:
+def build_manifest(paths: list[str], environment: str, confirm: list[str]) -> tuple[dict, list[str], list[str]]:
     confirmed = _confirmations(confirm)
     releases: dict[tuple, dict] = {}
     channel_of_artifact: dict[str, str] = {}
-    pending = []
+    pending, notes = [], []
     for path in paths:
         record = _load_record(path)
+        if not record.get('secret_values_checked'):
+            notes.append(f'{path}: no secret values were checked when this build was scanned')
         if record.get('environment') != environment:
             raise ToolError(f'{path}: recorded for {record.get("environment")}, not {environment}')
         version, epoch = _version(record.get('version')), _epoch(record.get('epoch'))
@@ -557,11 +594,11 @@ def build_manifest(paths: list[str], environment: str, confirm: list[str]) -> tu
     if not releases:
         raise ToolError('No confirmed release to import')
     rows = [releases[key] for key in sorted(releases)]
-    return {'environment': environment, 'releases': rows}, pending
+    return {'environment': environment, 'releases': rows}, pending, notes
 
 
 def cmd_manifest(args) -> int:
-    manifest, pending = build_manifest(args.records, args.environment, args.confirm)
+    manifest, pending, notes = build_manifest(args.records, args.environment, args.confirm)
     text = json.dumps(manifest, indent=2) + '\n'
     if args.out:
         with open(args.out, 'w', encoding='utf-8') as fh:
@@ -570,6 +607,8 @@ def cmd_manifest(args) -> int:
         sys.stdout.write(text)
     for line in pending:
         print(f'Not included: {line}', file=sys.stderr)
+    for line in notes:
+        print(f'Note: {line}', file=sys.stderr)
     return 0
 
 
@@ -600,7 +639,8 @@ def _signed_apk(path: str, certificates: list[bytes]) -> str:
     raw = io.BytesIO()
     with zipfile.ZipFile(raw, 'w') as archive:
         archive.writestr('AndroidManifest.xml', b'\x03\x00\x08\x00synthetic')
-        archive.writestr('lib/arm64-v8a/libapp.so', b'\x7fELF synthetic snapshot X-API-Key')
+        archive.writestr('lib/arm64-v8a/libapp.so',
+                         b'\x7fELF synthetic snapshot X-API-Key MM-BUILD-FLAVOR:official')
     data = raw.getvalue()
     eocd = data.rfind(b'PK\x05\x06')
     (cd_offset,) = struct.unpack_from('<I', data, eocd + 16)
@@ -652,6 +692,34 @@ def self_test() -> int:
         clean = _signed_apk(path('clean.apk'), [b'synthetic-certificate-one'])
         code, out = run('scan', '--secrets-file', secrets, clean)
         check('clean APK passes', code == 0 and out.startswith('PASS clean.apk'))
+        check('the scan says how many values it checked', 'secret values checked: 1' in out)
+        code, out = run('scan', clean)
+        check('a scan without values says so', code == 0 and 'no secret values were checked' in out)
+        comments = path('comments.txt')
+        with open(comments, 'wb') as fh:
+            fh.write(b'# nothing but a comment\n\n')
+        code, out = run('scan', '--secrets-file', comments, clean)
+        check('a comment-only secrets file checks nothing', 'no secret values were checked' in out)
+
+        official_code = b'\x7fELF MM-BUILD-FLAVOR:official'
+        code, out = run('scan', '--official', clean)
+        check('an official build with the compiled marker passes', code == 0)
+        unmarked = _zip(path('unmarked.apk'), {'lib/arm64-v8a/libapp.so': b'\x7fELF no flavour'})
+        code, out = run('scan', '--official', unmarked)
+        check('an official build without the compiled marker fails', code == 1 and 'rule=build-flavor' in out)
+        code, out = run('scan', unmarked)
+        check('the compiled marker is required only for official builds', code == 0)
+        half = _zip(path('half.apk'), {'lib/arm64-v8a/libapp.so': official_code,
+                                       'lib/x86_64/libapp.so': b'\x7fELF no flavour'})
+        code, out = run('scan', '--official', half)
+        check('every ABI carries the compiled marker', code == 1 and 'lib/x86_64/libapp.so' in out)
+        nocode = _zip(path('nocode.aab'), {'base/manifest/AndroidManifest.xml': b'x'})
+        code, out = run('scan', '--official', nocode)
+        check('an official build with no compiled app fails', code == 1 and 'rule=build-flavor' in out)
+        personal_code = _zip(path('personal-code.apk'), {
+            'lib/arm64-v8a/libapp.so': b'\x7fELF MM-BUILD-FLAVOR:personal ' + official_code})
+        code, out = run('scan', personal_code)
+        check('a compiled personal build fails any scan', code == 1 and 'rule=personal-build' in out)
 
         define = base64.b64encode(b'API_KEY=' + marker)
         fixture = _zip(path('scanner-fixture-NOT-A-SECRET.apk'), {
@@ -684,6 +752,7 @@ def self_test() -> int:
                                      ('attest-production.ipa', 'production', 0)):
             ipa = _zip(path(name), {app + 'Info.plist': _plist(mode),
                                     'Payload/Runner.app/PlugIns/Intents.appex/Info.plist': _plist(None),
+                                    app + 'Frameworks/App.framework/App': official_code,
                                     app + 'Runner': b'\xcf\xfa unsigned'})
             code, out = run('scan', '--official', ipa)
             check(f'official {name} exits {expected}', code == expected)
@@ -691,6 +760,7 @@ def self_test() -> int:
                 check(f'official {name} names App Attest', 'rule=app-attest' in out)
         signed = _zip(path('attest-signed-dev.ipa'), {
             app + 'Info.plist': _plist('production'),
+            app + 'Frameworks/App.framework/App': official_code,
             app + 'Runner': b'<key>com.apple.developer.devicecheck.appattest-environment</key>'
                             b'<string>development</string>'})
         code, out = run('scan', '--official', signed)
@@ -719,16 +789,26 @@ def self_test() -> int:
         expected_signer = ','.join(sorted(hashlib.sha256(c).hexdigest() for c in certs))
         check('the APK signer set is sorted SHA-256 digests', signer == expected_signer)
 
-        ipa = _zip(path('MeshMapper-1797000001.ipa'), {app + 'Info.plist': _plist('production')})
+        ipa = _zip(path('MeshMapper-1797000001.ipa'), {app + 'Info.plist': _plist('production'),
+                                                       app + 'Frameworks/App.framework/App': official_code})
         aab = _zip(path('MeshMapper-1797000001.aab'), {'base/manifest/AndroidManifest.xml': b'x',
+                                                       'base/lib/arm64-v8a/libapp.so': official_code,
                                                        'META-INF/UPLOAD.RSA': b'synthetic'})
         record = path('beta.json')
         code, out = run('record', '--channel', 'beta', '--version', '1.5.0', '--epoch', '1797000001',
                         '--native-build', '1797000001', '--ios-team', 'ABCDE12345', '--apk', clean,
-                        '--aab', aab, '--ipa', ipa, '--synthetic', '--out', record)
+                        '--aab', aab, '--ipa', ipa, '--secrets-file', secrets, '--synthetic', '--out', record)
         check('record succeeds', code == 0)
         with open(record, encoding='utf-8') as fh:
             beta = json.load(fh)
+        check('record counts the secret values checked', beta.get('secret_values_checked') == 1)
+        unchecked = path('unchecked.json')
+        code, out = run('record', '--channel', 'beta', '--version', '1.5.0', '--epoch', '1797000003',
+                        '--native-build', '1797000003', '--apk', clean, '--out', unchecked)
+        with open(unchecked, encoding='utf-8') as fh:
+            unchecked_record = json.load(fh)
+        check('a record without values says so', code == 0 and unchecked_record.get('secret_values_checked') == 0
+              and 'no secret values were checked' in out)
         kinds = {a['kind']: a for a in beta['artifacts']}
         check('record keeps the API epoch in seconds', beta['epoch'] == 1797000001
               and beta['app_version'] == 'APP-1797000001')
@@ -747,6 +827,7 @@ def self_test() -> int:
         play = 'b' * 64
         code, out = run('manifest', '--environment', 'live', '--confirm', 'apk',
                         '--confirm', f'aab={play}', '--confirm', 'ipa', record)
+        check('a record that checked values has no warning', 'no secret values' not in out)
         rows = json.loads(out[:out.rindex('}') + 1])['releases'] if code == 0 else []
         check('manifest has one row per delivered identity', len(rows) == 3)
         check('manifest uses the confirmed Play signer', any(r['signer'] == play for r in rows))
@@ -755,6 +836,12 @@ def self_test() -> int:
             for r in rows))
         code, out = run('manifest', '--environment', 'live', record)
         check('nothing unconfirmed is imported', code == 2)
+        unchecked_record['synthetic'] = False
+        with open(unchecked, 'w', encoding='utf-8') as fh:
+            json.dump(unchecked_record, fh)
+        code, out = run('manifest', '--environment', 'live', '--confirm', 'apk', unchecked)
+        check('manifest names a record that checked no values',
+              code == 0 and 'no secret values were checked' in out and 'unchecked.json' in out)
         code, out = run('manifest', '--environment', 'dev', '--confirm', 'apk', record)
         check('another environment is refused', code == 2)
 
