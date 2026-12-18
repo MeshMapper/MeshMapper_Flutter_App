@@ -1499,12 +1499,26 @@ override.
 iOS reports it when `DCAppAttestService.isSupported` is false or the build
 identity is not the official one (simulator, another bundle ID, no App Attest
 environment). Android has no capability flag, so it reports it only when
-Keystore itself says the freshly created, challenged request key is software
-backed (`KeyInfo.securityLevel` on API 31 and later, `isInsideSecureHardware`
-before that). `denied`, `locked`, `unavailable`, a missing peer, a failed or
-malformed attestation, a chain of the wrong length and every Keystore or
-App Attest error stay errors, `DCError.featureUnsupported` included, and never
-open the account path. At a first enrollment that sent nothing,
+both hold for the freshly created, challenged request key: Keystore itself
+says the key is software backed, and the key came with no chain that could
+be sent (not 4 to 5 certificates). A chain that can be sent is verified as
+usual, whatever Keystore says about the key. On API 31 and later
+`KeyInfo.securityLevel` names the software level and one such key is the
+statement. Before that `isInsideSecureHardware` only says "not inside", which
+may also describe one key made in software after a hardware error. So there
+the first such key only fails the attempt (`unavailable`), and the code is
+reported when a later call makes a new key that says the same, with no key
+in between that could attest. The bridge remembers only the thumbprint of the
+last such key for this (`software.seen` in the vault), and that note alone
+never produces the code. `InstallationKeys.judge` decides this once per key,
+before the key is confirmed and before any caller has seen it, and removes
+the useless software key so a retry starts with a new one. A confirmed key,
+the key of an installation or of a request under review, and recording keys
+are never removed. `denied`, `locked`, `unavailable`, a missing peer, a failed
+or malformed attestation, a hardware key with a chain of the wrong length and
+every Keystore or App Attest error stay errors, `DCError.featureUnsupported`
+included, and never open the account path. At a first enrollment that sent
+nothing,
 `GrantCoordinator` drops the pending enrollment and keeps
 `AuthStatus.deviceUnsupported` in the checkpoint. The prompt explains the
 limit and points to Account settings, where the driver can sign in and ask

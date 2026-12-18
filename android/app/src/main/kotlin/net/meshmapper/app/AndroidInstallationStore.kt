@@ -62,7 +62,7 @@ internal object InstallationChannel {
 }
 
 // "unsupported" is never derived from a failure. Only InstallationKeys names
-// it, from Keystore's own statement about a key it generated.
+// it, from Keystore's own statement about keys it generated.
 internal fun installationCode(error: Exception): String = when (error) {
     is InstallationError -> error.code
     is UserNotAuthenticatedException -> "locked"
@@ -73,8 +73,11 @@ internal fun installationCode(error: Exception): String = when (error) {
 // What Keystore reports for one key. Android 12 and later name a security
 // level, earlier releases only say inside secure hardware or not. An unknown
 // level is not a statement that the key is in software.
-internal fun softwareOnly(level: Int?, insideSecureHardware: Boolean): Boolean =
-    if (level == null) !insideSecureHardware else level == KeyProperties.SECURITY_LEVEL_SOFTWARE
+internal fun keyBacking(level: Int?, insideSecureHardware: Boolean): KeyBacking = when {
+    level == null -> if (insideSecureHardware) KeyBacking.SECURE else KeyBacking.SOFTWARE_UNPROVEN
+    level == KeyProperties.SECURITY_LEVEL_SOFTWARE -> KeyBacking.SOFTWARE
+    else -> KeyBacking.SECURE
+}
 
 private const val KEYSTORE = "AndroidKeyStore"
 private fun keyStore() = KeyStore.getInstance(KEYSTORE).apply { load(null) }
@@ -105,12 +108,14 @@ private class AndroidInstallationKeys : InstallationKeyStore {
         return KeyInfo(alias, ks.getCertificate(alias).publicKey as ECPublicKey)
     }
 
-    override fun softwareOnly(alias: String): Boolean {
+    override fun backing(alias: String): KeyBacking {
         val info = KeyFactory.getInstance(KeyProperties.KEY_ALGORITHM_EC, KEYSTORE)
             .getKeySpec(keyStore().getKey(alias, null) as PrivateKey, AndroidKeyInfo::class.java)
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) softwareOnly(info.securityLevel, true)
-        else softwareOnly(null, @Suppress("DEPRECATION") info.isInsideSecureHardware)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) keyBacking(info.securityLevel, true)
+        else keyBacking(null, @Suppress("DEPRECATION") info.isInsideSecureHardware)
     }
+
+    override fun delete(alias: String) = keyStore().deleteEntry(alias)
 
     override fun evidence(alias: String): List<ByteArray> {
         val chain = keyStore().getCertificateChain(alias) ?: throw IOException()

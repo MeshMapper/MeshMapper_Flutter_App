@@ -40,9 +40,12 @@ class InstallationKeysTest {
     private var failWrite = false
     private var failAfter = false
     // What the key store reports for a challenged key, and how it can fail.
-    private var software = false
+    private var level = KeyBacking.SECURE
     private var chain = 4
     private var keystoreFailure: Exception? = null
+    private var backingFailure: Exception? = null
+    private var deleteFailure: Exception? = null
+    private var generated = 0
     private val vault = object : InstallationVault {
         override fun checkUnlocked() { if (locked) throw InstallationError("locked") }
         override fun read(name: String) = files[name]
@@ -56,6 +59,7 @@ class InstallationKeysTest {
         override fun generate(alias: String, challenge: ByteArray?) {
             if (challenge != null) keystoreFailure?.let { throw it }
             assertFalse(alias in pairs)
+            generated++
             pairs[alias] = KeyPairGenerator.getInstance("EC").apply {
                 initialize(ECGenParameterSpec("secp256r1"))
             }.generateKeyPair()
@@ -63,7 +67,11 @@ class InstallationKeysTest {
         override fun lookup(alias: String) = pairs[alias]?.let {
             KeyInfo(alias, it.public as ECPublicKey)
         }
-        override fun softwareOnly(alias: String) = software
+        override fun backing(alias: String) = backingFailure?.let { throw it } ?: level
+        override fun delete(alias: String) {
+            deleteFailure?.let { deleteFailure = null; throw it }
+            assertNotNull(pairs.remove(alias))
+        }
         override fun evidence(alias: String) = List(chain) { byteArrayOf(it.toByte()) }
         override fun sign(alias: String, bytes: ByteArray) =
             Signature.getInstance("SHA256withECDSA").run {
@@ -81,7 +89,7 @@ class InstallationKeysTest {
         val reply = keys.handle(method, args) as Map<*, *>
         val info = backing.lookup(alias)!!
         assertEquals(info.jwk, reply["jwk"])
-        if (hash != null) assertEquals(4, (reply["certificate_chain"] as List<*>).size)
+        if (hash != null) assertEquals(chain, (reply["certificate_chain"] as List<*>).size)
         else assertFalse(reply.containsKey("certificate_chain"))
         return info
     }
@@ -169,6 +177,10 @@ class InstallationKeysTest {
         for ((k, name) in listOf(key to "live", KeyGenerator.getInstance("AES").generateKey() to "dev")) {
             try { openRecord(k, name, encrypted); fail() } catch (_: java.security.GeneralSecurityException) {}
         }
+        // An emptied record is still a record, the smallest the vault reads.
+        val empty = sealRecord(key, "dev", ByteArray(0))
+        assertEquals(28, empty.size)
+        assertEquals(0, openRecord(key, "dev", empty).size)
     }
 
     @Test fun exactChallengeOnlyAndNoAliasRecreationOrSubstitution() {
@@ -203,37 +215,177 @@ class InstallationKeysTest {
         try { block(); fail("accepted") } catch (e: InstallationError) { assertEquals(code, e.code) }
     }
 
-    @Test fun onlyTheKeyStoreCanSayThatThisDeviceCannotAttest() {
+    @Test fun android12NamesASoftwareKeyAndThatIsCannotAttest() {
         val op = op("create", 5)
         val c = challenge("enroll", op, 0)
         replace(state(op = op))
-        // The key store reports the challenged key it just made as software
-        // backed. No hardware attestation can exist, whatever chain follows.
-        software = true
-        for (length in listOf(4, 3, 1, 0)) {
+        // Android 12 and later name the level. A key they call software, with
+        // no chain that could be sent, is the statement, and the key is removed.
+        level = KeyBacking.SOFTWARE
+        for (length in listOf(3, 1, 0, 6)) {
             chain = length
             refused("unsupported") { create(old, c) }
+            assertTrue(pairs.isEmpty())
         }
         keys = restart()
         refused("unsupported") { create(old, c) }
-        assertEquals(setOf(old), pairs.keys)
+        assertTrue(pairs.isEmpty())
         // A plain key for an account approval needs no attestation.
         val consent = op("authorize", 10) + ("consent_id" to id(11))
         replace(state(next, op = consent, source = "portal"))
         val plain = create(next)
         sign(next, "enrollment", control(challenge("portal_consent", consent, 0, "portal") +
             ("request_key_thumbprint" to plain.thumbprint)))
-        // The same statement at a rotation. What follows is not decided here.
-        software = false
+    }
+
+    @Test fun oneSoftwareKeyBeforeAndroid12IsOnlyAFailedAttempt() {
+        val op = op("create", 5)
+        val c = challenge("enroll", op, 0)
+        replace(state(op = op))
+        // Before Android 12 the key store only says "not inside secure
+        // hardware", which may be one hardware error. The first such key fails
+        // the attempt and is removed.
+        level = KeyBacking.SOFTWARE_UNPROVEN
+        chain = 3
+        refused("unavailable") { create(old, c) }
+        assertTrue(pairs.isEmpty())
+        // A later attempt makes a new key. Software again: now it is a statement.
+        keys = restart()
+        refused("unsupported") { create(old, c) }
+        assertTrue(pairs.isEmpty())
+        // It stays one while every new key says the same.
+        refused("unsupported") { create(old, c) }
+        assertTrue(pairs.isEmpty())
+    }
+
+    @Test fun aKeyThatCanAttestStartsTheCountAgain() {
+        val op = op("create", 5)
+        val c = challenge("enroll", op, 0)
+        replace(state(op = op))
+        level = KeyBacking.SOFTWARE_UNPROVEN
+        chain = 3
+        refused("unavailable") { create(old, c) }
+        // The next key is in secure hardware, though its chain is too short.
+        level = KeyBacking.SECURE
+        deny { create(old, c) }
+        // So one more software key, in a new attempt, is the first again.
+        replace(state(next, op = op))
+        level = KeyBacking.SOFTWARE_UNPROVEN
+        refused("unavailable") { create(next, c) }
+
+        // The same after a key that came with a chain that can be sent.
+        files.clear()
+        pairs.clear()
+        keys = restart()
+        replace(state(op = op))
+        refused("unavailable") { create(old, c) }
+        chain = 4
+        val k = create(old, c)
+        sign(old, "enrollment", control(c + ("request_key_thumbprint" to k.thumbprint)))
+        replace(state(gen = 1))
+        val rotate = op("rotate", 12) + ("old_key_thumbprint" to k.thumbprint)
+        replace(state(gen = 1, op = rotate))
+        chain = 3
+        refused("unavailable") { create(next, challenge("rotate", rotate, 1)) }
+        refused("unsupported") { create(next, challenge("rotate", rotate, 1)) }
+        assertEquals(setOf(old), pairs.keys)
+    }
+
+    @Test fun theSameSoftwareKeySeenTwiceIsOneResult() {
+        val op = op("create", 5)
+        val c = challenge("enroll", op, 0)
+        replace(state(op = op))
+        level = KeyBacking.SOFTWARE_UNPROVEN
+        chain = 0
+        // The key cannot be removed this time.
+        val broken = IOException()
+        deleteFailure = broken
+        try { create(old, c); fail("accepted") } catch (e: IOException) {
+            assertSame(broken, e)
+            assertEquals("unavailable", installationCode(e))
+        }
+        assertEquals(setOf(old), pairs.keys)
+        // The retry finds that key again. It says nothing new.
+        keys = restart()
+        refused("unavailable") { create(old, c) }
+        assertEquals(1, generated)
+        assertTrue(pairs.isEmpty())
+        refused("unsupported") { create(old, c) }
+        assertEquals(2, generated)
+        assertTrue(pairs.isEmpty())
+    }
+
+    @Test fun aSoftwareReportWithAChainThatCanBeSentVerifiesAsUsual() {
+        val op = op("create", 5)
+        val c = challenge("enroll", op, 0)
+        for (reported in listOf(KeyBacking.SOFTWARE, KeyBacking.SOFTWARE_UNPROVEN)) for (length in 4..5) {
+            files.clear()
+            pairs.clear()
+            keys = restart()
+            replace(state(op = op))
+            level = reported
+            chain = length
+            val k = create(old, c)
+            assertEquals(k.thumbprint, create(old, c).thumbprint)
+            sign(old, "enrollment", control(c + ("request_key_thumbprint" to k.thumbprint)))
+            assertEquals(setOf(old), pairs.keys)
+        }
+    }
+
+    @Test fun onlyAKeyThatNobodyWasShownIsRemoved() {
+        val op = op("create", 5)
+        val c = challenge("enroll", op, 0)
+        replace(state(op = op))
+        // A pending key that was handed out stays, whatever is read later.
+        val pending = create(old, c)
+        chain = 3
+        for (reported in listOf(KeyBacking.SOFTWARE, KeyBacking.SOFTWARE_UNPROVEN)) {
+            level = reported
+            deny { create(old, c) }
+            deny { create(old, c) }
+        }
+        assertEquals(pending.thumbprint, backing.lookup(old)!!.thumbprint)
+        // Those reads counted for nothing either.
+        replace(state(next, op = op))
+        refused("unavailable") { create(next, c) }
+        // Neither does the key of an installation or of a recording go.
+        level = KeyBacking.SECURE
         chain = 4
         files.clear()
         pairs.clear()
         keys = restart()
+        val recording = create(local)
         val k = enroll()
+        val open = control(opening(k))
         val rotate = op("rotate", 12) + ("old_key_thumbprint" to k.thumbprint)
         replace(state(gen = 1, op = rotate))
-        software = true
+        chain = 3
+        level = KeyBacking.SOFTWARE
         refused("unsupported") { create(next, challenge("rotate", rotate, 1)) }
+        level = KeyBacking.SOFTWARE_UNPROVEN
+        refused("unavailable") { create(next, challenge("rotate", rotate, 1)) }
+        refused("unsupported") { create(next, challenge("rotate", rotate, 1)) }
+        assertEquals(setOf(local, old), pairs.keys)
+        assertEquals(k.thumbprint, backing.lookup(old)!!.thumbprint)
+        assertEquals(recording.thumbprint, backing.lookup(local)!!.thumbprint)
+        sign(old, "recording_open", open)
+    }
+
+    @Test fun aKeyUnderReviewIsNotJudgedAgain() {
+        val op = op("create", 5)
+        val c = challenge("enroll", op, 0)
+        replace(state(op = op))
+        // An interrupted removal leaves a software key that nothing confirmed.
+        level = KeyBacking.SOFTWARE_UNPROVEN
+        chain = 3
+        deleteFailure = IOException()
+        try { create(old, c); fail("accepted") } catch (_: IOException) {}
+        // If the record meanwhile names a request under review, hands off.
+        replace(state(op = op, request = id(8)))
+        deny { create(old, c) }
+        level = KeyBacking.SOFTWARE
+        deny { create(old, c) }
+        assertEquals(setOf(old), pairs.keys)
     }
 
     @Test fun keyStoreFailuresAndBadChainsAreNeverCalledUnsupported() {
@@ -261,6 +413,17 @@ class InstallationKeysTest {
             }
         }
         keystoreFailure = null
+        // Nor can it say where the key lives, and the chain cannot be sent.
+        chain = 3
+        for (failure in listOf(java.security.ProviderException(), IllegalStateException())) {
+            backingFailure = failure
+            try { create(old, c); fail("accepted") } catch (e: Exception) {
+                assertSame(failure, e)
+                assertEquals("unavailable", installationCode(e))
+            }
+        }
+        backingFailure = null
+        chain = 4
         create(old, c)
         // Only the explicit statement travels as "unsupported".
         assertEquals("unsupported", installationCode(InstallationError("unsupported")))
@@ -268,18 +431,22 @@ class InstallationKeysTest {
         assertEquals("missing", installationCode(InstallationError("missing")))
     }
 
-    @Test fun softwareOnlyFollowsWhatTheKeyStoreReports() {
-        // Before Android 12 the key store only says inside secure hardware or not.
-        assertFalse(softwareOnly(null, true))
-        assertTrue(softwareOnly(null, false))
+    @Test fun keyBackingFollowsWhatTheKeyStoreReports() {
+        // Before Android 12 the key store only says inside secure hardware or
+        // not, and "not" alone is no proof about the device.
+        assertEquals(KeyBacking.SECURE, keyBacking(null, true))
+        assertEquals(KeyBacking.SOFTWARE_UNPROVEN, keyBacking(null, false))
         // From Android 12 it names the level. Only "software" is a statement
         // that no secure hardware holds the key. Unknown is not.
-        assertTrue(softwareOnly(android.security.keystore.KeyProperties.SECURITY_LEVEL_SOFTWARE, true))
+        for (inside in listOf(true, false)) {
+            assertEquals(KeyBacking.SOFTWARE,
+                keyBacking(android.security.keystore.KeyProperties.SECURITY_LEVEL_SOFTWARE, inside))
+        }
         for (level in listOf(android.security.keystore.KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT,
             android.security.keystore.KeyProperties.SECURITY_LEVEL_STRONGBOX,
             android.security.keystore.KeyProperties.SECURITY_LEVEL_UNKNOWN_SECURE,
             android.security.keystore.KeyProperties.SECURITY_LEVEL_UNKNOWN, 99)) {
-            assertFalse(softwareOnly(level, false))
+            assertEquals(KeyBacking.SECURE, keyBacking(level, false))
         }
     }
 

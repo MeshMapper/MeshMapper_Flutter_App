@@ -16,11 +16,23 @@ internal interface InstallationVault {
 internal interface InstallationKeyStore {
     fun generate(alias: String, challenge: ByteArray?)
     fun lookup(alias: String): KeyInfo?
-    /** True only when Keystore itself reports this key as software backed. */
-    fun softwareOnly(alias: String): Boolean
+    /** Where Keystore itself says this key lives. */
+    fun backing(alias: String): KeyBacking
+    /** Removes a key that no caller was ever shown. */
+    fun delete(alias: String)
     fun evidence(alias: String): List<ByteArray>
     fun sign(alias: String, bytes: ByteArray): ByteArray
 }
+
+// Android 12 and later name the security level of a key, so SOFTWARE is the
+// key store's own statement. Earlier releases only say whether a key is
+// inside secure hardware. "Not inside" may also be the answer for one key
+// that was made in software after a hardware error, so on its own it proves
+// nothing about the device: SOFTWARE_UNPROVEN.
+internal enum class KeyBacking { SECURE, SOFTWARE, SOFTWARE_UNPROVEN }
+
+// A chain that the server could take as hardware attestation.
+private fun List<ByteArray>.sendable() = size in 4..5 && all { it.size in 1..16384 }
 
 internal class KeyInfo(val alias: String, val publicKey: ECPublicKey) {
     init {
@@ -78,13 +90,10 @@ internal class InstallationKeys(
                 }
                 info = createRequestKey(site.audience, hash, alias)
                 if (hash != null) {
-                    // A software key can never carry hardware attestation, so the
-                    // key store's own report about this key is the one definitive
-                    // "this device cannot attest". Every failure and every other
-                    // chain stays an error below.
-                    if (store.softwareOnly(alias)) throw InstallationError("unsupported")
+                    // "This device cannot attest" was decided in create, before
+                    // the key was confirmed. Every other chain is an error here.
                     val chain = store.evidence(alias)
-                    require(chain.size in 4..5 && chain.all { it.size in 1..16384 })
+                    require(chain.sendable())
                     return mapOf("alias" to alias, "jwk" to info.jwk, "certificate_chain" to chain)
                 }
             }
@@ -157,10 +166,42 @@ internal class InstallationKeys(
             store.generate(alias, hash)
         }
         val info = prior ?: requireNotNull(store.lookup(alias))
+        // Until the record below confirms a key, no caller has been shown it.
+        if (hash != null && (saved == null || saved == role)) judge(site, alias, info)
         val confirmed = "$role:${info.thumbprint}"
         if (saved == null || saved == role) vault.save(name, confirmed.toByteArray())
         else require(saved == confirmed)
         return info
+    }
+
+    // The one place that can say "this device cannot attest". It looks at a
+    // challenged key once, before anyone else has seen it. The statement needs
+    // both: Keystore says the key is in software, and the key came with no
+    // chain that could be sent. Such a key is of no use, so it is removed and
+    // a retry starts with a new one. A key store that can only say "not inside
+    // secure hardware" has to say it for two different keys, made by two
+    // calls, with no key in between that could attest: the first time is just
+    // a failed attempt. Every failure to read the key or its chain stays an
+    // error, and a chain that can be sent is verified as usual whatever
+    // Keystore says about the key.
+    private fun judge(site: InstallationSite, alias: String, info: KeyInfo) {
+        val seen = "software.seen"
+        val earlier = vault.read(seen)?.utf8().orEmpty()
+        val backing = if (store.evidence(alias).sendable()) KeyBacking.SECURE else store.backing(alias)
+        if (backing == KeyBacking.SECURE) {
+            if (earlier.isNotEmpty()) vault.save(seen, ByteArray(0))
+            return
+        }
+        // Never the key of an installation or of a request under review.
+        val state = current(site)
+        if (state?.get("request_key_alias") == alias &&
+            (state["install_id"] != null || state["approval_id"] != null || state["request_id"] != null)) return
+        val certain = backing == KeyBacking.SOFTWARE || (earlier.isNotEmpty() && earlier != info.thumbprint)
+        if (backing == KeyBacking.SOFTWARE_UNPROVEN && earlier != info.thumbprint) {
+            vault.save(seen, info.thumbprint.toByteArray())
+        }
+        store.delete(alias)
+        throw InstallationError(if (certain) "unsupported" else "unavailable")
     }
 
     private fun existing(alias: String, reading: InstallationSite? = null): KeyInfo {

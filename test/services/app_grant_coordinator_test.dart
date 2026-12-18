@@ -604,6 +604,34 @@ void main() {
       });
     }
   }
+  for (final manual in [false, true]) {
+    test(
+        'a failed attempt and then "cannot attest" still reach account approval '
+        '(${manual ? 'Try again' : 'next request'})', () async {
+      // An older Android calls the first software key only a failed attempt
+      // and names "cannot attest" when a later key says the same.
+      attestRefusal = 'unavailable';
+      await expectLater(
+          require(),
+          throwsA(isA<GrantFailure>().having((f) => f.status, 'status',
+              AuthStatus.verificationUnavailable)));
+      expect(coordinator.canConsent, false);
+      expect(store.state!.pendingOperation, isNotNull);
+      final alias = store.state!.requestKeyAlias;
+      attestRefusal = 'unsupported';
+      await expectLater(
+          manual ? coordinator.verifyAgain() : require(),
+          throwsA(isA<GrantFailure>().having(
+              (f) => f.status, 'status', AuthStatus.deviceUnsupported)));
+      // The same pending enrollment asked for its key again. Nothing was sent.
+      expect(methods.where((name) => name == 'createRequestKey').length, 2);
+      expect(store.state!.requestKeyAlias, alias);
+      expect(exchanges, isEmpty);
+      expect(store.state!.pendingOperation, isNull);
+      expect(coordinator.status, AuthStatus.deviceUnsupported);
+      expect(coordinator.canConsent, true);
+    });
+  }
   test('"cannot attest" on an enrolled installation is only a failed attempt',
       () async {
     final grant = await require();
