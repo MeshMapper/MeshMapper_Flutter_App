@@ -1334,8 +1334,11 @@ expiry and evidence expiry bound the result. Renewal leaves the live session,
 counter and transmit expiry unchanged. If a recovery challenge reports a
 newer generation for an interrupted ordinary renewal, invalidate the old
 authority and discard only that renewal. Require explicit fresh proof with
-the retained key. Personal access needs fresh browser authorization. Never
-apply this shortcut to a key change or an account replacement. Pass the exact grant
+the retained key. Personal access needs fresh browser authorization from
+the same owner even if the portal login has not changed. Keep any earlier
+update, build or proof refusal visible while offering that action in Account.
+Only a successful exchange can restore uploads. Never apply this shortcut
+to a key change or an account replacement. Pass the exact grant
 to `handleStatus` so a late refusal cannot evict its successor. Respect retry
 delays. A revoked installation stays paused until explicit retry after review.
 Hard denials invalidate the authority epoch immediately. A radio refusal

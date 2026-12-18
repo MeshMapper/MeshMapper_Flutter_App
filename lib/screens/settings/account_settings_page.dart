@@ -368,10 +368,8 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
     final personal = access.personal;
     final paused = access.needsRecovery || status != null;
     final showConsent = access.canConsent;
-    final canReturn = personal && active && !access.needsRecovery &&
-        access.sameAccount != false && !showConsent &&
-        (status == AuthStatus.signInRequired ||
-            status == AuthStatus.accountSuspended || status == AuthStatus.installRevoked);
+    final canReturn = access.requiresReauthentication &&
+        access.sameAccount != false && !showConsent;
     final mayChange = enabled && !appState.isConnected &&
         !appState.isAutoReconnecting && !appState.isUploadingOfflineSession;
     final summary = access.awaitingConsent
@@ -453,10 +451,11 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
         TextButton(onPressed: enabled ? () => run(access.cancelConsent) : null,
             child: const Text('Cancel request'))
       else ...[
-        if (access.needsRecovery || status == AuthStatus.approvalPending ||
-            status == AuthStatus.verificationUnavailable || status == AuthStatus.rateLimited ||
-            status == AuthStatus.proofInvalid || status == AuthStatus.installRevoked && !personal ||
-            status == AuthStatus.updateRequired || status == AuthStatus.buildBlocked)
+        if (!access.requiresReauthentication &&
+            (access.needsRecovery || status == AuthStatus.approvalPending ||
+                status == AuthStatus.verificationUnavailable || status == AuthStatus.rateLimited ||
+                status == AuthStatus.proofInvalid || status == AuthStatus.installRevoked && !personal ||
+                status == AuthStatus.updateRequired || status == AuthStatus.buildBlocked))
           TextButton(onPressed: enabled ? () => run(() async { await access.verifyAgain(); }) : null,
               child: Text(status == AuthStatus.approvalPending ? 'Check approval' : 'Try again')),
         if ((showConsent || canReturn) && !appState.isPortalLoggedIn)

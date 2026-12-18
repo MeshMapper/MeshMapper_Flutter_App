@@ -123,6 +123,27 @@ class GrantCoordinator extends ChangeNotifier {
   bool get _personalExchange => _journal['method'] == AuthProvider.portal.wire;
   bool get needsRecovery =>
       _state?.pendingOperation != null && !awaitingConsent;
+
+  /// A held personal approval can outlive its portal session. Keep the
+  /// restriction visible while requesting fresh proof from the same owner.
+  /// Failed platform upgrades must continue with the original verifier.
+  bool get requiresReauthentication =>
+      personal &&
+      hasApplication &&
+      _state?.pendingOperation == null &&
+      _journal['retryUpgrade'] != 1 &&
+      switch (_hold) {
+        AuthStatus.signInRequired ||
+        AuthStatus.accountSuspended ||
+        AuthStatus.installRevoked =>
+          true,
+        AuthStatus.updateRequired ||
+        AuthStatus.buildBlocked ||
+        AuthStatus.proofInvalid =>
+          !_sessionMatches,
+        _ => false,
+      };
+
   bool get keyMissing =>
       _missing &&
       !_uncertain &&
@@ -487,29 +508,23 @@ class GrantCoordinator extends ChangeNotifier {
         }
         final state = _state;
         final initial = purpose == AuthPurpose.portalConsent;
-        final replacing = purpose == AuthPurpose.portalReplace;
         final rotating = purpose == AuthPurpose.rotate;
         final returning = purpose == AuthPurpose.portalReauth;
-        if (_uncertain ||
-            state?.pendingOperation != null ||
-            initial && !_canApply ||
-            !initial &&
-                (!personal ||
-                    !hasApplication ||
-                    !{
-                      null,
-                      AuthStatus.approvalPending,
-                      AuthStatus.signInRequired,
-                      AuthStatus.installRevoked,
-                      AuthStatus.accountSuspended
-                    }.contains(_hold) ||
-                    !(returning ||
-                        replacing && confirmedReplacement ||
-                        rotating && state!.approvalId != null) ||
-                    (_hold == AuthStatus.installRevoked ||
-                            _hold == AuthStatus.accountSuspended) &&
-                        !returning ||
-                    (returning || rotating) && sameAccount == false)) {
+        final canManage = personal &&
+            hasApplication &&
+            _journal['retryUpgrade'] != 1 &&
+            {null, AuthStatus.approvalPending, AuthStatus.signInRequired}
+                .contains(_hold);
+        final allowed = switch (purpose) {
+          AuthPurpose.portalConsent => _canApply,
+          AuthPurpose.portalReauth =>
+            (canManage || requiresReauthentication) && sameAccount != false,
+          AuthPurpose.portalReplace => canManage && confirmedReplacement,
+          AuthPurpose.rotate =>
+            canManage && state?.approvalId != null && sameAccount != false,
+          _ => false,
+        };
+        if (_uncertain || state?.pendingOperation != null || !allowed) {
           throw invalidProof;
         }
         final fresh = initial && !enrolled && !personal;
@@ -1087,12 +1102,11 @@ class GrantCoordinator extends ChangeNotifier {
                 ? AuthStatus.signInRequired
                 : AuthStatus.verificationUnavailable);
         final next = _invalidate(pause);
-        await _save(
-            next,
-            state.checkpoint(journal: {
-              ..._confirmed(state),
-              'hold': pause.name,
-            }));
+        final journal = _confirmed(state)..['hold'] = pause.name;
+        // Even an unchanged login needs a new browser decision. Do not
+        // lose the approval or an earlier server restriction on return.
+        if (personal) journal.remove('session');
+        await _save(next, state.checkpoint(journal: journal));
         throw _SupersededRenewal(pause, next);
       }
       final changes = {

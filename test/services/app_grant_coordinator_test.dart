@@ -1767,6 +1767,122 @@ void main() {
     expect(fresh.keyAlias, first.keyAlias);
   });
 
+  Future<Grant> restorePersonalWithHold(AuthStatus hold,
+      {bool relogin = true}) async {
+    await personal();
+    final original = await require();
+    await coordinator.handleStatus(hold, forGrant: original);
+    respond = (_) => throw TimeoutException('lost manual renewal');
+    await expectLater(coordinator.verifyAgain(), failed);
+    expect(exchanges.last['purpose'], 'renew');
+    expect(coordinator.needsRecovery, true);
+    if (relogin) await signIn(1);
+    generation += 2;
+    await restart();
+    respond = null;
+    await expectLater(coordinator.verifyAgain(), failed);
+    expect(coordinator.needsRecovery, false);
+    expect(store.state!.generation, 1);
+    expect(store.state!.approvalId, approval);
+    expect(coordinator.status, hold);
+    await expectLater(require(), failed);
+    await expectLater(coordinator.verifyAgain(), failed);
+    return original;
+  }
+
+  testWidgets(
+      'personal restoration after update hold and logout offers same-account browser proof',
+      (tester) async {
+    final app = (await tester.runAsync(() async {
+      await restorePersonalWithHold(AuthStatus.updateRequired);
+      return provider((_, __, ___, ____) async => fail('no drive'));
+    }))!;
+    await tester.pumpWidget(ChangeNotifierProvider.value(
+        value: app, child: const MaterialApp(home: AccountSettingsPage())));
+    await tester.pumpAndSettle();
+    final action = find.text('Sign back in for uploads');
+    expect(action, findsOneWidget);
+    expect(find.textContaining('Update MeshMapper'), findsOneWidget);
+    expect(find.text('Request personal uploads'), findsNothing);
+    expect(find.text('Try again'), findsNothing);
+    await tester.ensureVisible(action);
+    await tester.tap(action);
+    await tester.pumpAndSettle();
+    expect(starts.length, 1);
+    await tester.tap(find.text('Continue in browser'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => pumpEventQueue());
+    await tester.pumpAndSettle();
+    expect(starts.last['purpose'], 'portal_reauth');
+    expect(starts.last['approval_id'], approval);
+    await tester.runAsync(() async {
+      await callback();
+      final fresh = await require();
+      expect(fresh.generation, 3);
+      expect(fresh.credentials.approvalId, approval);
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Sign back in for uploads'), findsNothing);
+    expect(api.sessionId, isNull);
+  });
+
+  for (final block in [
+    AuthStatus.updateRequired,
+    AuthStatus.buildBlocked,
+    AuthStatus.proofInvalid
+  ]) {
+    test(
+        'personal restoration keeps ${block.reason} until successful same-account proof',
+        () async {
+      final original = await restorePersonalWithHold(block,
+          relogin: block != AuthStatus.buildBlocked);
+      await restart();
+      await expectLater(
+          coordinator.beginConsent(AuthPurpose.portalReplace,
+              confirmedReplacement: true),
+          failed);
+      await expectLater(coordinator.beginConsent(AuthPurpose.rotate), failed);
+      expect(coordinator.canConsent, false);
+      await coordinator.beginConsent(AuthPurpose.portalReauth);
+      respond = (_) => denial(block);
+      await callback();
+      expect(coordinator.status, block);
+      expect(coordinator.canConsent, false);
+      await expectLater(require(), failed);
+      await signIn(2);
+      await expectLater(
+          coordinator.beginConsent(AuthPurpose.portalReauth), failed);
+      await signIn(1);
+      await restart();
+      respond = null;
+      await coordinator.beginConsent(AuthPurpose.portalReauth);
+      await callback();
+      final fresh = await require();
+      expect(fresh.generation, 3);
+      expect(fresh.keyAlias, original.keyAlias);
+      expect(fresh.credentials.approvalId, approval);
+    });
+  }
+
+  test('invalid platform upgrade cannot switch to browser after portal logout',
+      () async {
+    personalBuild = true;
+    platform = AuthPlatform.ios;
+    await restart();
+    await coordinator.beginConsent(AuthPurpose.portalConsent);
+    await callback();
+    respond = (_) => denial(AuthStatus.proofInvalid);
+    await expectLater(coordinator.verifyAgain(rotate: true), failed);
+    expect(exchanges.last['purpose'], 'rotate');
+    expect(coordinator.status, AuthStatus.proofInvalid);
+    await signIn(1);
+    await restart();
+    await expectLater(
+        coordinator.beginConsent(AuthPurpose.portalReauth), failed);
+    expect(coordinator.canConsent, false);
+    expect(starts.length, 1);
+  });
+
   test(
       'restoration cannot discard an uncertain replacement or transfer ownership',
       () async {
