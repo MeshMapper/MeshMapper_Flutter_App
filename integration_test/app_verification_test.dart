@@ -3,40 +3,83 @@
 // and the operator (in Master Admin) do each step. It never presses a button
 // and never sends a request of its own.
 //
-// OFF BY DEFAULT. Without the define below it registers one notice and does
-// nothing: no app start, no storage access, no request. The define must be
-// exactly the dev server's domain (ServerConfig.devDomain). The Live domain,
-// an address, or any other value is refused before anything starts. With the
+// It is a second entry point for the ordinary debug app, not a test suite:
+// the app runs exactly as it always does and this script reads its state
+// once a second.
+//
+//   flutter run -d <device> -t integration_test/app_verification_test.dart \
+//     --dart-define=MM_VERIFICATION_DEV_SERVER=<the dev server's domain>
+//
+// Stop it with q. `flutter run` leaves the app and its data on the phone, so
+// the next run carries on from what this one left. Do not start this file
+// with the test command: on a phone that command removes the app, and every
+// saved drive with it, when it ends. As the project stands the test command
+// refuses to start, because the package it needs is deliberately not a
+// dependency (it would be linked into iOS release builds).
+//
+// OFF BY DEFAULT. Without the define it prints one notice and does nothing:
+// no app start, no storage access, no request. The define must be exactly
+// the dev server's domain (ServerConfig.devDomain). The Live domain, an
+// address, or any other value is refused before anything starts. With the
 // define, the app is started only if the server saved on this phone is
 // already the dev server; otherwise the walk stops before the app runs, so
 // it can never make the app talk to Live.
 //
-//   flutter test integration_test/app_verification_test.dart -d <device> \
-//     --dart-define=MM_VERIFICATION_DEV_SERVER=<the dev server's domain>
+// BEFORE YOU RUN IT
+//  1. Use a phone kept for testing, or upload every one of its saved drives
+//     first. If the phone already holds the app signed with a different key
+//     (a store build, the official APK, a debug build from another
+//     computer), the install fails on Android and the tool then removes that
+//     app, with its saved drives, its installation key and its server
+//     selection, before it installs this one. iOS has not been checked:
+//     assume the same.
+//  2. Do every run from the same computer, so each one is signed with the
+//     same debug key, installs over the last one and keeps its data.
+//  3. This is always a debug build, never an official one. The "verified"
+//     role only works if the dev server has been set up to accept it: on
+//     Android its release records must list this computer's debug signing
+//     certificate and this build number, and on iOS its verifier must accept
+//     the App Attest development environment (a TestFlight or App Store
+//     build uses the production one, and one verifier accepts only one).
+//     Ask the operator before you start.
+//  4. For the "personal" role on a phone that could be verified, add
+//     --dart-define=PERSONAL_CLIENT=true, as for any personal build.
+//  5. Some stages are their own run. Name them with MM_VERIFICATION_STAGES
+//     and run again; the app and its data stay on the phone in between.
+//     - manual_review and trusted_developer start from an installation that
+//       has never asked for approval. Upload saved drives first, then
+//       remove the app yourself before that run.
+//     - upgrade_migration: first install, with plain `flutter run` from the
+//       same computer, a debug build of the last version that still used
+//       the App key. In it select the dev server and save a drive in
+//       Offline Mode. Then run this stage alone from the current version.
+//       That is an update between two debug builds. An update from one
+//       store build to the next is a separate check.
+//     - offline_upload_without_companion and late_retry may follow a run
+//       that saved the drive they need.
 //
 // Optional defines:
 //   MM_VERIFICATION_ROLE=verified|personal   which kind of installation this
-//       phone has. "verified" (default) is an official build on a supported
-//       phone. "personal" is a personal build or an unsupported phone, which
-//       uploads through account approval. Stages for the other role are
-//       reported as not run.
-//   MM_VERIFICATION_STAGES=a,b,c             run only these stages. Needed
-//       for the stages that start from a fresh install or an in-place update.
+//       phone has. "verified" (default) is one the dev server verifies by
+//       platform evidence, see 3. "personal" uploads through account
+//       approval, see 4. Stages for the other role are reported as not run.
+//   MM_VERIFICATION_STAGES=a,b,c             run only these stages.
 //   MM_VERIFICATION_WAIT_MINUTES=10          how long a stage waits for a
 //       person (1 to 60).
 //
-// The log prints one "[WALK]" line per step. It prints no installation id,
-// account, session, token or position, and the summary at the end is safe
-// to copy into the acceptance record. What the walk can see is this phone
+// The log prints one "[WALK]" line per step. A result is "pass", "not run"
+// or "FAIL:" followed by a fixed sentence from this file or the type of an
+// unexpected error. It never holds an installation, approval, account or
+// session id, a token or a position, so the summary at the end is safe to
+// copy into the acceptance record. What the walk can see is this phone
 // only: every check of coverage, credit and other phones stays with the
 // operator, and each stage says so.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_flutter/hive_flutter.dart';
-import 'package:integration_test/integration_test.dart';
 import 'package:mesh_mapper/main.dart' as app;
 import 'package:mesh_mapper/providers/app_state_provider.dart';
-import 'package:mesh_mapper/services/app_auth/grant_coordinator.dart';
 import 'package:mesh_mapper/services/app_auth/models.dart';
 import 'package:mesh_mapper/services/app_auth/native_storage.dart';
 import 'package:mesh_mapper/services/server_config.dart';
@@ -52,6 +95,10 @@ const String _wait = String.fromEnvironment('MM_VERIFICATION_WAIT_MINUTES');
 /// How long a "nothing may change" observation lasts. Longer than one
 /// heartbeat, so a refusal would have had time to arrive.
 const Duration _observe = Duration(seconds: 90);
+
+const String offNotice =
+    '[WALK] Off: no MM_VERIFICATION_DEV_SERVER define. Nothing was started '
+    'and nothing was sent. See the top of this file.';
 
 class WalkGate {
   const WalkGate._(this.open, this.refusal);
@@ -129,52 +176,138 @@ class WalkStage {
   final Future<void> Function(Walk walk) run;
 }
 
-/// The running app as one stage sees it. Read only.
+/// Why a stage did not pass. The message is always a sentence written in
+/// this file. It never carries a value read from the app.
+class WalkFailure implements Exception {
+  const WalkFailure(this.message);
+
+  final String message;
+}
+
+/// What a stage may read: the running app on a phone, a stand-in on the
+/// host. Read only.
+abstract interface class WalkView {
+  bool get onDev;
+  bool get enrolled;
+  bool get personal;
+  AuthStatus? get status;
+  bool get hasApplication;
+  String? get installId;
+  String? get approvalId;
+  int get generation;
+  bool get connected;
+  bool get offlineMode;
+  bool get txAllowed;
+  bool get portalSignedIn;
+  bool get settingsLoaded;
+  int get queued;
+  int get waitingDrives;
+  bool get appKeyPresent;
+  Future<bool> retiredKeyAbsent();
+}
+
+class _AppView implements WalkView {
+  _AppView(this._app);
+
+  final AppStateProvider _app;
+
+  @override
+  bool get onDev => ServerConfig.isDev;
+  @override
+  bool get enrolled => _app.grants?.enrolled ?? false;
+  @override
+  bool get personal => _app.grants?.personal ?? false;
+  @override
+  AuthStatus? get status => _app.grants?.status;
+  @override
+  bool get hasApplication => _app.grants?.hasApplication ?? false;
+  @override
+  String? get installId => _app.installationStore?.state?.installId;
+  @override
+  String? get approvalId => _app.installationStore?.state?.approvalId;
+  @override
+  int get generation => _app.installationStore?.state?.generation ?? 0;
+  @override
+  bool get connected => _app.isConnected;
+  @override
+  bool get offlineMode => _app.offlineMode;
+  @override
+  bool get txAllowed => _app.txAllowed;
+  @override
+  bool get portalSignedIn => _app.isPortalLoggedIn;
+  @override
+  bool get settingsLoaded => _app.preferencesLoaded;
+  @override
+  int get queued => _app.queueSize;
+  @override
+  int get waitingDrives => _app.offlineSessions.where((s) => !s.uploaded).length;
+  @override
+  bool get appKeyPresent => ServerConfig.apiKey.isNotEmpty;
+  @override
+  Future<bool> retiredKeyAbsent() async =>
+      await const NativeAuthStorage().readRetiredDevKey() ==
+      RetiredKeyPresence.absent;
+}
+
+/// One stage's view of the app, with the two ways a stage waits.
 class Walk {
-  Walk(this._tester, this.app, this.wait);
+  Walk(this.view, this.wait,
+      {Future<void> Function(Duration)? pause,
+      Duration Function()? elapsed,
+      void Function(String)? log})
+      : _pause = pause ?? Future<void>.delayed,
+        _elapsed = elapsed ?? _stopwatch(),
+        _log = log ?? debugPrint;
 
-  final WidgetTester _tester;
-  final AppStateProvider app;
+  static Duration Function() _stopwatch() {
+    final watch = Stopwatch()..start();
+    return () => watch.elapsed;
+  }
+
+  final WalkView view;
   final Duration wait;
+  final Future<void> Function(Duration) _pause;
+  final Duration Function() _elapsed;
+  final void Function(String) _log;
 
-  GrantCoordinator? get grants => app.grants;
-  bool get enrolled => grants?.enrolled ?? false;
-  bool get personal => grants?.personal ?? false;
-  AuthStatus? get status => grants?.status;
-  String? get _install => app.installationStore?.state?.installId;
-  String? get _approval => app.installationStore?.state?.approvalId;
-  int get generation => app.installationStore?.state?.generation ?? 0;
-  bool get driving => app.isConnected && !app.offlineMode;
-  int get waitingDrives => app.offlineSessions.where((s) => !s.uploaded).length;
+  bool get enrolled => view.enrolled;
+  bool get personal => view.personal;
+  AuthStatus? get status => view.status;
+  bool get driving => view.connected && !view.offlineMode;
 
   /// A healthy installation of this phone's kind, with nothing held.
   bool get clear => enrolled && status == null;
 
-  void say(String line) => debugPrint('[WALK]   $line');
+  void say(String line) => _log('[WALK]   $line');
 
-  void _onDev() {
-    if (!ServerConfig.isDev) {
-      fail('The app left the dev server during the walk. Stopped.');
-    }
+  /// Fails the stage with [reason], a fixed sentence, unless [ok].
+  void need(bool ok, String reason) {
+    if (!ok) throw WalkFailure(reason);
   }
+
+  void onDev() => need(view.onDev,
+      'The app left the dev server during the walk. Stopped.');
 
   /// Wait for a person. Fails when [never] turns true first.
   Future<void> until(String what, bool Function() done,
       {bool Function()? never, String? neverMeans, Duration? within}) async {
     say('waiting: $what');
-    final clock = Stopwatch()..start();
+    final start = _elapsed();
     final limit = within ?? wait;
     while (true) {
-      _onDev();
-      if (never != null && never()) fail(neverMeans ?? 'not allowed: $what');
+      onDev();
+      if (never != null && never()) {
+        throw WalkFailure(neverMeans ?? 'not allowed: $what');
+      }
       if (done()) {
         say('seen: $what');
         return;
       }
-      if (clock.elapsed >= limit) {
-        fail('Timed out after ${limit.inMinutes} min waiting for: $what');
+      if (_elapsed() - start >= limit) {
+        throw WalkFailure(
+            'Timed out after ${limit.inMinutes} min waiting for: $what');
       }
-      await _tester.pump(const Duration(seconds: 1));
+      await _pause(const Duration(seconds: 1));
     }
   }
 
@@ -182,13 +315,28 @@ class Walk {
   Future<void> holds(String what, bool Function() stays,
       {Duration time = _observe}) async {
     say('watching for ${time.inSeconds} s: $what');
-    final clock = Stopwatch()..start();
-    while (clock.elapsed < time) {
-      _onDev();
-      if (!stays()) fail('Did not hold: $what');
-      await _tester.pump(const Duration(seconds: 1));
+    final start = _elapsed();
+    while (_elapsed() - start < time) {
+      onDev();
+      need(stays(), 'Did not hold: $what');
+      await _pause(const Duration(seconds: 1));
     }
     say('held: $what');
+  }
+}
+
+/// Runs one stage and words its result. The result is "pass" or "FAIL: "
+/// with a fixed sentence, or with the type alone of an unexpected error,
+/// whose text could carry private detail.
+Future<String> outcomeOf(WalkStage stage, Walk walk) async {
+  try {
+    walk.onDev();
+    await stage.run(walk);
+    return 'pass';
+  } on WalkFailure catch (e) {
+    return 'FAIL: ${e.message}';
+  } catch (e) {
+    return 'FAIL: unexpected ${e.runtimeType}';
   }
 }
 
@@ -198,63 +346,63 @@ Future<void> _verifiedEnrollment(Walk w) async {
       never: () => w.personal,
       neverMeans: 'This phone enrolled through an account, not by platform '
           'verification. Run it with MM_VERIFICATION_ROLE=personal.');
-  expect(w._approval, isNull,
-      reason: 'a verified installation carries no account approval');
+  w.need(w.view.approvalId == null,
+      'a verified installation carries no account approval');
 }
 
 Future<void> _portalLogout(Walk w) async {
-  expect(w.clear && !w.personal && w.driving, isTrue,
-      reason: 'needs the open verified drive from verified_enrollment');
-  final install = w._install;
-  final generation = w.generation;
-  await w.until('portal sign-in in the app', () => w.app.isPortalLoggedIn);
+  w.need(w.clear && !w.personal && w.driving,
+      'needs the open verified drive from verified_enrollment');
+  final install = w.view.installId;
+  final generation = w.view.generation;
+  await w.until('portal sign-in in the app', () => w.view.portalSignedIn);
   await w.holds('the drive is unaffected by signing in',
       () => w.driving && w.clear && !w.personal,
       time: const Duration(seconds: 20));
-  await w.until('portal sign-out in the app', () => !w.app.isPortalLoggedIn);
+  await w.until('portal sign-out in the app', () => !w.view.portalSignedIn);
   await w.holds('uploads continue after sign-out',
       () => w.driving && w.clear && !w.personal);
-  expect(w._install == install && w.generation == generation, isTrue,
-      reason: 'signing out must not change the installation');
-  expect(w._approval, isNull);
+  w.need(w.view.installId == install && w.view.generation == generation,
+      'signing out must not change the installation');
+  w.need(w.view.approvalId == null,
+      'signing in and out must not attach an account approval');
 }
 
 Future<void> _approvalOn(Walk w) async {
   await w.until('an approved personal installation',
-      () => w.clear && w.personal && w._approval != null,
+      () => w.clear && w.personal && w.view.approvalId != null,
       never: () => w.status == AuthStatus.approvalPending,
       neverMeans: 'The request went to manual review although automatic '
           'approval should be on.');
 }
 
 Future<void> _approvalOff(Walk w) async {
-  expect(w.clear && w.personal && w._approval != null, isTrue,
-      reason: 'needs the approved installation from account_approval_on');
-  final approval = w._approval;
+  w.need(w.clear && w.personal && w.view.approvalId != null,
+      'needs the approved installation from account_approval_on');
+  final approval = w.view.approvalId;
   await w.until('a drive open on the approved installation', () => w.driving);
-  await w.until('that drive stopped', () => !w.app.isConnected);
+  await w.until('that drive stopped', () => !w.view.connected);
   await w.until('a new drive open with automatic approval off',
       () => w.driving && w.clear,
       never: () => w.status == AuthStatus.approvalPending,
       neverMeans: 'An installation approved earlier was sent back to review.');
-  expect(w._approval, approval,
-      reason: 'the earlier approval is still the one in use');
+  w.need(w.view.approvalId == approval,
+      'the earlier approval must still be the one in use');
 }
 
 Future<void> _manualReview(Walk w) async {
   await w.until('a request waiting for review',
-      () => w.status == AuthStatus.approvalPending &&
-          (w.grants?.hasApplication ?? false));
+      () => w.status == AuthStatus.approvalPending && w.view.hasApplication);
   await w.holds('no online drive while the request waits', () => !w.driving,
       time: const Duration(seconds: 30));
   w.say('PENDING SEEN. Operator: approve it in the queue now.');
   await w.until('the approval collected by the app',
-      () => w.clear && w.personal && w._approval != null);
+      () => w.clear && w.personal && w.view.approvalId != null);
 }
 
 Future<void> _trustedDeveloper(Walk w) async {
   await w.until('an approval without review for a trusted developer',
-      () => w.clear && w.personal && w._approval != null,
+      () => w.clear && w.personal && w.view.approvalId != null,
       never: () => w.status == AuthStatus.approvalPending,
       neverMeans: 'A trusted developer was sent to manual review.');
 }
@@ -262,20 +410,19 @@ Future<void> _trustedDeveloper(Walk w) async {
 Future<void> _revokeAndRestore(Walk w) async {
   await w.until('an open drive on this installation',
       () => w.clear && w.driving);
-  final install = w._install;
-  final before = w.generation;
+  final install = w.view.installId;
   await w.until('the revocation reaching the app',
       () => w.status == AuthStatus.installRevoked);
-  await w.until('transmit stopped', () => !w.app.txAllowed,
+  await w.until('transmit stopped', () => !w.view.txAllowed,
       within: const Duration(minutes: 1));
   await w.holds('the revoked installation stays refused',
-      () => w.status == AuthStatus.installRevoked && !w.app.txAllowed,
+      () => w.status == AuthStatus.installRevoked && !w.view.txAllowed,
       time: const Duration(seconds: 30));
   w.say('REVOCATION SEEN. Operator: restore the installation now. '
       'Owner: then verify again in the app.');
   await w.until('a fresh grant after the restore', () => w.clear);
-  expect(w._install, install, reason: 'a restore keeps the same installation');
-  w.say('generation before $before, after ${w.generation}');
+  w.need(w.view.installId == install,
+      'a restore must keep the same installation');
 }
 
 Future<void> _secondPhone(Walk w) async {
@@ -288,52 +435,54 @@ Future<void> _secondPhone(Walk w) async {
 }
 
 Future<void> _offlineWithoutCompanion(Walk w) async {
-  await w.until('a saved offline drive', () => w.waitingDrives > 0);
-  final waiting = w.waitingDrives;
-  await w.until('the radio disconnected', () => !w.app.isConnected);
+  await w.until('a saved offline drive', () => w.view.waitingDrives > 0);
+  final waiting = w.view.waitingDrives;
+  await w.until('the radio disconnected', () => !w.view.connected);
   await w.until('a saved drive uploaded with no radio connected',
-      () => w.waitingDrives < waiting && !w.app.isConnected);
-  expect(w.status, isNull, reason: 'the upload left nothing held');
+      () => w.view.waitingDrives < waiting && !w.view.connected);
+  w.need(w.status == null, 'the upload must leave nothing held');
 }
 
 Future<void> _upgradeMigration(Walk w) async {
-  expect(ServerConfig.apiKey, isEmpty, reason: 'no App key after the update');
-  expect(await const NativeAuthStorage().readRetiredDevKey(),
-      RetiredKeyPresence.absent,
-      reason: 'the retired dev key is gone from secure storage');
-  await w.until('the app settings loaded', () => w.app.preferencesLoaded);
-  expect(w.waitingDrives, greaterThan(0),
-      reason: 'drives saved by the old build must still be queued. Run this '
-          'stage alone, right after updating in place with saved drives.');
-  final waiting = w.waitingDrives;
+  w.need(!w.view.appKeyPresent, 'no App key may remain after the update');
+  w.need(await w.view.retiredKeyAbsent(),
+      'the retired dev key must be gone from secure storage');
+  await w.until('the app settings loaded', () => w.view.settingsLoaded);
+  final waiting = w.view.waitingDrives;
+  w.need(
+      waiting > 0,
+      'drives saved by the old build must still be queued. Run this stage '
+      'alone, right after updating in place with saved drives.');
   await w.until('an old saved drive uploaded after enrollment',
-      () => w.waitingDrives < waiting && w.enrolled);
-  expect(w.status, isNull);
+      () => w.view.waitingDrives < waiting && w.enrolled);
+  w.need(w.status == null, 'the upload must leave nothing held');
 }
 
 Future<void> _lateRetry(Walk w) async {
-  await w.until('a saved drive waiting to upload', () => w.waitingDrives > 0);
-  final waiting = w.waitingDrives;
+  await w.until('a saved drive waiting to upload',
+      () => w.view.waitingDrives > 0);
+  final waiting = w.view.waitingDrives;
   w.say('Start the upload, cut the network while it runs, wait at least two '
       'minutes, restore the network and retry.');
   await w.holds('the interrupted drive is kept on the phone',
-      () => w.waitingDrives >= waiting,
+      () => w.view.waitingDrives >= waiting,
       time: const Duration(minutes: 2));
-  await w.until('the retried upload finished', () => w.waitingDrives < waiting);
-  expect(w.status, isNull);
+  await w.until('the retried upload finished',
+      () => w.view.waitingDrives < waiting);
+  w.need(w.status == null, 'the upload must leave nothing held');
 }
 
 Future<void> _tagsAndOutage(Walk w) async {
   await w.until('an open drive that may transmit',
-      () => w.clear && w.driving && w.app.txAllowed);
-  final queued = w.app.queueSize;
+      () => w.clear && w.driving && w.view.txAllowed);
+  final queued = w.view.queued;
   w.say('Cut cellular and Wi-Fi now. Keep Bluetooth on and keep driving.');
-  await w.until('transmit stopped at the deadline', () => !w.app.txAllowed);
+  await w.until('transmit stopped at the deadline', () => !w.view.txAllowed);
   await w.until('receive logging continued during the outage',
-      () => w.app.queueSize > queued);
+      () => w.view.queued > queued);
   w.say('Restore the network within 30 minutes of the outage starting.');
   await w.until('the same drive transmitting again',
-      () => w.clear && w.driving && w.app.txAllowed);
+      () => w.clear && w.driving && w.view.txAllowed);
 }
 
 /// The script, in the order a full walk runs it.
@@ -415,8 +564,8 @@ const List<WalkStage> stages = [
   WalkStage(
       'upgrade_migration',
       null,
-      'Run this stage alone, right after updating in place over a build '
-          'that held an App key, with saved drives and the dev server '
+      'Run this stage alone, right after updating in place over a debug '
+          'build that held an App key, with saved drives and the dev server '
           'selected before the update. Then upload one saved drive.',
       'The dev selection and the saved drives survive, no App key remains, '
           'and an old drive uploads after enrollment.',
@@ -442,72 +591,100 @@ const List<WalkStage> stages = [
       _tagsAndOutage),
 ];
 
-void main() {
-  final gate = WalkGate.decide(target);
-  if (!gate.open) {
-    test('app verification walk is off', () {
-      if (gate.refusal != null) fail(gate.refusal!);
-      debugPrint('[WALK] Off: no MM_VERIFICATION_DEV_SERVER define. Nothing '
-          'was started and nothing was sent. See the top of this file.');
-    });
+/// The app's own state, once the app (not its "saved server unavailable"
+/// retry screen) is on screen.
+AppStateProvider? _runningApp() {
+  final top = WidgetsBinding.instance.rootElement;
+  if (top == null) return null;
+  Element? root;
+  void visit(Element element, bool inside) {
+    if (root != null) return;
+    final within = inside || element.widget is app.MeshMapperApp;
+    if (within && element.widget is MaterialApp) {
+      root = element;
+      return;
+    }
+    element.visitChildren((child) => visit(child, within));
+  }
+
+  visit(top, false);
+  final found = root;
+  return found == null
+      ? null
+      : Provider.of<AppStateProvider>(found, listen: false);
+}
+
+Future<void> _run() async {
+  final WalkRole role;
+  final List<WalkStage> selected;
+  final Duration wait;
+  try {
+    role = roleFrom(_role);
+    selected = selectStages(_stages);
+    wait = waitFrom(_wait);
+  } on ArgumentError catch (e) {
+    debugPrint('[WALK] Refused: ${e.name}: ${e.message}');
     return;
   }
 
-  final role = roleFrom(_role);
-  final selected = selectStages(_stages);
-  final wait = waitFrom(_wait);
-  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
-  binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
+  // Read the saved server exactly as the app does at startup. This opens
+  // local storage only. The app itself is not running yet.
+  WidgetsFlutterBinding.ensureInitialized();
+  await Hive.initFlutter();
+  final saved = await ServerSettingsStore().applyAtStartup();
+  final refusal = preflight(savedDev: saved.dev, activeDev: ServerConfig.isDev);
+  if (refusal != null) {
+    debugPrint('[WALK] Refused: $refusal');
+    return;
+  }
 
-  testWidgets('app verification owner walk on the dev server', (tester) async {
-    // Read the saved server exactly as the app does at startup. This opens
-    // local storage only. The app itself is not running yet.
-    await Hive.initFlutter();
-    final saved = await ServerSettingsStore().applyAtStartup();
-    final refusal = preflight(savedDev: saved.dev, activeDev: ServerConfig.isDev);
-    if (refusal != null) fail(refusal);
-
-    app.main();
-    final clock = Stopwatch()..start();
-    // The app's own root, not the "saved server unavailable" retry screen.
-    final root = find.descendant(
-        of: find.byType(app.MeshMapperApp), matching: find.byType(MaterialApp));
-    while (root.evaluate().isEmpty) {
-      if (clock.elapsed >= wait) fail('The app did not start.');
-      await tester.pump(const Duration(seconds: 1));
+  app.main();
+  final clock = Stopwatch()..start();
+  AppStateProvider? state;
+  while ((state = _runningApp()) == null) {
+    if (clock.elapsed >= wait) {
+      debugPrint('[WALK] Stopped: the app did not start.');
+      return;
     }
-    if (!ServerConfig.isDev) fail('The app started on another server.');
-    final state = Provider.of<AppStateProvider>(tester.element(root.first),
-        listen: false);
-    final walk = Walk(tester, state, wait);
+    await Future<void>.delayed(const Duration(seconds: 1));
+  }
+  if (!ServerConfig.isDev) {
+    debugPrint('[WALK] Stopped: the app started on another server.');
+    return;
+  }
+  final walk = Walk(_AppView(state!), wait);
 
-    final outcome = <String, String>{};
-    for (final stage in selected) {
-      if (stage.role != null && stage.role != role) {
-        outcome[stage.id] = 'not run (needs a ${stage.role!.name} device)';
-        continue;
-      }
-      debugPrint('[WALK] ${stage.id}');
-      debugPrint('[WALK]   do: ${stage.instruction}');
-      debugPrint('[WALK]   expect: ${stage.expected}');
-      try {
-        walk._onDev();
-        await stage.run(walk);
-        outcome[stage.id] = 'pass';
-      } on TestFailure catch (e) {
-        outcome[stage.id] = 'FAIL: ${e.message}';
-      } catch (e) {
-        // Type only: an unexpected error text could carry private detail.
-        outcome[stage.id] = 'FAIL: unexpected ${e.runtimeType}';
-      }
-      debugPrint('[WALK]   result: ${outcome[stage.id]}');
+  final outcome = <String, String>{};
+  for (final stage in selected) {
+    if (stage.role != null && stage.role != role) {
+      outcome[stage.id] = 'not run (needs a ${stage.role!.name} device)';
+      continue;
     }
+    debugPrint('[WALK] ${stage.id}');
+    debugPrint('[WALK]   do: ${stage.instruction}');
+    debugPrint('[WALK]   expect: ${stage.expected}');
+    outcome[stage.id] = await outcomeOf(stage, walk);
+    debugPrint('[WALK]   result: ${outcome[stage.id]}');
+  }
 
-    debugPrint('[WALK] Summary for the acceptance record '
-        '(${role.name} device, dev server):');
-    outcome.forEach((id, result) => debugPrint('[WALK]   $id: $result'));
-    binding.reportData = {'app_verification_walk': outcome, 'role': role.name};
-    expect(outcome.values.where((r) => r.startsWith('FAIL')), isEmpty,
-        reason: 'see the [WALK] lines above');
-  }, timeout: Timeout.none);
+  debugPrint('[WALK] Summary for the acceptance record '
+      '(${role.name} device, dev server, debug build):');
+  outcome.forEach((id, result) => debugPrint('[WALK]   $id: $result'));
+  final failed = outcome.values.where((r) => r.startsWith('FAIL')).length;
+  debugPrint(failed == 0
+      ? '[WALK] Done. No stage failed. Stop with q; the app stays installed.'
+      : '[WALK] Done. $failed stage(s) FAILED. Stop with q; the app stays '
+          'installed.');
+}
+
+void main() {
+  final gate = WalkGate.decide(target);
+  if (!gate.open) {
+    debugPrint(gate.refusal == null ? offNotice : '[WALK] Refused: ${gate.refusal}');
+    return;
+  }
+  unawaited(_run().catchError((Object e) {
+    // Type only: an unexpected error text could carry private detail.
+    debugPrint('[WALK] Stopped: unexpected ${e.runtimeType}');
+  }));
 }

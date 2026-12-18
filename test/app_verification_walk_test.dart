@@ -1,16 +1,19 @@
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mesh_mapper/services/app_auth/models.dart';
 import 'package:mesh_mapper/services/server_config.dart';
 
 import '../integration_test/app_verification_test.dart' as walk;
 
 /// Host check of the owner's on-device walk
-/// (`integration_test/app_verification_test.dart`). It never runs the walk:
-/// it proves the file compiles, that it does nothing without its define,
-/// and that only the dev server can open it. The device run stays with the
-/// owner.
+/// (`integration_test/app_verification_test.dart`). It never runs the walk on
+/// the app: it proves the file compiles, that it does nothing without its
+/// define, that only the dev server can open it, that its results never carry
+/// an identifier, and that it adds nothing to a release build. The device run
+/// stays with the owner.
 class _NoClients extends HttpOverrides {
   static int created = 0;
 
@@ -21,6 +24,132 @@ class _NoClients extends HttpOverrides {
   }
 }
 
+/// Marks every identifier the stand-in app hands out.
+const _mark = 'HOSTMARK';
+
+/// A stand-in for the running app whose answers change on every read. Every
+/// stage either times out, fails a comparison or passes, in no useful order.
+class _Noise implements walk.WalkView {
+  _Noise(int seed)
+      : _random = Random(seed),
+        _lean = const [0.5, 0.8, 0.95][seed % 3];
+
+  final Random _random;
+
+  /// How often a yes or no answer is yes. Leaning towards yes lets a stage
+  /// get past its first wait and on to its comparisons.
+  final double _lean;
+  int ids = 0;
+
+  bool get _coin => _random.nextDouble() < _lean;
+
+  String? _id(String kind) {
+    if (_random.nextInt(4) == 0) return null;
+    ids++;
+    return '${kind}_$_mark${_random.nextInt(3)}';
+  }
+
+  @override
+  bool get onDev => true;
+  @override
+  bool get enrolled => _coin;
+  @override
+  bool get personal => _random.nextBool();
+  @override
+  AuthStatus? get status => switch (_random.nextInt(6)) {
+        0 => AuthStatus.approvalPending,
+        1 => AuthStatus.installRevoked,
+        _ => null,
+      };
+  @override
+  bool get hasApplication => _coin;
+  @override
+  String? get installId => _id('ins');
+  @override
+  String? get approvalId => _id('apr');
+  @override
+  int get generation => _random.nextInt(3);
+  @override
+  bool get connected => _coin;
+  @override
+  bool get offlineMode => _random.nextInt(4) == 0;
+  @override
+  bool get txAllowed => _coin;
+  @override
+  bool get portalSignedIn => _coin;
+  @override
+  bool get settingsLoaded => _coin;
+  @override
+  int get queued => _random.nextInt(5);
+  @override
+  int get waitingDrives => _random.nextInt(3);
+  @override
+  bool get appKeyPresent => _random.nextInt(4) == 0;
+  @override
+  Future<bool> retiredKeyAbsent() async => _coin;
+}
+
+/// A healthy verified phone with an open drive, whose state a test changes
+/// as the clock moves.
+class _Phone implements walk.WalkView {
+  @override
+  bool onDev = true;
+  @override
+  bool enrolled = true;
+  @override
+  bool personal = false;
+  @override
+  AuthStatus? status;
+  @override
+  bool hasApplication = false;
+  @override
+  String? installId = 'ins_${_mark}_first';
+  @override
+  String? approvalId;
+  @override
+  int generation = 1;
+  @override
+  bool connected = true;
+  @override
+  bool offlineMode = false;
+  @override
+  bool txAllowed = true;
+  @override
+  bool portalSignedIn = false;
+  @override
+  bool settingsLoaded = true;
+  @override
+  int queued = 0;
+  @override
+  int waitingDrives = 0;
+  @override
+  bool appKeyPresent = false;
+  @override
+  Future<bool> retiredKeyAbsent() async => true;
+}
+
+/// A verified phone that wrongly holds an account approval.
+class _StrayApproval extends _Noise {
+  _StrayApproval() : super(1);
+
+  @override
+  bool get enrolled => true;
+  @override
+  bool get personal => false;
+  @override
+  AuthStatus? get status => null;
+  @override
+  bool get connected => true;
+  @override
+  bool get offlineMode => false;
+  @override
+  String? get installId => 'ins_${_mark}_fixed';
+  @override
+  String? get approvalId => 'apr_${_mark}_fixed';
+}
+
+String _read(String path) => File(path).readAsStringSync();
+
 void main() {
   final previous = HttpOverrides.current;
   setUpAll(() => HttpOverrides.global = _NoClients());
@@ -28,8 +157,8 @@ void main() {
     HttpOverrides.global = previous;
     expect(_NoClients.created, 0,
         reason: 'something opened a connection during this host run');
-    // The device binding is what would start the app. Off means it was
-    // never created, so asking for it is an error.
+    // The app's binding is what would start the app. Off means it was never
+    // created, so asking for it is an error.
     expect(() => WidgetsBinding.instance, throwsFlutterError,
         reason: 'the walk started a binding without the define');
   });
@@ -138,7 +267,220 @@ void main() {
     });
   });
 
+  group('what a result may say', () {
+    // A clock that only moves when the walk waits, so an hour of waiting
+    // takes no time here.
+    walk.Walk observer(walk.WalkView view, List<String> lines,
+        {void Function(int seconds)? onTick}) {
+      var clock = Duration.zero;
+      return walk.Walk(view, const Duration(minutes: 1), pause: (step) async {
+        clock += step;
+        onTick?.call(clock.inSeconds);
+      }, elapsed: () => clock, log: lines.add);
+    }
+
+    // Each comparison that reads an identifier, made to fail on purpose.
+    final changes = <String, (String, _Phone, void Function(_Phone, int))>{
+      'portal_logout': (
+        'signing out must not change the installation',
+        _Phone(),
+        (phone, t) {
+          phone.portalSignedIn = t >= 3 && t < 40;
+          if (t >= 60) phone.installId = 'ins_${_mark}_other';
+        }
+      ),
+      'account_approval_off': (
+        'the earlier approval must still be the one in use',
+        _Phone()
+          ..personal = true
+          ..approvalId = 'apr_${_mark}_first',
+        (phone, t) {
+          phone.connected = t < 3 || t >= 6;
+          if (t >= 4) phone.approvalId = 'apr_${_mark}_second';
+        }
+      ),
+      'revoke_and_restore': (
+        'a restore must keep the same installation',
+        _Phone(),
+        (phone, t) {
+          final revoked = t >= 3 && t < 50;
+          phone.status = revoked ? AuthStatus.installRevoked : null;
+          phone.txAllowed = !revoked;
+          if (t >= 40) phone.installId = 'ins_${_mark}_other';
+        }
+      ),
+    };
+    changes.forEach((id, change) {
+      test('$id: a changed identifier fails without being named', () async {
+        final (sentence, phone, script) = change;
+        final lines = <String>[];
+        final result = await walk.outcomeOf(
+            walk.stages.firstWhere((s) => s.id == id),
+            observer(phone, lines, onTick: (t) => script(phone, t)));
+        expect(result, 'FAIL: $sentence');
+        expect(lines.join('\n'), isNot(contains(_mark)));
+      });
+    });
+
+    test('the same stages pass when nothing changes', () async {
+      for (final id in changes.keys) {
+        final (_, _, script) = changes[id]!;
+        final phone = _Phone();
+        if (id == 'account_approval_off') {
+          phone
+            ..personal = true
+            ..approvalId = 'apr_${_mark}_first';
+        }
+        final result = await walk.outcomeOf(
+            walk.stages.firstWhere((s) => s.id == id),
+            observer(phone, [], onTick: (t) {
+              final install = phone.installId;
+              final approval = phone.approvalId;
+              script(phone, t);
+              phone
+                ..installId = install
+                ..approvalId = approval;
+            }));
+        expect(result, 'pass', reason: id);
+      }
+    });
+
+    test('a failed comparison of identifiers names no identifier', () async {
+      final lines = <String>[];
+      final stage =
+          walk.stages.firstWhere((s) => s.id == 'verified_enrollment');
+      final result =
+          await walk.outcomeOf(stage, observer(_StrayApproval(), lines));
+      expect(result, startsWith('FAIL: '));
+      expect(result, contains('no account approval'));
+      expect('$result\n${lines.join('\n')}', isNot(contains(_mark)));
+    });
+
+    test('no stage ever puts an identifier in a result or a log line',
+        () async {
+      final seen = <String>{};
+      final said = <String>{};
+      var handedOut = 0;
+      for (var seed = 0; seed < 300; seed++) {
+        for (final stage in walk.stages) {
+          final lines = <String>[];
+          final view = _Noise(seed);
+          final result = await walk.outcomeOf(stage, observer(view, lines));
+          handedOut += view.ids;
+          seen.add(result.split(':').first);
+          if (result != 'pass') said.add(result);
+          expect(result == 'pass' || result.startsWith('FAIL: '), isTrue,
+              reason: stage.id);
+          expect('$result\n${lines.join('\n')}', isNot(contains(_mark)),
+              reason: '${stage.id}, seed $seed');
+        }
+      }
+      expect(handedOut, greaterThan(500),
+          reason: 'the stand-in must really hand out identifiers');
+      expect(said.length, greaterThan(10),
+          reason: 'many different failures must have been worded');
+      expect(seen, containsAll(['pass', 'FAIL']),
+          reason: 'both outcomes must have been exercised');
+    });
+
+    test('an unexpected error is reported by type only', () async {
+      final stage = walk.WalkStage('boom', null, 'do', 'expect',
+          (w) async => throw StateError('ins_${_mark}_in_an_error_text'));
+      final result =
+          await walk.outcomeOf(stage, observer(_StrayApproval(), []));
+      expect(result, 'FAIL: unexpected StateError');
+    });
+
+    test('a stage stops as soon as the app leaves the dev server', () async {
+      final stage = walk.stages.first;
+      final result =
+          await walk.outcomeOf(stage, observer(_LeftDev(), <String>[]));
+      expect(result, startsWith('FAIL: '));
+      expect(result, contains('left the dev server'));
+    });
+  });
+
+  group('what the walk adds to a build', () {
+    test('no test plugin is a dependency, so no release build can link one',
+        () {
+      for (final file in ['pubspec.yaml', 'pubspec.lock']) {
+        expect(_read(file), isNot(contains('integration_test')), reason: file);
+      }
+      // Tracked and rewritten by the tool on every build: it must read the
+      // same after `flutter pub get` and after a release build.
+      expect(
+          _read('android/app/src/main/java/io/flutter/plugins/'
+              'GeneratedPluginRegistrant.java'),
+          isNot(contains('integration_test')));
+    });
+
+    test('the walk is the app plus an observer, with no test framework', () {
+      final source = _read('integration_test/app_verification_test.dart');
+      expect(source, isNot(contains("import 'package:integration_test")));
+      expect(source, isNot(contains("import 'package:flutter_test")));
+      expect(source, isNot(contains("import 'package:test")));
+    });
+  });
+
+  group('how the owner is told to run it', () {
+    final places = {
+      'the walk file':
+          _read('integration_test/app_verification_test.dart').split('\nimport ').first,
+      'DEVELOPMENT.md': _read('DEVELOPMENT.md'),
+    };
+
+    test('with flutter run, which leaves the app and its drives in place', () {
+      places.forEach((name, text) {
+        expect(text, contains('flutter run'), reason: name);
+        expect(text, contains('-t integration_test/app_verification_test.dart'),
+            reason: name);
+        expect(text, contains('--dart-define=MM_VERIFICATION_DEV_SERVER='),
+            reason: name);
+        // `flutter test` on a device removes the app when it ends. It may be
+        // named only to warn against it.
+        for (final line in text.split('\n')) {
+          if (!line.contains('flutter test integration_test')) continue;
+          fail('$name still tells the owner to use flutter test: $line');
+        }
+      });
+    });
+
+    test('with the conditions that keep saved drives safe', () {
+      places.forEach((name, text) {
+        final flat = text.replaceAll(RegExp(r'\s*\n(//)?\s*'), ' ');
+        for (final needed in [
+          'saved drives',
+          'signed with a different key',
+          'same computer',
+          'debug build',
+          'PERSONAL_CLIENT=true',
+          'App Attest development environment',
+          'upgrade_migration',
+        ]) {
+          expect(flat, contains(needed), reason: '$name: $needed');
+        }
+      });
+    });
+  });
+
   // The walk's own entry point, exactly as a device would run it, but with
-  // no define: it must register one passing notice and nothing else.
-  group('entry point with the walk off', walk.main);
+  // no define: one notice and nothing else.
+  test('entry point with the walk off', () {
+    final printed = <String>[];
+    final original = debugPrint;
+    debugPrint = (String? message, {int? wrapWidth}) => printed.add('$message');
+    try {
+      walk.main();
+    } finally {
+      debugPrint = original;
+    }
+    expect(printed, [walk.offNotice]);
+    expect(walk.offNotice, contains('Nothing was started'));
+  });
+}
+
+/// The app after it has been switched away from the dev server.
+class _LeftDev extends _StrayApproval {
+  @override
+  bool get onDev => false;
 }

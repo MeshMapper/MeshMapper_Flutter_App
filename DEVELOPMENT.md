@@ -65,14 +65,48 @@ delivery races still need a wrist.
 on-device script for the project owner. It starts the real app on a phone and watches it
 while the owner and a server operator go through enrollment, portal sign-out, account
 approval, revoke and restore, a second phone on the same radio, offline upload, an
-in-place update and a late retry. It presses nothing and sends nothing itself. It is off
-by default: without `--dart-define=MM_VERIFICATION_DEV_SERVER=` set to the dev server's
-domain (`ServerConfig.devDomain`) it registers one notice and does nothing, any other
-value is refused, and the app is started only when the phone is already set to the dev
-server. The header of the file lists the stages and the optional defines.
-`test/app_verification_walk_test.dart` checks those rules on the host and never runs the
-walk, so a pass there says nothing about a phone. The `integration_test` SDK package is
-a dev dependency for this file only.
+in-place update and a late retry. It presses nothing and sends nothing itself. It is a
+second entry point for the ordinary debug app, not a test suite, and it runs with
+`flutter run`:
+
+```bash
+flutter run -d <device> -t integration_test/app_verification_test.dart \
+  --dart-define=MM_VERIFICATION_DEV_SERVER=<the dev server's domain>
+```
+
+It is off by default: without the define set to the dev server's domain
+(`ServerConfig.devDomain`) it prints one notice and does nothing, any other value is
+refused, and the app is started only when the phone is already set to the dev server.
+`flutter run` leaves the app and its data on the phone when it stops, so a later run
+(some stages are their own run, chosen with `MM_VERIFICATION_STAGES`) carries on from
+there. Do not start the file with the test command: on a phone that command removes
+the app and its saved drives when it ends. It refuses to start here because the
+`integration_test` package is deliberately not a dependency: iOS release builds would
+link it, and it would rewrite the tracked Android plugin registrant on every build.
+
+Before running it:
+
+- Use a phone kept for testing, or upload its saved drives first. If the phone already
+  holds the app signed with a different key (a store build, the official APK, a debug
+  build from another computer), the install fails on Android and the tool then removes
+  that app with its saved drives, installation key and server selection. iOS has not
+  been checked: assume the same.
+- Do every run from the same computer, so each one has the same debug key and installs
+  over the last one.
+- It is always a debug build, never an official one. The `verified` role needs the dev
+  server set up to accept it: this computer's debug signing certificate and build number
+  in its Android release records, and the App Attest development environment on its
+  verifier for iOS.
+- The `personal` role on a phone that could be verified needs
+  `--dart-define=PERSONAL_CLIENT=true`.
+- `upgrade_migration` runs alone, after installing a debug build of the last version
+  that used the App key from the same computer, selecting the dev server in it and
+  saving a drive. That is an update between two debug builds, not between store builds.
+
+The header of the file has the full list, the stages and the optional defines.
+`test/app_verification_walk_test.dart` checks the rules on the host (off by default,
+dev server only, no identifier in any result, nothing added to a release build) and
+never runs the walk, so a pass there says nothing about a phone.
 
 ### Building for Release
 ```bash
