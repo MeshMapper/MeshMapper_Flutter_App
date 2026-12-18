@@ -11,8 +11,13 @@ build in a versioned release record that the Server's release import reads.
             in packaged configuration, any value from --secrets-file in raw,
             UTF-16, base64 or hex form, and (with --official) compiled app
             code without the official build flavour or an iOS app without
-            production App Attest. A match is reported by rule and location
-            only. The matched bytes are never printed. Define names do not
+            production App Attest: the app's metadata and the signed App
+            Attest environment entitlement in its executable. Only a local
+            test build marked with --unsigned-test-build may lack the
+            entitlement, when its executable provably carries no signature;
+            the scan then says it is never to be released or uploaded, and
+            Build.sh, record and upload_ios.sh never take the mark. A match
+            is reported by rule and location only. The matched bytes are never printed. Define names do not
             survive compilation: a key compiled into code is found only by
             its value, so the scan says how many values it checked.
   project   check that the iOS project gives every official configuration the
@@ -27,7 +32,7 @@ build in a versioned release record that the Server's release import reads.
             identity can never map to two channels.
 
 Usage:
-  tool/check_app_artifacts.py scan [--official] [--secrets-file FILE] PATH...
+  tool/check_app_artifacts.py scan [--official [--unsigned-test-build]] [--secrets-file FILE] PATH...
   tool/check_app_artifacts.py project ios/Runner.xcodeproj/project.pbxproj
   tool/check_app_artifacts.py record --channel beta|stable --version X.Y.Z \\
       --epoch SECONDS --native-build N [--apk P] [--aab P] [--ipa P] --out FILE
@@ -105,6 +110,9 @@ def iter_members(path: str):
     """(member name, bytes) for every file inside path, opening nested
     archives. Symbolic links are not followed."""
     if os.path.isdir(path):
+        # An app folder keeps its own name in member names, as inside an IPA.
+        base = os.path.basename(os.path.normpath(path))
+        top = base if base.endswith('.app') else ''
         for root, dirs, files in os.walk(path, followlinks=False):
             dirs.sort()
             for name in sorted(files):
@@ -112,6 +120,8 @@ def iter_members(path: str):
                 if os.path.islink(full):
                     continue
                 rel = os.path.relpath(full, path)
+                if top:
+                    rel = f'{top}/{rel}'
                 with open(full, 'rb') as fh:
                     data = fh.read()
                 yield from _expand(rel, data, 1)
@@ -191,6 +201,53 @@ ATTEST_ENTITLEMENT = re.compile(
     rb'<key>com\.apple\.developer\.devicecheck\.appattest-environment</key>\s*<string>([^<]*)</string>')
 
 
+MH_MAGIC_64 = 0xFEEDFACF
+FAT_MAGICS = {0xCAFEBABE: ('>iiIII', 20), 0xCAFEBABF: ('>iiQQII', 32)}
+LC_CODE_SIGNATURE = 0x1D
+
+
+def _thin_unsigned(data: bytes) -> bool:
+    if len(data) < 32 or struct.unpack_from('<I', data)[0] != MH_MAGIC_64:
+        return False
+    count, size = struct.unpack_from('<II', data, 16)
+    offset, end = 32, 32 + size
+    if end > len(data):
+        return False
+    for _ in range(count):
+        if offset + 8 > end:
+            return False
+        command, length = struct.unpack_from('<II', data, offset)
+        if command == LC_CODE_SIGNATURE:
+            return False
+        if length < 8:
+            return False
+        offset += length
+    return offset <= end
+
+
+def provably_unsigned(executable: bytes) -> bool:
+    """True only for a readable arm64 Mach-O, thin or universal, with no code
+    signature load command in any slice. Anything else may be signed."""
+    try:
+        if len(executable) >= 8:
+            magic, count = struct.unpack_from('>II', executable)
+            if magic in FAT_MAGICS:
+                layout, width = FAT_MAGICS[magic]
+                if not 0 < count <= 16:
+                    return False
+                slices = []
+                for index in range(count):
+                    fields = struct.unpack_from(layout, executable, 8 + index * width)
+                    offset, length = fields[2], fields[3]
+                    if offset + length > len(executable):
+                        return False
+                    slices.append(executable[offset:offset + length])
+                return all(_thin_unsigned(piece) for piece in slices)
+        return _thin_unsigned(executable)
+    except struct.error:
+        return False
+
+
 def _main_app_plist(name: str, data: bytes):
     """The parsed Info.plist of the MeshMapper app itself, or None for
     extensions, the watch app and frameworks."""
@@ -209,9 +266,10 @@ def _main_app_plist(name: str, data: bytes):
     return plist
 
 
-def scan(path: str, secrets: list[bytes], official: bool) -> dict:
+def scan(path: str, secrets: list[bytes], official: bool, unsigned_test_build: bool = False) -> dict:
     findings: list[tuple[str, str]] = []
     notes: list[str] = []
+    unsigned: list[str] = []
     needles = [(index, kind, needle) for index, value in enumerate(secrets, 1)
                for kind, needle in secret_needles(value)]
     app_plists: dict[str, dict] = {}
@@ -249,19 +307,34 @@ def scan(path: str, secrets: list[bytes], official: bool) -> dict:
             mode = plist.get('AppAttestEnvironment')
             if mode != 'production':
                 findings.append(('app-attest: AppAttestEnvironment is not production', name))
-            runner = executables.get(name[:-len('Info.plist')] + 'Runner', b'')
+            folder = name[:-len('Info.plist')]
+            runner = executables.get(folder + 'Runner', b'')
             entitlement = ATTEST_ENTITLEMENT.search(runner) if runner else None
-            if entitlement is None:
-                notes.append('no signed App Attest entitlement found (unsigned build)')
-            elif entitlement.group(1) != b'production':
-                findings.append(('app-attest: signed entitlement is not production', name))
+            if entitlement is not None:
+                if entitlement.group(1) != b'production':
+                    findings.append(('app-attest: signed entitlement is not production', name))
+                continue
+            # Without the entitlement the installed app cannot attest, and the
+            # Server would get an account approval request from every iPhone.
+            if not unsigned_test_build:
+                findings.append(('app-attest: no signed App Attest environment entitlement', name))
+            elif (folder + '_CodeSignature/CodeResources' in names
+                  or folder + 'embedded.mobileprovision' in names
+                  or not provably_unsigned(runner)):
+                findings.append(('app-attest: no App Attest environment entitlement in a build '
+                                 'that is not provably unsigned', name))
+            else:
+                unsigned.append(name)
+    if unsigned and not findings:
+        notes.append('UNSIGNED LOCAL TEST BUILD without the App Attest environment entitlement: '
+                     'never release or upload it')
     return {'path': path, 'sha256': sha256_file(path), 'findings': findings, 'notes': notes,
-            'ios': ios, 'plists': app_plists}
+            'ios': ios, 'plists': app_plists, 'unsigned_test_build': bool(unsigned) and not findings}
 
 
 def report(result: dict, out=None) -> bool:
     out = out or sys.stdout
-    verdict = 'FAIL' if result['findings'] else 'PASS'
+    verdict = 'FAIL' if result['findings'] else 'PASS-UNSIGNED' if result.get('unsigned_test_build') else 'PASS'
     print(f"{verdict} {os.path.basename(result['path'].rstrip('/'))} sha256={result['sha256']}", file=out)
     for rule, member in result['findings']:
         print(f'  rule={rule} member={member}', file=out)
@@ -278,12 +351,14 @@ def secrets_note(count: int) -> str:
 
 
 def cmd_scan(args) -> int:
+    if args.unsigned_test_build and not args.official:
+        raise ToolError('--unsigned-test-build applies to an --official scan only')
     secrets = read_secrets(args.secrets_file or os.environ.get('MESHMAPPER_SCAN_SECRETS_FILE'))
     ok = True
     for path in args.paths:
         if not os.path.exists(path):
             raise ToolError(f'Not found: {path}')
-        ok = report(scan(path, secrets, args.official)) and ok
+        ok = report(scan(path, secrets, args.official, args.unsigned_test_build)) and ok
     print(secrets_note(len(secrets)))
     return 0 if ok else 1
 
@@ -658,6 +733,34 @@ def _plist(environment: str | None, build: str = '1797000001') -> bytes:
     return plistlib.dumps(values, fmt=plistlib.FMT_BINARY)
 
 
+def _macho(signed: bool, entitlement: str | None = None) -> bytes:
+    """A minimal arm64 Mach-O executable. A signed one carries a code
+    signature load command and a signature blob holding the App Attest
+    environment entitlement when one is given."""
+    commands = [struct.pack('<II16s', 0x1B, 24, bytes(16))]  # LC_UUID
+    blob = b''
+    if signed:
+        blob = b'\xfa\xde\x0c\xc0'
+        if entitlement is not None:
+            blob += (b'<key>com.apple.developer.devicecheck.appattest-environment</key>\n'
+                     b'\t<string>' + entitlement.encode('ascii') + b'</string>')
+        size = 24 + 16
+        commands.append(struct.pack('<IIII', 0x1D, 16, 32 + size, len(blob)))  # LC_CODE_SIGNATURE
+    size = sum(len(c) for c in commands)
+    header = struct.pack('<IiiIIIII', 0xFEEDFACF, 0x0100000C, 0, 2, len(commands), size, 0, 0)
+    return header + b''.join(commands) + blob
+
+
+def _fat(*slices: bytes) -> bytes:
+    """A universal binary holding the given thin slices."""
+    offset = 8 + 20 * len(slices)
+    table, body = b'', b''
+    for data in slices:
+        table += struct.pack('>iiIII', 0x0100000C, 0, offset + len(body), len(data), 0)
+        body += data
+    return struct.pack('>II', 0xCAFEBABE, len(slices)) + table + body
+
+
 def _captured(fn, *args) -> tuple[int, str]:
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -686,7 +789,12 @@ def self_test() -> int:
             fh.write(b'# synthetic values only\n' + marker + b'\n')
 
         def run(*argv: str) -> tuple[int, str]:
-            args = parser.parse_args(list(argv))
+            err = io.StringIO()
+            try:
+                with contextlib.redirect_stderr(err):
+                    args = parser.parse_args(list(argv))
+            except SystemExit as exc:
+                return int(exc.code or 0), err.getvalue()
             return _captured(args.handler, args)
 
         clean = _signed_apk(path('clean.apk'), [b'synthetic-certificate-one'])
@@ -747,26 +855,74 @@ def self_test() -> int:
         check('the UTF-16 match is never printed',
               marker.decode('ascii').encode('utf-16-le').decode('latin-1') not in out)
 
-        for name, mode, expected in (('attest-missing.ipa', None, 1), ('attest-dev.ipa', 'development', 1),
-                                     ('attest-unexpanded.ipa', '$(APP_ATTEST_ENVIRONMENT)', 1),
-                                     ('attest-production.ipa', 'production', 0)):
-            ipa = _zip(path(name), {app + 'Info.plist': _plist(mode),
-                                    'Payload/Runner.app/PlugIns/Intents.appex/Info.plist': _plist(None),
-                                    app + 'Frameworks/App.framework/App': official_code,
-                                    app + 'Runner': b'\xcf\xfa unsigned'})
+        signed_production = _macho(True, 'production')
+        unsigned = _macho(False)
+
+        def ios_app(name: str, mode: str | None, runner: bytes, extra: dict | None = None) -> str:
+            return _zip(path(name), {app + 'Info.plist': _plist(mode),
+                                     'Payload/Runner.app/PlugIns/Intents.appex/Info.plist': _plist(None),
+                                     app + 'Frameworks/App.framework/App': official_code,
+                                     app + 'Runner': runner, **(extra or {})})
+
+        for name, mode, runner, expected in (
+                ('attest-missing.ipa', None, signed_production, 1),
+                ('attest-dev.ipa', 'development', signed_production, 1),
+                ('attest-unexpanded.ipa', '$(APP_ATTEST_ENVIRONMENT)', signed_production, 1),
+                ('attest-unsigned.ipa', 'production', unsigned, 1),
+                ('attest-signed-none.ipa', 'production', _macho(True), 1),
+                ('attest-production.ipa', 'production', signed_production, 0)):
+            ipa = ios_app(name, mode, runner)
             code, out = run('scan', '--official', ipa)
             check(f'official {name} exits {expected}', code == expected)
             if expected:
                 check(f'official {name} names App Attest', 'rule=app-attest' in out)
-        signed = _zip(path('attest-signed-dev.ipa'), {
-            app + 'Info.plist': _plist('production'),
-            app + 'Frameworks/App.framework/App': official_code,
-            app + 'Runner': b'<key>com.apple.developer.devicecheck.appattest-environment</key>'
-                            b'<string>development</string>'})
+        check('an unsigned official iOS build fails without the entitlement',
+              'no signed App Attest environment entitlement' in
+              run('scan', '--official', path('attest-unsigned.ipa'))[1])
+        signed = ios_app('attest-signed-dev.ipa', 'production', _macho(True, 'development'))
         code, out = run('scan', '--official', signed)
         check('a signed development entitlement fails', code == 1 and 'signed entitlement' in out)
         code, out = run('scan', path('attest-missing.ipa'))
         check('App Attest is checked only for official builds', code == 0)
+
+        # A local test build without a signature passes only when it is
+        # marked unsigned, and says so; anything signed, or not provably
+        # unsigned, still needs the entitlement.
+        code, out = run('scan', '--official', '--unsigned-test-build', path('attest-unsigned.ipa'))
+        check('a marked unsigned test build passes', code == 0)
+        check('a marked unsigned test build says it is not for release',
+              out.startswith('PASS-UNSIGNED attest-unsigned.ipa') and 'never release or upload' in out)
+        code, out = run('scan', '--official', '--unsigned-test-build', path('attest-production.ipa'))
+        check('a signed production build is no unsigned test build',
+              code == 0 and out.startswith('PASS attest-production.ipa') and 'never release' not in out)
+        for name, runner, extra in (
+                ('marked-signed-none.ipa', _macho(True), None),
+                ('marked-code-resources.ipa', unsigned, {app + '_CodeSignature/CodeResources': b'<plist/>'}),
+                ('marked-profile.ipa', unsigned, {app + 'embedded.mobileprovision': b'synthetic'}),
+                ('marked-unreadable.ipa', b'\xcf\xfa not a Mach-O', None),
+                ('marked-fat-one-signed.ipa', _fat(unsigned, _macho(True)), None)):
+            code, out = run('scan', '--official', '--unsigned-test-build', ios_app(name, 'production', runner, extra))
+            check(f'marked {name} still needs the entitlement', code == 1 and 'rule=app-attest' in out)
+        code, out = run('scan', '--official', '--unsigned-test-build',
+                        ios_app('marked-fat-unsigned.ipa', 'production', _fat(unsigned, unsigned)))
+        check('a marked unsigned universal build passes', code == 0)
+        code, out = run('scan', '--official', '--unsigned-test-build',
+                        ios_app('marked-dev.ipa', 'development', unsigned))
+        check('a marked unsigned build still needs production metadata', code == 1)
+        code, out = run('scan', '--unsigned-test-build', path('attest-unsigned.ipa'))
+        check('the unsigned mark needs an official scan', code == 2)
+        folder = path('local/Runner.app')
+        for rel, data in (('Info.plist', _plist('production')), ('Runner', unsigned),
+                          ('Frameworks/App.framework/App', official_code)):
+            os.makedirs(os.path.dirname(os.path.join(folder, rel)), exist_ok=True)
+            with open(os.path.join(folder, rel), 'wb') as fh:
+                fh.write(data)
+        code, out = run('scan', '--official', folder)
+        check('a .app folder is scanned as the app',
+              code == 1 and 'no signed App Attest environment entitlement' in out
+              and 'no MeshMapper Info.plist' not in out)
+        code, out = run('scan', '--official', '--unsigned-test-build', folder + '/')
+        check('a marked unsigned .app folder passes', code == 0 and out.startswith('PASS-UNSIGNED Runner.app'))
 
         personal = _zip(path('personal.apk'), {
             'res/raw/config': b'DART_DEFINES=' + base64.b64encode(b'PERSONAL_CLIENT=true')})
@@ -790,7 +946,8 @@ def self_test() -> int:
         check('the APK signer set is sorted SHA-256 digests', signer == expected_signer)
 
         ipa = _zip(path('MeshMapper-1797000001.ipa'), {app + 'Info.plist': _plist('production'),
-                                                       app + 'Frameworks/App.framework/App': official_code})
+                                                       app + 'Frameworks/App.framework/App': official_code,
+                                                       app + 'Runner': signed_production})
         aab = _zip(path('MeshMapper-1797000001.aab'), {'base/manifest/AndroidManifest.xml': b'x',
                                                        'base/lib/arm64-v8a/libapp.so': official_code,
                                                        'META-INF/UPLOAD.RSA': b'synthetic'})
@@ -799,6 +956,13 @@ def self_test() -> int:
                         '--native-build', '1797000001', '--ios-team', 'ABCDE12345', '--apk', clean,
                         '--aab', aab, '--ipa', ipa, '--secrets-file', secrets, '--synthetic', '--out', record)
         check('record succeeds', code == 0)
+        unsigned_ipa = _zip(path('MeshMapper-1797000002.ipa'), {
+            app + 'Info.plist': _plist('production', '1797000002'),
+            app + 'Frameworks/App.framework/App': official_code, app + 'Runner': unsigned})
+        code, out = run('record', '--channel', 'beta', '--version', '1.5.0', '--epoch', '1797000002',
+                        '--native-build', '1797000002', '--ios-team', 'ABCDE12345', '--ipa', unsigned_ipa,
+                        '--synthetic', '--out', path('unsigned.json'))
+        check('record refuses an unsigned IPA', code == 1 and 'scan=fail' in out)
         with open(record, encoding='utf-8') as fh:
             beta = json.load(fh)
         check('record counts the secret values checked', beta.get('secret_values_checked') == 1)
@@ -879,6 +1043,9 @@ def build_parser() -> argparse.ArgumentParser:
     sc = sub.add_parser('scan', help='inspect artifacts offline')
     sc.add_argument('--official', action='store_true',
                     help='also require production App Attest in iOS artifacts')
+    sc.add_argument('--unsigned-test-build', action='store_true',
+                    help='a local iOS test build without a code signature may lack the App Attest '
+                         'entitlement; it is reported as never to be released or uploaded')
     sc.add_argument('--secrets-file', help='file with values that must not appear (never printed)')
     sc.add_argument('paths', nargs='+')
     sc.set_defaults(handler=cmd_scan)

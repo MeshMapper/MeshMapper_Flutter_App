@@ -17,7 +17,8 @@
 #
 # Before any credential is read, the archive is checked with
 # tool/check_app_artifacts.py: the compiled app must carry the official build
-# flavour (a personal build fails), production App Attest and no retired
+# flavour (a personal build fails), production App Attest in the metadata
+# and in the signed entitlement (an unsigned build fails) and no retired
 # radio tag encoder. A key compiled into the app is found only by its value:
 # MESHMAPPER_SCAN_SECRETS_FILE, from the environment or the release env file,
 # names the values to look for, and the scan says when none were checked. A

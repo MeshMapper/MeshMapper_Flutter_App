@@ -7,6 +7,7 @@
 // network connection.
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
@@ -98,6 +99,11 @@ class _Bed {
     ..parent.createSync(recursive: true)
     ..writeAsStringSync(contents);
 
+  void writeBytes(String relative, List<int> contents) =>
+      File('$path/$relative')
+        ..parent.createSync(recursive: true)
+        ..writeAsBytesSync(contents);
+
   void dispose() => root.deleteSync(recursive: true);
 }
 
@@ -119,6 +125,41 @@ const _officialPlist = '<?xml version="1.0"?>\n<plist version="1.0"><dict>'
     '<key>CFBundleIdentifier</key><string>net.meshmapper.app</string>'
     '<key>AppAttestEnvironment</key><string>production</string>'
     '</dict></plist>\n';
+
+/// A minimal arm64 Mach-O executable. A signed one carries a code signature
+/// load command and a signature blob holding the App Attest environment
+/// entitlement when one is given.
+List<int> _macho({bool signed = false, String? entitlement}) {
+  final blob = <int>[
+    if (signed) ...[0xfa, 0xde, 0x0c, 0xc0],
+    if (entitlement != null)
+      ...utf8.encode(
+          '<key>com.apple.developer.devicecheck.appattest-environment</key>'
+          '<string>$entitlement</string>'),
+  ];
+  final size = signed ? 40 : 24;
+  final commands = ByteData(size)
+    ..setUint32(0, 0x1b, Endian.little) // LC_UUID
+    ..setUint32(4, 24, Endian.little);
+  if (signed) {
+    commands
+      ..setUint32(24, 0x1d, Endian.little) // LC_CODE_SIGNATURE
+      ..setUint32(28, 16, Endian.little)
+      ..setUint32(32, 32 + size, Endian.little)
+      ..setUint32(36, blob.length, Endian.little);
+  }
+  final header = ByteData(32)
+    ..setUint32(0, 0xfeedfacf, Endian.little)
+    ..setUint32(4, 0x0100000c, Endian.little)
+    ..setUint32(12, 2, Endian.little)
+    ..setUint32(16, signed ? 2 : 1, Endian.little)
+    ..setUint32(20, size, Endian.little);
+  return [
+    ...header.buffer.asUint8List(),
+    ...commands.buffer.asUint8List(),
+    ...blob,
+  ];
+}
 
 /// The flutter build commands the dry run says the release would run.
 List<String> _plannedBuilds(String output) => output
@@ -309,6 +350,61 @@ void main() {
       expect(_out(scanned), contains('app-attest'));
     });
 
+    test('an iOS release or upload needs the signed App Attest entitlement',
+        () {
+      final bed = _Bed([..._buildFiles, 'upload_ios.sh']);
+      addTearDown(bed.dispose);
+      void app(String dir, List<int> runner, {bool codeResources = false}) {
+        bed.write('$dir/Info.plist', _officialPlist);
+        bed.write('$dir/Frameworks/App.framework/App', 'ELF $buildFlavorMarker');
+        bed.writeBytes('$dir/Runner', runner);
+        if (codeResources) {
+          bed.write('$dir/_CodeSignature/CodeResources', '<plist/>');
+        }
+      }
+
+      ProcessResult scan(String dir, {bool marked = false}) =>
+          bed.run('python3', [
+            'tool/check_app_artifacts.py', 'scan', '--official',
+            if (marked) '--unsigned-test-build', dir,
+          ]);
+
+      app('release/Runner.app', _macho(signed: true, entitlement: 'production'));
+      final release = scan('release/Runner.app');
+      expect(release.exitCode, 0, reason: _out(release));
+
+      // Signed without the entitlement: refused, marked unsigned or not.
+      app('signed/Runner.app', _macho(signed: true), codeResources: true);
+      for (final marked in [false, true]) {
+        final refused = scan('signed/Runner.app', marked: marked);
+        expect(refused.exitCode, isNot(0), reason: _out(refused));
+        expect(_out(refused), contains('app-attest'));
+      }
+
+      // An unsigned local test build passes only when marked, and says so.
+      app('local/Runner.app', _macho());
+      final unmarked = scan('local/Runner.app');
+      expect(unmarked.exitCode, isNot(0), reason: _out(unmarked));
+      expect(_out(unmarked), contains('app-attest'));
+      final marked = scan('local/Runner.app', marked: true);
+      expect(marked.exitCode, 0, reason: _out(marked));
+      expect(marked.stdout as String, startsWith('PASS-UNSIGNED Runner.app'));
+      expect(_out(marked), contains('never release or upload'));
+
+      // The upload takes no mark: the same unsigned build is refused before
+      // any credential is read. Build.sh scans its IPA without the mark too.
+      app('Runner.xcarchive/Products/Applications/Runner.app', _macho());
+      final upload = bed.run('bash', ['upload_ios.sh', 'Runner.xcarchive']);
+      expect(upload.exitCode, isNot(0));
+      expect(_out(upload), contains('app-attest'));
+      expect(_out(upload), isNot(contains('ASC_KEY_ID')));
+      for (final script in ['Build.sh', 'upload_ios.sh']) {
+        expect(File('$_repo/$script').readAsStringSync(),
+            isNot(contains('--unsigned')),
+            reason: script);
+      }
+    });
+
     test('a store build never carries the personal signing switch', () {
       final bed = _Bed(_buildFiles);
       addTearDown(bed.dispose);
@@ -412,6 +508,8 @@ void main() {
       bed.write('values.txt', '$value\n');
       bed.write('$app/Info.plist', _officialPlist);
       bed.write('$app/Frameworks/App.framework/App', 'ELF $buildFlavorMarker');
+      bed.writeBytes(
+          '$app/Runner', _macho(signed: true, entitlement: 'production'));
 
       final unchecked = bed.run('bash', ['upload_ios.sh', 'Runner.xcarchive']);
       expect(unchecked.exitCode, isNot(0), reason: 'no store credentials');

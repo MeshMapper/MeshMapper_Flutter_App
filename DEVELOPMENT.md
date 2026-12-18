@@ -177,8 +177,8 @@ library (`libapp.so` per Android ABI, `App.framework` on iOS) of an official
 artifact must contain `MM-BUILD-FLAVOR:official`, and no artifact may contain
 `MM-BUILD-FLAVOR:personal`, so a `PERSONAL_CLIENT=true` build fails. The scan
 also fails on the retired radio tag encoder, an iOS app whose
-`AppAttestEnvironment` is not `production` (and a signed entitlement that
-disagrees), an `API_KEY` or `PERSONAL_CLIENT` define left in packaged
+`AppAttestEnvironment` is not `production`, an iOS app whose executable does
+not carry the signed App Attest environment entitlement as `production`, an `API_KEY` or `PERSONAL_CLIENT` define left in packaged
 configuration (raw, or in the base64 form Flutter hands to native builds),
 and any value listed in the file named by `--secrets-file` or
 `MESHMAPPER_SCAN_SECRETS_FILE` (raw, UTF-16, base64 at any alignment, hex).
@@ -189,6 +189,15 @@ machine is the owner's choice; the check stays optional. A match is reported
 by rule and archive member only; the matched bytes are never printed.
 `--self-test` builds synthetic artifacts, including a marked non-secret
 fixture that must fail, and checks that no match is ever echoed.
+
+An unsigned local iOS test build (for example `flutter build ios
+--no-codesign`) has no entitlement, so `scan --official` fails it. Add
+`--unsigned-test-build` to check such a build anyway: it passes only when the
+app has no `_CodeSignature`, no provisioning profile and an executable that
+provably carries no code signature, and the scan then prints `PASS-UNSIGNED`
+and that the build is never to be released or uploaded. Build.sh, `record`
+and `upload_ios.sh` never take this mark, so an unsigned build is refused for
+a release and at upload.
 
 Build.sh then writes a release record (`format` `meshmapper.app-release.v1`)
 to `~/Documents/MeshMapper_Apps/records/MeshMapper-<tag>.release.json` and names
