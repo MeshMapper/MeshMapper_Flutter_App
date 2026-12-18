@@ -14,6 +14,12 @@ import 'tag_reservations.dart';
 class LiveQueueTransfers {
   final _pending = <String>{};
   final _unflushed = <String, String>{};
+  // A terminal decision has its own key. A transfer already deleting its
+  // normal marker can never erase this decision with that deletion.
+  static const _discardPrefix = 'discard:';
+  final _discard = <String, String>{};
+  final _copies = <(String, String), Set<String>>{};
+  OfflineSessionService? _destination;
   bool get pending => _pending.isNotEmpty;
   bool holds(String? owner) => _pending.contains(owner);
   Future<void> _tail = Future.value();
@@ -30,8 +36,12 @@ class LiveQueueTransfers {
   }
 
   Future<void> checkAvailable(String owner) async {
+    if (holds(owner)) throw const OfflineSaveException();
     await _tail;
-    if (holds(owner) || (await _journal()).containsKey(owner)) {
+    final journal = await _journal();
+    if (holds(owner) ||
+        journal.containsKey(owner) ||
+        journal.containsKey('$_discardPrefix$owner')) {
       _pending.add(owner);
       throw const OfflineSaveException();
     }
@@ -48,8 +58,11 @@ class LiveQueueTransfers {
       Map<String, dynamic> metadata,
       OfflineSessionService destination) {
     if (holds(owner)) throw const OfflineSaveException();
+    final id = mappingOperationId();
+    _destination = destination;
+    (_copies[(owner, session)] ??= <String>{}).add(id);
     final contents = jsonEncode({
-      'id': mappingOperationId(),
+      'id': id,
       'server': ServerConfig.recordTag,
       'session': session,
       'created': DateTime.now().toIso8601String(),
@@ -77,13 +90,106 @@ class LiveQueueTransfers {
     _unflushed.remove(owner);
   }
 
+  /// Fence publication synchronously, then persist the refusal independently
+  /// of a save that may still be blocked in the serialized transfer lane.
+  Future<void> discard(
+      String owner, String session, Future<void> Function() drain) async {
+    final ids = _copies[(owner, session)] ?? <String>{};
+    for (final id in ids) {
+      _destination?.holdTransfer(id);
+    }
+    final contents = jsonEncode({
+      'server': ServerConfig.recordTag,
+      'session': session,
+      'ids': ids.toList(),
+    });
+    _discard[owner] = contents;
+    _pending.add(owner);
+    try {
+      final journal = await _journal();
+      await journal.put('$_discardPrefix$owner', contents);
+      await journal.flush();
+    } finally {
+      await drain();
+    }
+    await _serial(
+        () async => _finishDiscard(owner, await _journal(), _destination));
+  }
+
+  Future<void> _finishDiscard(String owner, Box<String> journal,
+      OfflineSessionService? destination) async {
+    final marker = jsonDecode(_discard[owner]!) as Map;
+    if (!ServerConfig.ownsRecord(marker['server'])) {
+      throw const OfflineSaveException();
+    }
+    final session = marker['session'] as String;
+    final ids = (marker['ids'] as List).cast<String>().toSet();
+    final contents = journal.get(owner) ?? _unflushed[owner];
+    if (contents != null) {
+      final transfer = jsonDecode(contents) as Map;
+      if (transfer['session'] != session ||
+          transfer['server'] != marker['server']) {
+        throw const OfflineSaveException();
+      }
+      ids.add(transfer['id']);
+    }
+    _pending.add(owner);
+    for (final id in ids) {
+      destination?.holdTransfer(id);
+    }
+    final source =
+        await Hive.openBox<ApiQueueItem>('live_$owner', crashRecovery: false);
+    await source.clear();
+    await source.flush();
+    if (ids.isNotEmpty) {
+      if (destination == null) throw const OfflineSaveException();
+      await destination.discardTransfers(ids);
+    }
+    // Keep the terminal marker until both stores are durable.
+    await journal.delete(owner);
+    await journal.flush();
+    _unflushed.remove(owner);
+    await journal.delete('$_discardPrefix$owner');
+    await journal.flush();
+    _discard.remove(owner);
+    _copies.remove((owner, session));
+    _pending.remove(owner);
+    for (final id in ids) {
+      destination?.releaseTransfer(id);
+    }
+  }
+
   Future<void> recover(OfflineSessionService destination) => _serial(() async {
+        _destination = destination;
         final journal = await _journal();
+        for (final entry in _discard.entries.toList()) {
+          await journal.put('$_discardPrefix${entry.key}', entry.value);
+          await journal.flush();
+        }
+        final keys = journal.keys
+            .cast<String>()
+            .where((key) => key.startsWith(_discardPrefix))
+            .toList();
+        for (final key in keys) {
+          final contents = journal.get(key)!;
+          final marker = jsonDecode(contents) as Map;
+          if (!ServerConfig.ownsRecord(marker['server'])) continue;
+          final owner = key.substring(_discardPrefix.length);
+          _discard[owner] = contents;
+          _pending.add(owner);
+          for (final id in marker['ids'] as List) {
+            destination.holdTransfer(id);
+          }
+        }
+        for (final owner in _discard.keys.toList()) {
+          await _finishDiscard(owner, journal, destination);
+        }
         for (final entry in _unflushed.entries.toList()) {
           await _store(entry.key, entry.value, journal);
         }
         final ready = <String, String>{};
         for (final key in journal.keys.cast<String>().toList()) {
+          if (key.startsWith(_discardPrefix)) continue;
           final contents = journal.get(key)!;
           final marker = jsonDecode(contents) as Map;
           if (!ServerConfig.ownsRecord(marker['server'])) continue;
@@ -102,7 +208,13 @@ class LiveQueueTransfers {
     if (!ServerConfig.ownsRecord(marker['server'])) {
       throw const OfflineSaveException();
     }
+    void checkCurrent() {
+      if (_discard.containsKey(owner)) throw const OfflineSaveException();
+    }
+
+    checkCurrent();
     final id = marker['id'] as String;
+    (_copies[(owner, marker['session'] as String)] ??= <String>{}).add(id);
     final rows = (marker['rows'] as List).cast<Map<String, dynamic>>();
     final meta = marker['metadata'] as Map;
     destination.holdTransfer(id);
@@ -118,7 +230,9 @@ class LiveQueueTransfers {
           powerLevel: meta['powerLevel'],
           appVersion: meta['appVersion']);
     }
+    checkCurrent();
     await beforeAck?.call();
+    checkCurrent();
     final source =
         await Hive.openBox<ApiQueueItem>('live_$owner', crashRecovery: false);
     final keys = <dynamic>[];
@@ -128,6 +242,7 @@ class LiveQueueTransfers {
       if (_digest(item) != pair[1]) throw const OfflineSaveException();
       keys.add(pair[0]);
     }
+    checkCurrent();
     await source.deleteAll(keys);
     await source.flush();
     // A failed final flush can leave the deletion visible only in
@@ -135,6 +250,7 @@ class LiveQueueTransfers {
     _unflushed[owner] = contents;
     await journal.delete(owner);
     await journal.flush();
+    checkCurrent();
     _unflushed.remove(owner);
     _pending.remove(owner);
     destination.releaseTransfer(id);

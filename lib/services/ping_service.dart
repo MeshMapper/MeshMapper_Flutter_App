@@ -28,6 +28,40 @@ import 'recent_coverage_service.dart';
 import 'scope_discovery/scope_runner.dart';
 import 'wakelock_service.dart';
 
+/// Teardown must not wait on a sign, plugin lock or transport reply. Until
+/// submission the invalidated permit makes cancellation definitive. After
+/// submission allow a short grace period for a definite platform refusal.
+class _TxDispatch {
+  final settled = Completer<void>();
+  final _abort = Completer<void>();
+  bool submitted = false;
+  bool cancelled = false;
+  Timer? _timeout;
+
+  void cancel() {
+    if (cancelled) return;
+    cancelled = true;
+    if (submitted) {
+      _timeout = Timer(const Duration(seconds: 2), () => _abort.complete());
+    } else {
+      _abort.complete();
+    }
+  }
+
+  Future<void> wait(Future<void> write) => Future.any([
+        write,
+        _abort.future.then<void>((_) {
+          if (submitted) throw TimeoutException('Radio reply interrupted');
+          throw const TransmissionPaused();
+        }),
+      ]);
+
+  void finish() {
+    _timeout?.cancel();
+    settled.complete();
+  }
+}
+
 /// Ping service for TX/RX ping orchestration
 /// Ported from wardrive.js ping logic
 ///
@@ -126,6 +160,9 @@ class PingService {
   String? _pendingTxWireTag; // wire-tag body sent on air (null in coords mode)
   Completer<void>? _txWindowCompletion;
   bool _txWindowFinalizing = false;
+  _TxDispatch? _dispatch;
+  String? _exhaustedSession;
+  String? get exhaustedSession => _exhaustedSession;
 
   // Ping in progress guard (prevents concurrent BLE GATT errors)
   // Reference: state.pingInProgress in wardrive.js
@@ -450,6 +487,7 @@ class PingService {
   /// Wait until a transmitted TX has been queued with its original wire tag.
   Future<void> waitForTxWindow() async {
     await _txWindowCompletion?.future;
+    await _settling;
   }
 
   /// Release the recovery gate exactly once when a TX window reaches any
@@ -892,15 +930,18 @@ class PingService {
 
     // Early guard: prevent concurrent ping execution (critical for preventing BLE GATT errors)
     // Reference: state.pingInProgress check in wardrive.js
-    if (_pingInProgress) {
+    if (_pingInProgress || _dispatch != null) {
       debugLog('[PING] Ping already in progress, ignoring duplicate call');
       return false;
     }
     _pingInProgress = true;
     _txWindowCompletion = Completer<void>();
     final epoch = _sendEpoch;
+    final dispatch = _TxDispatch();
     final permit =
-        _permit(false, epoch, shouldAbortBeforeTransmit, manual: manual);
+        _permit(false, epoch, shouldAbortBeforeTransmit, manual: manual)
+            .requiring(() => !dispatch.cancelled)
+            .trackingSubmission(() => dispatch.submitted = true);
     IssuedTag? reserved;
     final sessionId = getSessionId?.call();
 
@@ -1075,6 +1116,7 @@ class PingService {
       final noiseFloor = _connection.lastNoiseFloor;
       final timestamp = clock.now().millisecondsSinceEpoch ~/ 1000;
       final altitude = _gpsService.fixAltitudeOf(position);
+      _dispatch = dispatch;
       reserved = await reserveTag?.call(
           sessionId,
           (issued) => ApiQueueItem.fromTx(
@@ -1097,6 +1139,7 @@ class PingService {
         throw const TransmissionPaused();
       }
       final txPingCounter = reserved.counter;
+      if (txPingCounter == 2047) _exhaustedSession = sessionId;
       final txWireTag = reserved.bare;
       final pingMessage = broadcastCoords ? '$txWireTag:$coordsStr' : txWireTag;
 
@@ -1107,9 +1150,7 @@ class PingService {
       // time from before it went out, and tracking is still armed before the
       // radio can hear an echo.
       void goingOut() {
-        // A force teardown while the frame waited at a gate: the send still
-        // goes out, but it belongs to no session any more, and the shared
-        // tracker may already be following a newer session's ping.
+        // A cancelled preflight must not re-arm a shared tracker.
         if (epoch != _sendEpoch) return;
 
         // Create TX ping record FIRST so it's available for echo callbacks
@@ -1229,15 +1270,15 @@ class PingService {
       }
 
       // Send ping via BLE (pre-composed body, authorized tag and optional coordinates)
-      await permit
-          .dispatch(() => _connection.sendPing(pingMessage, onWire: goingOut));
+      await dispatch.wait(permit
+          .dispatch(() => _connection.sendPing(pingMessage, onWire: goingOut)));
 
       // A force teardown can land while BLE is awaiting its sent confirmation.
       // The radio may have accepted the packet, but this stale send must not
       // create a listening window or enqueue its old wire tag afterwards.
       // Only stop a tracker that still names this exact payload: a newer epoch
       // may have started tracking its own packet on the shared tracker.
-      if (epoch != _sendEpoch) {
+      if (dispatch.cancelled || epoch != _sendEpoch) {
         if (_txTracker?.sentPayload == pingMessage) {
           _txTracker?.stopTracking();
         }
@@ -1292,6 +1333,8 @@ class PingService {
       _pingInProgress = false;
       return false;
     } finally {
+      if (identical(_dispatch, dispatch)) _dispatch = null;
+      dispatch.finish();
       // A ping that ended without arming an RX window (validation skip, no
       // GPS, failed send, any early return above) is the end of the lifecycle
       // a queued disable was waiting on. Drain it here rather than leaving it
@@ -2997,6 +3040,11 @@ class PingService {
   }
 
   void _cancelPendingTxWindow() {
+    final dispatch = _dispatch;
+    if (dispatch != null) {
+      dispatch.cancel();
+      _settling = dispatch.settled.future;
+    }
     final counter = _pendingTxPingCounter;
     final id = _pendingSession;
     if (id != null && counter != null && finishTag != null) {

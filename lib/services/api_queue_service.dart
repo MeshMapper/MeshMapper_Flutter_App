@@ -493,7 +493,9 @@ class ApiQueueService {
   Future<void> recoverTransfers(OfflineSessionService destination) async {
     if (_apiService.installation == null) return;
     try {
+      await _discarding;
       await _transfers.recover(destination);
+      destination.transfersReconciled();
       _transferReadFailed = false;
     } catch (_) {
       _transferReadFailed = true;
@@ -572,20 +574,26 @@ class ApiQueueService {
     final done = Completer<void>();
     _discarding = done.future;
     try {
-      try {
-        await stopTerminalWriters?.call();
-      } catch (_) {
-        // A failed writer cannot prevent the final discard.
-        _apiService.onDriveStorageError?.call();
-      }
-      await _flushRxBuffer();
-      if (owner != _owner || id != _session) return;
-      final pending = _apiService.reservations.pending;
-      if (pending != null) {
-        await _apiService.reservations.finish(id, pending.pingCounter!, null);
-      }
-      _deferredTag = null;
-      await clear();
+      await _transfers.discard(owner, id, () async {
+        try {
+          await stopTerminalWriters?.call();
+        } catch (_) {
+          // A failed writer cannot prevent the final discard.
+          _apiService.onDriveStorageError?.call();
+        }
+        await _flushRxBuffer();
+        if (owner != _owner || id != _session) {
+          throw const OfflineSaveException();
+        }
+        final pending = _apiService.reservations.pending;
+        if (pending != null) {
+          await _apiService.reservations.finish(id, pending.pingCounter!, null);
+        }
+        _deferredTag = null;
+        _memoryQueue.clear();
+        _rxBuffer.clear();
+      }).timeout(const Duration(seconds: 5));
+      onQueueUpdated?.call(queueSize);
     } finally {
       done.complete();
     }
@@ -618,7 +626,10 @@ class ApiQueueService {
         (_memoryQueue.isNotEmpty || _rxBuffer.isNotEmpty)) {
       throw StateError('Unsaved drive');
     }
-    if (_session != id || _owner != owner) _bumpGeneration();
+    if (_session != id || _owner != owner) {
+      _deferredTag = null;
+      _bumpGeneration();
+    }
     for (final item in box.values.where((i) => i.hasWireTag).toList()) {
       if (item.key != '$id#${item.pingCounter}') {
         if (!current()) throw StateError('Session changed');
@@ -630,10 +641,11 @@ class ApiQueueService {
     _owner = owner;
     _session = id;
     _terminal = false;
-    _deferredTag = null;
+    await _retryTagTransfer();
     final pending = _apiService.reservations.pending;
     if (pending != null) {
-      await finishTag(id, pending.pingCounter!, pending.heardRepeats);
+      await finishTag(id, pending.pingCounter!,
+          _apiService.reservations.pendingHeard ?? pending.heardRepeats);
     }
     onQueueUpdated?.call(queueSize);
   }
@@ -642,13 +654,13 @@ class ApiQueueService {
     final box = _box;
     if (_terminal || _session != id) return;
     try {
-      if (box == null) throw const OfflineSaveException();
       await _apiService.reservations.finish(
           id,
           counter,
           heard == null
               ? null
               : (key, item) async {
+                  if (box == null) throw const OfflineSaveException();
                   // If a crash separated these two commits the full echo result in
                   // the queue takes precedence over the pre-send snapshot.
                   if (!box.containsKey(key)) {
@@ -673,7 +685,8 @@ class ApiQueueService {
                         ));
                   }
                   await box.flush();
-                });
+                },
+          heard: heard);
       if (_deferredTag?.$1 == id && _deferredTag?.$2 == counter) {
         _deferredTag = null;
       }

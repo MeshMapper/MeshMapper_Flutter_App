@@ -1227,7 +1227,13 @@ the matching source rows have been removed and flushed. Startup, a server
 change and Retry Save reconcile that same ID, including a crash between
 saving and acknowledging. Later rows survive the acknowledgement. Storage
 errors fail the handoff. A stationary refusal stops the writers before
-discarding the terminal drive, including buffered RX.
+discarding the terminal drive, including buffered RX. If that refusal
+arrives during a disconnect transfer, persist a separate `discard:<owner>`
+entry in the same journal. Stop publication immediately. Serialize the
+discard after any pending save and remove only that drive's transfer IDs.
+Keep the terminal entry until both the live and manual stores are durable.
+On startup hide transferred recordings until the active server's journal
+has been reconciled. Process terminal entries before ordinary transfers.
 
 A successful signed batch can include a positive `rejected` count for
 invalid tags. Subtract that count from upload credit. With no per-row
@@ -2529,7 +2535,13 @@ only in tests for the historical vectors.
    but still spends the counter. A write of uncertain outcome preserves the
    observation. Forced teardown settles an interrupted echo window before
    replacing the drive. A failed handoff retries ahead of the next reservation,
-   upload or snapshot. Reopening can complete the same transfer.
+   upload or snapshot. Before transferring heard repeaters, save the
+   completed result with the reservation so a rebind or restart recovers it.
+   A forced stop cancels a queued preflight without waiting for a lease or
+   a plugin lock. After platform submission, allow up to two seconds for
+   a definite refusal, then retain an uncertain outcome. A reconnect with
+   the final counter spent follows normal terminal cleanup instead of
+   restoring a mode.
 3. On the same session, resume above the greater of the saved consumption
    and the server's validated `resume_counter`. Without consumption history
    skip through `issued_through`. Never wrap. The final listening window

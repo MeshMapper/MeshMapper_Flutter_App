@@ -71,7 +71,17 @@ class DriveDeadline {
 /// The permit is scoped to a single mapping command. Contact restoration,
 /// receive operations and local companion configuration remain available.
 class RadioPermit {
-  const RadioPermit(this.allowed, {this.until});
+  const RadioPermit(this.allowed, {this.until, this.onSubmission});
+  final void Function()? onSubmission;
+
+  /// Only the transport knows when a refusal stops being certain.
+  void submitting() {
+    check();
+    onSubmission?.call();
+  }
+
+  RadioPermit trackingSubmission(void Function() mark) =>
+      RadioPermit(allowed, until: until, onSubmission: mark);
   final bool Function() allowed;
   final int? until;
   static final _key = Object();
@@ -89,7 +99,8 @@ class RadioPermit {
   }
 
   RadioPermit requiring(bool Function() condition) =>
-      RadioPermit(() => condition() && allowed(), until: until);
+      RadioPermit(() => condition() && allowed(),
+          until: until, onSubmission: onSubmission);
 }
 
 class TransmissionPaused implements Exception {

@@ -47,7 +47,7 @@ abstract class StreamTransportBase implements CompanionTransport {
       throw StateError('Cannot write: transport not connected');
     }
     final framed = StreamFrameCodec.encode(data);
-    RadioPermit.current?.check();
+    RadioPermit.current?.submitting();
     await writeRawBytes(framed);
   }
 

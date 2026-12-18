@@ -148,6 +148,55 @@ void main() {
     });
   });
 
+  test(
+      'force teardown settles the final reservation before a held scope lease opens',
+      () {
+    onScopeClock(PollingScopeRadio.new, (async, radio, conn) {
+      conn.connect((_) async => null);
+      async.elapse(const Duration(seconds: 5));
+      final lease = grant(async, conn)!;
+      final ping = PingService(
+        radioPermit: (_) => RadioPermit(() => true),
+        gpsService: _FakeGps(),
+        connection: conn,
+        apiQueue: _FakeApiQueue(),
+        wakelockService: _FakeWakelock(),
+        cooldownTimer: CooldownTimer(),
+        manualPingCooldownTimer: ManualPingCooldownTimer(),
+        rxWindowTimer: RxWindowTimer(),
+        discoveryWindowTimer: DiscoveryWindowTimer(),
+        deviceId: 'TEST',
+      );
+      final events = <String>[];
+      ping.getSessionId = () => 'ZZZ-20261217-0001';
+      ping.reserveTag = (_, __) async {
+        events.add('reserved');
+        return const IssuedTag(2047, 'MM:2YVNPAr5OIw');
+      };
+      ping.finishTag = (_, counter, heard) async {
+        expect(heard, isNull);
+        events.add('settled $counter');
+      };
+      ping.onSessionLimitReached = () async {
+        events.add('ended');
+      };
+      ping.sendTxPing();
+      async.flushMicrotasks();
+      expect(events, ['reserved']);
+      ping.waitForTxWindow().then((_) {
+        events.add('joined');
+      });
+      ping.forceDisableAutoPing();
+      async.flushMicrotasks();
+      expect(events, ['reserved', 'settled 2047', 'ended', 'joined']);
+      lease.release();
+      async.flushMicrotasks();
+      expect(radio.count(CommandCodes.sendChannelTxtMsg), 0);
+      expect(events.length, 4);
+      ping.dispose();
+    });
+  });
+
   test('a TX parked behind a lease starts its echo window when it goes out',
       () {
     onScopeClock(PollingScopeRadio.new, (async, radio, conn) {

@@ -5,6 +5,7 @@ import 'package:flutter_web_bluetooth/flutter_web_bluetooth.dart' as fwb;
 
 import '../../models/connection_state.dart';
 import '../../utils/debug_logger_io.dart';
+import '../app_auth/drive_deadline.dart';
 import '../meshcore/protocol_constants.dart';
 import 'bluetooth_service.dart';
 
@@ -266,6 +267,7 @@ class WebBluetoothService implements BluetoothService {
       throw Exception('Not connected');
     }
 
+    RadioPermit.current?.submitting();
     await _rxCharacteristic!.writeValueWithoutResponse(data);
   }
 

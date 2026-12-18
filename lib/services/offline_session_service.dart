@@ -178,10 +178,33 @@ class OfflineSessionService {
   int _writesInFlight = 0;
 
   final _heldTransfers = <String>{};
+  final _awaitingRecovery = <String>{};
+  bool _hidden(OfflineSession row) =>
+      _heldTransfers.contains(row.transferId) ||
+      _awaitingRecovery.contains(row.transferId);
+
+  /// A saved copy can be present on disk together with a terminal marker.
+  /// Do not expose it while startup or a server change reads the journal.
+  void transfersReconciled() {
+    _awaitingRecovery.removeAll(_sessions
+        .where(belongsToActiveServer)
+        .map((row) => row.transferId)
+        .whereType<String>());
+    onSessionsUpdated?.call(sessions);
+  }
+
   void holdTransfer(String id) => _heldTransfers.add(id);
   void releaseTransfer(String id) {
     _heldTransfers.remove(id);
     onSessionsUpdated?.call(sessions);
+  }
+
+  /// Idempotent cleanup after a stationary refusal. The transfer marker
+  /// keeps these copies hidden through any failed preferences write.
+  Future<void> discardTransfers(Set<String> ids) async {
+    bool matching(OfflineSession row) =>
+        belongsToActiveServer(row) && ids.contains(row.transferId);
+    await _edit<void>((next) => next.removeWhere(matching));
   }
 
   bool get isSaving => _writesInFlight > 0;
@@ -201,8 +224,8 @@ class OfflineSessionService {
   /// The stored sessions of the ACTIVE server. Sessions recorded on another
   /// server stay on disk untouched and are not listed, uploaded, deleted or
   /// cleared until that server is active again.
-  List<OfflineSession> get sessions => List.unmodifiable(_sessions.where((s) =>
-      belongsToActiveServer(s) && !_heldTransfers.contains(s.transferId)));
+  List<OfflineSession> get sessions => List.unmodifiable(
+      _sessions.where((s) => belongsToActiveServer(s) && !_hidden(s)));
 
   /// Get count of stored sessions (active server only)
   int get sessionCount => sessions.length;
@@ -237,6 +260,8 @@ class OfflineSessionService {
         .whereType<OfflineSession>()
         .toList();
 
+    _awaitingRecovery
+        .addAll(_sessions.map((s) => s.transferId).whereType<String>());
     // Sort by date, newest first
     _sessions.sort((a, b) => b.createdAt.compareTo(a.createdAt));
   }
@@ -503,9 +528,7 @@ class OfflineSessionService {
   int _indexOfOwned(List<OfflineSession> sessions, String filename,
       {OfflineSession? expected}) {
     final index = sessions.indexWhere((s) =>
-        s.filename == filename &&
-        belongsToActiveServer(s) &&
-        !_heldTransfers.contains(s.transferId));
+        s.filename == filename && belongsToActiveServer(s) && !_hidden(s));
     // Each edit publishes a new immutable session object. Check inside the
     // serialized edit so a queued write cannot reuse a stale filename.
     if (expected != null &&
@@ -534,8 +557,7 @@ class OfflineSessionService {
 
   /// Clear all sessions of the active server
   Future<void> clearAll() => _edit<void>((next) {
-        next.removeWhere((s) =>
-            belongsToActiveServer(s) && !_heldTransfers.contains(s.transferId));
+        next.removeWhere((s) => belongsToActiveServer(s) && !_hidden(s));
       });
 
   void dispose() {

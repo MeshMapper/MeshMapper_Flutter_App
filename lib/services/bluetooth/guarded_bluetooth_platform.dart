@@ -18,7 +18,7 @@ final class GuardedBluetoothPlatform extends FlutterBluePlusPlatform {
 
   @override
   Future<bool> writeCharacteristic(BmWriteCharacteristicRequest request) {
-    RadioPermit.current?.check();
+    RadioPermit.current?.submitting();
     return _platform.writeCharacteristic(request);
   }
 

@@ -57,6 +57,7 @@ class TagReservations {
   int get consumed => _state['used'] ?? 0;
   int get issued => _state['issued'] ?? 0;
   ApiQueueItem? get pending => _state['pending'] as ApiQueueItem?;
+  String? get pendingHeard => _state['heard'] as String?;
   List<String> get _tags => (_state['tags'] as List? ?? []).cast<String>();
   Map<String, dynamic>? get _operation =>
       (_state['refill'] as Map?)?.cast<String, dynamic>();
@@ -152,6 +153,7 @@ class TagReservations {
           'used': used,
           'tags': tags,
           'refill': op,
+          'heard': prior['heard'],
           'pending': prior['pending']
         });
       });
@@ -175,19 +177,29 @@ class TagReservations {
           ..._state,
           'used': issued.counter,
           'tags': _tags.skip(1).toList(),
+          'heard': null,
           'pending': item
         });
         return issued;
       });
 
-  Future<void> finish(String id, int counter, StoreTx? transfer) =>
+  Future<void> finish(String id, int counter, StoreTx? transfer,
+          {String? heard}) =>
       _serial(() async {
         final item = pending;
         if (session != id || item == null || item.pingCounter != counter) {
           return;
         }
-        if (transfer != null) await transfer('$id#$counter', item);
-        await _commit({..._state, 'pending': null});
+        if (transfer != null) {
+          // Preserve actual echoes across a failed queue write and rebind.
+          if (heard != null &&
+              heard != pendingHeard &&
+              heard != item.heardRepeats) {
+            await _commit({..._state, 'heard': heard});
+          }
+          await transfer('$id#$counter', item);
+        }
+        await _commit({..._state, 'pending': null, 'heard': null});
       });
 
   Future<Map<String, dynamic>?> refill(String id) => _serial(() async {

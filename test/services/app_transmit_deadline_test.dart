@@ -70,10 +70,12 @@ class _FakeGps implements GpsService {
 class _FakeConnection implements MeshCoreConnection {
   final messages = <String>[];
   Completer<void>? parked;
+  Completer<void>? submitted;
   Future<void> write(String value) async {
     if (parked != null) await parked!.future;
-    RadioPermit.current!.check();
+    RadioPermit.current!.submitting();
     messages.add(value);
+    if (submitted != null) await submitted!.future;
   }
   int discoveryTransmits = 0;
 
@@ -175,6 +177,11 @@ PingService _build(
   return service;
 }
 
+PingService parkedPing(Completer<void> gate) => _build(
+    _FakeGps()..position = _pos(),
+    _FakeConnection()..parked = gate,
+    DiscoveryWindowTimer());
+
 const sid = 'ZZZ-20261217-0001';
 void main() {
   testWidgets(
@@ -210,7 +217,67 @@ void main() {
     expect(radio.messages, [token(2)]);
     ping.dispose();
   });
+  for (final refusal in [true, false]) {
+    testWidgets(
+        'interrupted submitted command is bounded, definitive refusal=$refusal',
+        (tester) async {
+      final radio = _FakeConnection()..submitted = Completer<void>();
+      final ping =
+          _build(_FakeGps()..position = _pos(), radio, DiscoveryWindowTimer());
+      final outcomes = <(int, String?)>[];
+      ping.reserveTag = (_, __) async => IssuedTag(1, token(1));
+      ping.finishTag = (_, counter, heard) async {
+        outcomes.add((counter, heard));
+      };
+      final send = ping.sendTxPing();
+      await tester.pump();
+      expect(radio.messages, [token(1)]);
+      var stopped = false;
+      final stop = ping.forceDisableAutoPing().then((_) {
+        stopped = true;
+      });
+      await tester.pump();
+      expect(stopped, false);
+      if (refusal) radio.submitted!.completeError(const TransmissionPaused());
+      await tester.pump(const Duration(seconds: 3));
+      expect(stopped, true);
+      await stop;
+      expect(await send, false);
+      expect(outcomes, [(1, refusal ? null : 'None')]);
+      if (!refusal) radio.submitted!.complete();
+      await tester.pump();
+      expect(outcomes.length, 1);
+      ping.dispose();
+    });
+  }
   for (final n in [1, 2047]) {
+    testWidgets(
+        'force teardown settles parked preflight $n before the lease opens',
+        (tester) async {
+      final gate = Completer<void>();
+      final ping = parkedPing(gate);
+      final outcomes = <(int, String?)>[];
+      var ended = 0;
+      ping.reserveTag = (_, __) async => IssuedTag(n, token(n));
+      ping.finishTag = (_, counter, heard) async {
+        outcomes.add((counter, heard));
+      };
+      ping.onSessionLimitReached = () async {
+        ended++;
+      };
+      final send = ping.sendTxPing();
+      await tester.pump();
+      await ping.forceDisableAutoPing();
+      await ping.waitForTxWindow();
+      expect(outcomes, [(n, null)]);
+      expect(ended, n == 2047 ? 1 : 0);
+      gate.complete();
+      await tester.pump();
+      expect(await send, false);
+      expect(outcomes, [(n, null)]);
+      expect(ended, n == 2047 ? 1 : 0);
+      ping.dispose();
+    });
     testWidgets('interrupted echo window settles reservation $n',
         (tester) async {
       final radio = _FakeConnection();

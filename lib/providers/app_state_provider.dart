@@ -8170,10 +8170,40 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// A queue write already in progress owns the TX completion gate. Stop
   /// the scheduler first and join that write before replacing its session.
-  Future<void> _stopAndSettlePings() async {
-    final service = _pingService;
-    await service?.forceDisableAutoPing();
-    await service?.waitForTxWindow();
+  Future<bool> _stopAndSettlePings({PingService? service}) async {
+    final target = service ?? _pingService;
+    if (target == null) return true;
+    try {
+      await target.forceDisableAutoPing().timeout(const Duration(seconds: 5));
+      await target.waitForTxWindow().timeout(const Duration(seconds: 5));
+      return true;
+    } on TimeoutException {
+      if (identical(target, _pingService)) _apiService.pauseTransmissions();
+      logError(
+          'Could not finish the pending radio observation. Check storage.');
+      return false;
+    }
+  }
+
+  /// A drop can interrupt the last echo window or even the last preflight.
+  /// The reconnect lane owns the terminal action while the link is down.
+  @visibleForTesting
+  Future<bool> settleReconnectPings(PingService? service) async {
+    final owner = _apiService.driveOwner;
+    final session = _apiService.sessionId;
+    if (!await _stopAndSettlePings(service: service)) return false;
+    if (owner == null ||
+        owner != _apiService.driveOwner ||
+        session != _apiService.sessionId) {
+      return true;
+    }
+    if (_apiService.pingCounter < 2047 &&
+        service?.exhaustedSession != session) {
+      return true;
+    }
+    logError(_getErrorMessage('session_limit', null),
+        severity: ErrorSeverity.warning);
+    return false;
   }
 
   bool get _mayRestoreAuto =>
@@ -8222,8 +8252,14 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // Preserve noise floor session for continuation after reconnect
     // (will be ended by _fullDisconnectCleanup if reconnect fails)
 
-    // Flush RX logger
-    await _stopAndSettlePings();
+    // The terminal counter wins over a reconnect restore. The abandon
+    // path flushes and releases the session on the already-dead link.
+    final resumeDrive = await settleReconnectPings(_pingService);
+    if (!_isAutoReconnecting || _isDisposed || _userRequestedDisconnect) return;
+    if (!resumeDrive) {
+      _abandonAutoReconnect(alert: false);
+      return;
+    }
     _recordingReceiveOnly = false;
     await _rxLogger?.stopWardriving(trigger: 'reconnect');
 

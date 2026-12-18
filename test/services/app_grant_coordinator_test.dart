@@ -44,6 +44,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'drive_fixtures.dart';
+import 'app_transmit_deadline_test.dart' show parkedPing;
 
 String b(int seed, [int count = 16]) => authBase64Url(List.filled(count, seed));
 http.Response reply(Object body, [int status = 200]) =>
@@ -692,7 +693,9 @@ void main() {
     expect(api.hasSession, false);
   });
   Future<(ApiService, ApiQueueService)> queueFixture(
-      {int rejected = 0, bool releaseLost = false}) async {
+      {int rejected = 0,
+      bool releaseLost = false,
+      Future<http.Response> Function()? batch}) async {
     final dir = await Directory.systemTemp.createTemp('signed-queue-');
     Hive.init(dir.path);
     addTearDown(() async {
@@ -702,6 +705,7 @@ void main() {
     var connects = 0;
     final gateway =
         MappingAuthorization(() => coordinator, send: (_, leg, body, op) async {
+      if (leg == 'wardrive' && batch != null) return batch();
       if (body['reason'] == 'disconnect' && releaseLost) {
         throw TimeoutException('lost release');
       }
@@ -752,6 +756,136 @@ void main() {
     await queue.disconnectSnapshot();
   }
 
+  for (final restart in [false, true]) {
+    test(
+        'failed tag handoff preserves heard repeaters on same-session rebind restart=$restart',
+        () async {
+      final (api, queue) = await queueFixture();
+      final id = api.sessionId!;
+      await api.reserveTag(id, capture);
+      final box = queue.testBox!;
+      queue.testBox = null;
+      await expectLater(queue.finishTag(id, 1, 'FF(7.25)'), throwsA(anything));
+      queue.testBox = box;
+      if (restart) await Hive.close();
+      final rebound = restart ? ApiQueueService(apiService: api) : queue;
+      if (restart) {
+        await rebound.init();
+        addTearDown(rebound.dispose);
+      }
+      await api.requestAuth(
+          reason: 'connect', publicKey: 'aa' * 32, lat: 0, lon: 0);
+      expect(rebound.testBox!.values.single.heardRepeats, 'FF(7.25)');
+      expect((await api.reserveTag(id, capture))?.counter, 2);
+    });
+  }
+  test('parked preflight settled before same-session queue rebind', () async {
+    final (api, queue) = await queueFixture();
+    final gate = Completer<void>();
+    final reserved = Completer<void>();
+    final ping = parkedPing(gate);
+    addTearDown(ping.dispose);
+    ping.getSessionId = () => api.sessionId;
+    ping.reserveTag = (id, capture) async {
+      final tag = await api.reserveTag(id, capture);
+      reserved.complete();
+      return tag;
+    };
+    ping.finishTag = queue.finishTag;
+    final send = ping.sendTxPing();
+    await reserved.future;
+    await Future<void>.delayed(Duration.zero);
+    await ping.forceDisableAutoPing().timeout(const Duration(seconds: 2));
+    await ping.waitForTxWindow().timeout(const Duration(seconds: 2));
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'aa' * 32, lat: 0, lon: 0);
+    gate.complete();
+    expect(await send, false);
+    expect(queue.queueSize, 0);
+    expect((await api.reserveTag(api.sessionId!, capture))?.counter, 2);
+  });
+  for (final situation in [
+    'before acknowledgement',
+    'failed save',
+    'failed removal'
+  ]) {
+    test(
+        'delayed stationary interrupts transfer $situation and stays discarded on restart',
+        () async {
+      final response = Completer<http.Response>();
+      final posted = Completer<void>();
+      final (api, queue) = await queueFixture(batch: () {
+        posted.complete();
+        return response.future;
+      });
+      final disk = _DriveDisk();
+      Future<OfflineSessionService> reopen() async {
+        SharedPreferences.setMockInitialValues({});
+        SharedPreferencesStorePlatform.instance = disk;
+        final dest = OfflineSessionService();
+        await dest.init();
+        return dest;
+      }
+
+      final dest = await reopen();
+      await dest.saveSession([
+        {'type': 'RX', 'timestamp': 0}
+      ], devicePublicKey: 'aa' * 32);
+      final kept = dest.sessions.single.filename;
+      final owner = api.driveOwner!;
+      await fixtureRx(queue, 1);
+      final upload = queue.forceUpload();
+      await posted.future;
+      final parked = Completer<void>();
+      final resume = Completer<void>();
+      final terminal = Completer<void>();
+      queue.stopTerminalWriters = () async {
+        terminal.complete();
+      };
+      queue.beforeTransferAck = () async {
+        parked.complete();
+        await resume.future;
+      };
+      disk.refuse = situation == 'failed save';
+      final transfer = queue
+          .transferForDisconnect(dest, devicePublicKey: 'aa' * 32)
+          .then((_) => true, onError: (_) => false);
+      if (disk.refuse) {
+        expect(await transfer, false);
+      } else {
+        await parked.future;
+      }
+      var leaked = false;
+      dest.onSessionsUpdated = (sessions) {
+        if (sessions.any((s) => s.filename != kept)) leaked = true;
+      };
+      disk.refuse = situation != 'before acknowledgement';
+      response.complete(reply({
+        'success': false,
+        'reason': 'session_revoked',
+        'sub_reason': 'stationary'
+      }, 401));
+      await terminal.future.timeout(const Duration(seconds: 2));
+      resume.complete();
+      await upload.timeout(const Duration(seconds: 2));
+      await transfer;
+      expect(leaked, false);
+      disk.refuse = false;
+      await Hive.close();
+      final restarted = await reopen();
+      // Nothing denied can be selected in the gap before recovery starts.
+      expect(restarted.sessions.map((s) => s.filename), [kept]);
+      final recovered = ApiQueueService(apiService: api);
+      await recovered.init();
+      addTearDown(recovered.dispose);
+      await recovered.recoverTransfers(restarted);
+      expect(restarted.sessions.map((s) => s.filename), [kept]);
+      final source =
+          await Hive.openBox<ApiQueueItem>('live_$owner', crashRecovery: false);
+      expect(source.isEmpty, true);
+      expect(recovered.hasPendingTransfer, false);
+    });
+  }
   test('a transient tag handoff failure can retry without rebind', () async {
     final (api, queue) = await queueFixture();
     final id = api.sessionId!;
@@ -923,6 +1057,13 @@ void main() {
       final source = Hive.box<ApiQueueItem>('live_${api.driveOwner}');
       expect(source.values.single.timestamp.millisecondsSinceEpoch, 2000);
       expect(destination.sessions.single.data.containsKey('transferId'), false);
+      final confirmed = await reopen();
+      expect(confirmed.sessionCount, 0);
+      final afterRestart = ApiQueueService(apiService: api);
+      await afterRestart.init();
+      addTearDown(afterRestart.dispose);
+      await afterRestart.recoverTransfers(confirmed);
+      expect(confirmed.sessionCount, 1);
       expect(api.hasSession, true);
     });
   }
@@ -2040,6 +2181,55 @@ void main() {
     return app;
   }
 
+  test('provider ends reconnect after cancelling the parked final counter',
+      () async {
+    final app = await provider((_, leg, __, ___) async {
+      if (leg != 'auth') fail('no more tags or reconnect needed');
+      return http.Response(
+          jsonEncode({
+            'success': true,
+            'session_id': 'ZZZ-20261217-0001',
+            'zone': {'code': 'ZZZ'},
+            'tx_allowed': true,
+            'rx_allowed': true,
+            'expires_at': time + 300,
+            'resume_counter': 1984,
+            'issued_through': 1984,
+          }),
+          200,
+          headers: {
+            'date': HttpDate.format(
+                DateTime.fromMillisecondsSinceEpoch(time * 1000, isUtc: true))
+          });
+    }, connected: true);
+    expect(await app.authorizeConnection(ServerConfig.revision.value), true);
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'ab' * 32, lat: 0, lon: 0);
+    final id = api.sessionId!;
+    final journal = api.reservations;
+    final op = (await journal.refill(id))!;
+    await journal.accept(id, op, block(1985));
+    for (int i = 1985; i < 2047; i++) {
+      await journal.consume(id, ping: capture);
+      await journal.finish(id, i, null);
+    }
+    final gate = Completer<void>();
+    final ping = parkedPing(gate);
+    addTearDown(ping.dispose);
+    ping.getSessionId = () => api.sessionId;
+    ping.reserveTag = api.reserveTag;
+    ping.finishTag = (id, counter, heard) async {
+      expect(heard, isNull);
+      await journal.finish(id, counter, null);
+    };
+    final send = ping.sendTxPing();
+    await Future<void>.delayed(Duration.zero);
+    expect(api.pingCounter, 2047);
+    expect(await app.settleReconnectPings(ping), false);
+    expect(journal.pending, isNull);
+    gate.complete();
+    expect(await send, false);
+  });
   for (final cause in ['full', 'second installation']) {
     testWidgets('receive-only admission $cause permits RX recording and Stop',
         (tester) async {
