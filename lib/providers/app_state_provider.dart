@@ -12296,9 +12296,16 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     final attempt = _verificationAttempt;
     bool active() => current() && identical(grants, auth) &&
         attempt == _verificationAttempt;
+    var retryProof = false;
     while (active()) {
       final epoch = auth?.authorityEpoch;
       try {
+        if (retryProof && auth != null) {
+          // A grant can expire between preflight and admission. Retry the
+          // unfinished proof explicitly before attempting the send again.
+          await auth.verifyAgain();
+          if (!active() || epoch != auth.authorityEpoch) return paused;
+        }
         return await send();
       } on GrantFailure catch (failure) {
         if (!active() || !interactive || auth == null ||
@@ -12323,6 +12330,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           return {'success': false, 'reason': 'outofdate'};
         }
         if (choice != StartChoice.retry || auth.retryAfter != null) return paused;
+        retryProof = auth.needsRecovery;
         if (epoch != refusedAt) {
           // An explicit retry may obtain new proof, but this attempt was
           // invalidated. It must never start a drive with the new identity.

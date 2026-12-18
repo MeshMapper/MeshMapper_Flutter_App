@@ -376,6 +376,11 @@ class PortalAccountService {
 
   String? _token;
   PortalAccount? _account;
+  PortalAccount? _authenticatedAccount;
+
+  /// The token exchange or a successful me response identifies this login.
+  /// A profile restored from the local display cache cannot establish it.
+  PortalAccount? get uploadAccount => _authenticatedAccount;
   List<LinkedPubkey> _linkedPubkeys = const [];
   PortalOverview? _overview;
   DateTime? _lastMeAt;
@@ -482,6 +487,7 @@ class PortalAccountService {
     final generation = ++_loginGeneration;
     _token = null;
     _account = null;
+    _authenticatedAccount = null;
     _linkedPubkeys = const [];
     _overview = null;
     _lastMeAt = null;
@@ -501,7 +507,10 @@ class PortalAccountService {
     final generation = _loginGeneration;
     final revision = ServerConfig.revision.value;
     final token = await _store.readToken();
-    if (generation == _loginGeneration && revision == ServerConfig.revision.value) _token = token;
+    if (generation == _loginGeneration && revision == ServerConfig.revision.value) {
+      if (token != _token) _authenticatedAccount = null;
+      _token = token;
+    }
     _log('init: signedIn=${_token != null}');
 
     final links = _appLinks;
@@ -834,7 +843,7 @@ class PortalAccountService {
     if (_token != null && _token != token) await onUploadSignOut?.call();
     if (generation != _loginGeneration || revision != ServerConfig.revision.value) return;
     _token = token;
-    _account = account;
+    _authenticatedAccount = _account = account;
     await _store.writeToken(token);
     if (generation != _loginGeneration || revision != ServerConfig.revision.value) return;
     _log('signed in as ${account.username} (id=${account.id})');
@@ -1023,8 +1032,9 @@ class PortalAccountService {
     }
     _lastMeAt = DateTime.now();
 
+    final token = _token;
     final response = await _post('me', const {});
-    if (_token == null) {
+    if (_token == null || token != _token) {
       _log('me: answer arrived after sign-out, dropped');
       return false;
     }
@@ -1043,7 +1053,7 @@ class PortalAccountService {
     final rawUser = response.json['user'];
     final account = PortalAccount.fromJson(
         rawUser is Map<String, dynamic> ? rawUser : null);
-    if (account != null) _account = account;
+    if (account != null) _authenticatedAccount = _account = account;
 
     final raw = response.json['pubkeys'];
     if (raw is List) {
@@ -1196,6 +1206,7 @@ class PortalAccountService {
     final generation = ++_loginGeneration;
     _token = null;
     _account = null;
+    _authenticatedAccount = null;
     _linkedPubkeys = const [];
     _overview = null;
     _lastMeAt = null;

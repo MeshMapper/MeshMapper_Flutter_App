@@ -148,8 +148,12 @@ class InstallationState {
         'due' ||
         'retry' ||
         'attempts' ||
+        // Unconfirmed profile hints from an earlier checkpoint are read
+        // for compatibility but cannot decide ownership.
         'ownerId' ||
         'applicantId' ||
+        'confirmedOwnerId' ||
+        'confirmedApplicantId' ||
         'staleDenial' ||
         'recoveryOnly' ||
         'refused' ||

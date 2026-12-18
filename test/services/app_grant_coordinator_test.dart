@@ -61,12 +61,26 @@ void main() {
   http.Response? challengeReply;
   http.Response? consentReply;
   bool appleOffline = false;
+  int? profileId;
 
   Future<http.Response> serve(http.Request request) async {
     expect(request.followRedirects, isFalse);
     if (request.url.path == '/portal_app_api.php') {
       expect(request.url.host, ServerConfig.portalHost);
-      if (request.url.query == 'action=me') return reply({'ok': false});
+      if (request.url.query == 'action=me') {
+        expect(request.headers['authorization'], 'Bearer ${tokens.token}');
+        final id = profileId;
+        return id == null
+            ? reply({'ok': false})
+            : reply({
+                'ok': true,
+                'user': {
+                  'id': id,
+                  'username': id == 1 ? 'first' : 'second',
+                  'display_name': 'Driver'
+                }
+              });
+      }
       if (request.url.query == 'action=logout') return reply({'ok': true});
       expect(request.url.query, 'action=upload_start');
       expect(request.headers['authorization'], 'Bearer ${tokens.token}');
@@ -198,8 +212,8 @@ void main() {
           return true;
         });
     await portal.init();
-    portal.hydrateAccount(
-        const PortalAccount(id: 1, username: 'first', displayName: 'First'));
+    profileId = 1;
+    expect(await portal.refreshMe(force: true), true);
     messenger.setMockMethodCallHandler(channel, (call) async {
       final args = call.arguments as Map;
       final site = args['audience'];
@@ -320,12 +334,12 @@ void main() {
         'state': nonce ?? starts.last['state']!,
         if (cancel) 'error': 'access_denied' else 'consent_code': b(14, 32),
       }));
-  Future<void> signIn(int id) async {
+  Future<void> signIn(int id, {bool profile = true}) async {
     await portal.logout();
     tokens.token = b(id + 20, 32);
     await portal.init();
-    portal.hydrateAccount(PortalAccount(
-        id: id, username: id == 1 ? 'first' : 'second', displayName: 'Driver'));
+    profileId = profile ? id : null;
+    if (profile) expect(await portal.refreshMe(force: true), true);
   }
 
   Future<void> personal() async {
@@ -994,7 +1008,7 @@ void main() {
 
   test('wrong account proof leaves A eligible for same-owner reauth', () async {
     await personal();
-    await signIn(2);
+    await signIn(2, profile: false);
     portal.hydrateAccount(const PortalAccount(
         id: 1, username: 'first', displayName: 'Stale cache'));
     await coordinator.beginConsent(AuthPurpose.portalReauth);
@@ -1545,6 +1559,315 @@ void main() {
     ]);
     expect(api.disabled, greaterThan(before));
     expect(app.isConnected, true);
+  });
+
+  Future<Grant> interruptedAndroid() async {
+    due = time + 1;
+    final k1 = await require();
+    time += 2;
+    respond = (_) => throw TimeoutException('lost');
+    await expectLater(require(), failed);
+    generation++;
+    return k1;
+  }
+
+  for (final lost in [false, true]) {
+    test(
+        'fresh unsupported after stale Android denial resolves both proposals, lost=$lost',
+        () async {
+      final k1 = await interruptedAndroid();
+      final k2 = store.state!.proposedRequestKeyAlias;
+      respond = (input) => input['jwk']['x'] == exchanges.first['jwk']['x']
+          ? http.Response('', 503)
+          : denial(AuthStatus.proofInvalid);
+      await expectLater(require(), failed);
+      expect(coordinator.canConsent, false);
+      time += 130;
+      await restart();
+      respond = (input) {
+        expect(input['purpose'], 'rotate');
+        expect(records.values.single, contains(k2));
+        generation++;
+        if (lost) throw TimeoutException('lost fresh decision');
+        return denial(AuthStatus.verificationUnsupported);
+      };
+      await expectLater(coordinator.verifyAgain(), failed);
+      if (lost) {
+        expect(coordinator.canConsent, false);
+        await restart();
+        respond = (input) => input['jwk']['x'] == exchanges.first['jwk']['x']
+            ? denial(AuthStatus.verificationUnsupported)
+            : denial(AuthStatus.proofInvalid);
+        await expectLater(coordinator.verifyAgain(), failed);
+      }
+      expect(coordinator.status, AuthStatus.verificationUnsupported);
+      expect(coordinator.needsRecovery, false);
+      expect(coordinator.canConsent, true);
+      expect(store.state!.requestKeyAlias, k1.keyAlias);
+      expect(store.state!.generation, 1);
+      expect(store.state!.proposedRequestKeyAlias, isNull);
+      expect(records.values.single, isNot(contains(k2)));
+      await restart();
+      respond = null;
+      await coordinator.beginConsent(AuthPurpose.portalConsent);
+      await callback();
+      final approved = await require();
+      expect(approved.provider, AuthProvider.portal);
+      expect(approved.generation, 4);
+      expect(approved.keyAlias, k1.keyAlias);
+    });
+  }
+
+  test('driver retry in outage prompt reattests after an Android stale denial',
+      () async {
+    final k1 = await interruptedAndroid();
+    final app = await provider(
+        (_, __, ___, ____) async => fail('no drive was started'));
+    final prompts = <AuthStatus>[];
+    respond = (input) {
+      if (input['purpose'] == 'recover') {
+        return input['jwk']['x'] == exchanges.first['jwk']['x']
+            ? http.Response('', 503, headers: {'retry-after': '5'})
+            : denial(AuthStatus.proofInvalid);
+      }
+      expect(input['purpose'], 'rotate');
+      expect(input['evidence'], isNotNull);
+      return reply({
+        'install_id': b(7),
+        'generation': ++generation,
+        'access_token': b(40, 32),
+        'expires_in': 3600,
+        'scopes': input['requested_scope'],
+        'evidence_due_at': time + 86400
+      });
+    };
+    app.verificationPrompt = (failure, allowOffline, _) async {
+      prompts.add(failure.status);
+      expect(allowOffline, true);
+      expect(coordinator.canConsent, false);
+      expect(
+          failure.retryAfter, greaterThanOrEqualTo(const Duration(seconds: 5)));
+      time += 6;
+      return prompts.length == 1 ? StartChoice.retry : null;
+    };
+    expect(await app.authorizeConnection(ServerConfig.revision.value), true);
+    expect(prompts, [AuthStatus.verificationUnavailable]);
+    expect((await require()).keyAlias, isNot(k1.keyAlias));
+    expect(store.state!.generation, 3);
+    expect(api.sessionId, isNull);
+  });
+
+  test(
+      'outage retry during admission can finish interrupted Android reattestation',
+      () async {
+    due = time + 1;
+    var admissions = 0;
+    final app = await provider((grant, route, body, op) async {
+      admissions++;
+      if (admissions == 1) {
+        time += 2;
+        respond = (_) {
+          generation++;
+          throw TimeoutException('lost');
+        };
+        return denial(AuthStatus.grantExpired);
+      }
+      return reply(
+          {'success': true, 'session_id': 'live', 'expires_at': time + 300});
+    });
+    expect(await app.authorizeConnection(ServerConfig.revision.value), true);
+    var prompts = 0;
+    app.verificationPrompt = (failure, allowOffline, _) async {
+      if (++prompts == 1) {
+        respond = (input) {
+          if (input['purpose'] == 'recover') {
+            return input['jwk']['x'] == exchanges.first['jwk']['x']
+                ? http.Response('', 503, headers: {'retry-after': '5'})
+                : denial(AuthStatus.proofInvalid);
+          }
+          return reply({
+            'install_id': b(7),
+            'generation': ++generation,
+            'access_token': b(40, 32),
+            'expires_in': 3600,
+            'scopes': input['requested_scope'],
+            'evidence_due_at': time + 86400
+          });
+        };
+      } else {
+        expect(failure.retryAfter, isNotNull);
+        time += 6;
+      }
+      return prompts <= 2 ? StartChoice.retry : null;
+    };
+    final result = await app.createAuthCallback()();
+    expect(result?['success'], true);
+    expect(prompts, 2);
+    expect(admissions, 2);
+    expect(store.state!.generation, 3);
+    expect(api.sessionId, 'live');
+  });
+
+  for (final target in [AuthPlatform.ios, AuthPlatform.android]) {
+    for (final manual in [true, false]) {
+      test(
+          'interrupted renewal after restoration on ${target.name}, direct retry=$manual',
+          () async {
+        platform = target;
+        await restart();
+        final first = await require();
+        final epoch = coordinator.authorityEpoch;
+        time += 3600;
+        respond = (_) => throw TimeoutException('lost renewal');
+        await expectLater(require(), failed);
+        expect(exchanges.last['purpose'], 'renew');
+        generation += 2;
+        time += 125;
+        await restart();
+        respond = null;
+        if (!manual) {
+          await expectLater(require(), failed);
+          await expectLater(require(), failed);
+          expect(exchanges.length, 2);
+        }
+        final renewed = await coordinator.verifyAgain();
+        expect(renewed.keyAlias, first.keyAlias);
+        expect(renewed.installId, first.installId);
+        expect(renewed.generation, 3);
+        expect(coordinator.authorityEpoch, greaterThan(epoch));
+        expect(
+            exchanges.map((e) => e['purpose']), ['enroll', 'renew', 'renew']);
+        expect(exchanges.last['operation']['op_id'],
+            isNot(exchanges[1]['operation']['op_id']));
+        expect(coordinator.canConsent, false);
+      });
+    }
+  }
+
+  test(
+      'interrupted personal renewal after restoration needs fresh browser reauth',
+      () async {
+    await personal();
+    final first = await require();
+    time += 3600;
+    respond = (_) => throw TimeoutException('lost renewal');
+    await expectLater(require(), failed);
+    generation += 2;
+    await restart();
+    respond = null;
+    await expectLater(coordinator.verifyAgain(), failed);
+    expect(coordinator.needsRecovery, false);
+    expect(coordinator.status, AuthStatus.signInRequired);
+    await expectLater(require(), failed);
+    await coordinator.beginConsent(AuthPurpose.portalReauth);
+    expect(starts.last['approval_id'], approval);
+    await callback();
+    final fresh = await require();
+    expect(fresh.generation, 3);
+    expect(fresh.keyAlias, first.keyAlias);
+  });
+
+  test(
+      'restoration cannot discard an uncertain replacement or transfer ownership',
+      () async {
+    await personal();
+    final previous = approval;
+    await signIn(2);
+    approval = b(16);
+    await coordinator.beginConsent(AuthPurpose.portalReplace,
+        confirmedReplacement: true);
+    respond = (_) => throw TimeoutException('lost switch');
+    await callback();
+    generation += 2;
+    time += 130;
+    await restart();
+    respond = null;
+    await expectLater(coordinator.verifyAgain(), failed);
+    expect(coordinator.needsRecovery, true);
+    expect(store.state!.approvalId, previous);
+    expect(coordinator.canConsent, false);
+    expect(exchanges.last['purpose'], 'portal_replace');
+  });
+
+  testWidgets(
+      'unknown original owner permits confirmed replacement with the current account',
+      (tester) async {
+    final app = (await tester.runAsync(() async {
+      await signIn(1, profile: false);
+      await personal();
+      await signIn(2);
+      return provider((_, __, ___, ____) async => fail('no drive'));
+    }))!;
+    await tester.pumpWidget(ChangeNotifierProvider.value(
+        value: app, child: const MaterialApp(home: AccountSettingsPage())));
+    await tester.pumpAndSettle();
+    final change = find.text('Change upload account to @second');
+    expect(change, findsOneWidget);
+    expect(find.text('Sign back in for uploads'), findsOneWidget);
+    await tester.ensureVisible(change);
+    await tester.tap(change);
+    await tester.pumpAndSettle();
+    expect(find.text('Replace and continue'), findsOneWidget);
+    expect(starts.length, 1);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      approval = b(28);
+      await coordinator.beginConsent(AuthPurpose.portalReplace,
+          confirmedReplacement: true);
+      await callback();
+      expect((await require()).credentials.approvalId, approval);
+      expect(coordinator.accountName, 'second');
+    });
+  });
+
+  testWidgets('stale cached owner cannot hide the authenticated owner return',
+      (tester) async {
+    final app = (await tester.runAsync(() async {
+      await signIn(1, profile: false);
+      portal.hydrateAccount(const PortalAccount(
+          id: 2, username: 'second', displayName: 'Unrelated cache'));
+      await personal();
+      await signIn(1);
+      await restart();
+      return provider((_, __, ___, ____) async => fail('no drive'));
+    }))!;
+    await tester.pumpWidget(ChangeNotifierProvider.value(
+        value: app, child: const MaterialApp(home: AccountSettingsPage())));
+    await tester.pumpAndSettle();
+    expect(find.text('Sign back in for uploads'), findsOneWidget);
+    expect(find.text('Personal uploads with @second'), findsNothing);
+    await tester.runAsync(() async {
+      await coordinator.beginConsent(AuthPurpose.portalReauth);
+      await callback();
+      expect((await require()).credentials.approvalId, approval);
+      expect(coordinator.accountName, 'first');
+    });
+  });
+
+  testWidgets(
+      'missing current profile with a stale name offers both explicit browser paths',
+      (tester) async {
+    final app = (await tester.runAsync(() async {
+      await personal();
+      await signIn(2, profile: false);
+      portal.hydrateAccount(
+          const PortalAccount(id: 1, username: 'first', displayName: 'Stale'));
+      return provider((_, __, ___, ____) async => fail('no drive'));
+    }))!;
+    await tester.pumpWidget(ChangeNotifierProvider.value(
+        value: app, child: const MaterialApp(home: AccountSettingsPage())));
+    await tester.pumpAndSettle();
+    expect(find.text('Sign back in for uploads'), findsOneWidget);
+    final change = find.text('Change upload account');
+    expect(change, findsOneWidget);
+    await tester.ensureVisible(change);
+    await tester.tap(change);
+    await tester.pumpAndSettle();
+    expect(find.text('Replace and continue'), findsOneWidget);
+    expect(find.textContaining('your signed-in account will replace'),
+        findsOneWidget);
+    expect(starts.length, 1);
   });
 
   testWidgets('a suspended owner can explicitly reauthenticate after review',

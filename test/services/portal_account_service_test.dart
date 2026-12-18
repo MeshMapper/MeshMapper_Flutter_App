@@ -77,6 +77,40 @@ void main() {
     });
   });
 
+  group('upload account identity', () {
+    test('display cache cannot identify a restored token or override me', () async {
+      store.token = 'a' * 64;
+      final service = buildService(recordingClient((_) => http.Response(tokenBody(), 200)));
+      await service.init();
+      const profile = PortalAccount(id: 88, username: 'cached', displayName: 'Cached');
+      service.hydrateAccount(profile);
+      expect(service.uploadAccount, isNull);
+      expect(await service.refreshMe(), isTrue);
+      service.hydrateAccount(profile);
+      expect(service.uploadAccount?.id, 7);
+      await service.reloadForServer();
+      expect(service.uploadAccount, isNull);
+    });
+
+    test('an earlier me response cannot identify a replaced token', () async {
+      store.token = 'a' * 64;
+      final started = Completer<void>();
+      final answer = Completer<http.Response>();
+      final service = buildService(MockClient((_) async {
+        started.complete();
+        return answer.future;
+      }));
+      await service.init();
+      final refresh = service.refreshMe();
+      await started.future;
+      store.token = 'b' * 64;
+      await service.init();
+      answer.complete(http.Response(tokenBody(), 200));
+      expect(await refresh, isFalse);
+      expect(service.uploadAccount, isNull);
+    });
+  });
+
   group('beginSignIn', () {
     test('persists a pending pair and opens the browser', () async {
       Uri? opened;

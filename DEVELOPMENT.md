@@ -1305,10 +1305,12 @@ to submit. A password change or restoration requires a fresh same-account
 browser flow. Changing accounts requires explicit replacement confirmation.
 A pending application can be checked with the same key. No sign-in or approval
 automatically submits a saved drive. A rejected browser code leaves the
-confirmed account intact. The saved numeric owner ID guides the account
-controls, while the server checks ownership. A suspended owner can retry
-the same-account authorization after review. A different account can only
-request a replacement through a separate confirmation.
+confirmed account intact. Only a token exchange or a successful `me` response
+for the current login identifies the signed-in account. Treat a missing
+profile and earlier cached owner IDs as unknown. In that case offer both
+same-account authorization and a separate, confirmed replacement when
+eligible. The server checks ownership and consent in both cases. A suspended
+owner can retry same-account authorization after review.
 
 The v1 record's optional `journal` saves the in-flight challenge, bounded exact
 exchange envelope, retry deadline and application metadata alongside both key
@@ -1328,8 +1330,12 @@ rejection. Retrying invalid platform proof must use that same method.
 Always call `requireGrant` for the requested scope. Heartbeat and batch sends
 share a renewal with manual retry for the same server, authority epoch and
 credential generation. Check each requested scope separately. Both grant
-expiry and evidence expiry bound the result. Renewal leaves
-the live session, counter and transmit expiry unchanged. Pass the exact grant
+expiry and evidence expiry bound the result. Renewal leaves the live session,
+counter and transmit expiry unchanged. If a recovery challenge reports a
+newer generation for an interrupted ordinary renewal, invalidate the old
+authority and discard only that renewal. Require explicit fresh proof with
+the retained key. Personal access needs fresh browser authorization. Never
+apply this shortcut to a key change or an account replacement. Pass the exact grant
 to `handleStatus` so a late refusal cannot evict its successor. Respect retry
 delays. A revoked installation stays paused until explicit retry after review.
 Hard denials invalidate the authority epoch immediately. A radio refusal
@@ -1379,10 +1385,12 @@ Use the proposed key to recover a committed rotation, even if the previous
 key was lost. Only a lost unsupported decision can be recovered with the
 previous key. A platform or network error never authorizes portal fallback.
 When an advanced generation and stale trust context prevent recovery of
-that decision, honor the retry delay. After challenge expiry an explicit
-retry can sign fresh evidence with the retained current key and a new
-proposal. Keep the prior operation, alias and native signing witness until
-the outcome is known, including across repeated attempts.
+that decision, honor the retry delay. The newer generation invalidates the
+old challenge. An explicit retry from the outage prompt or Account can sign
+fresh evidence with the retained current key and a new proposal. Keep the
+prior operation, alias and native signing witness until the outcome is known.
+A fresh authenticated unsupported decision resolves both proposals and
+permits a separate personal application. An outage alone never permits one.
 
 Commit the new current alias and generation only after server confirmation.
 Retired aliases may resume a saved opening and finalize that recording.

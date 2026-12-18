@@ -75,4 +75,20 @@ void main() {
     expect(find.text('Account settings'), findsNothing);
     expect(find.text('Retry verification'), findsNothing);
   });
+
+  testWidgets(
+      'driver can explicitly retry an outage without opening account settings',
+      (tester) async {
+    final key = GlobalKey<NavigatorState>();
+    await tester
+        .pumpWidget(MaterialApp(navigatorKey: key, home: const Scaffold()));
+    final result = showVerificationDialog(
+        key.currentState!.overlay!.context, unavailable,
+        allowOffline: true, account: () => fail('automatic account fallback'));
+    await tester.pumpAndSettle();
+    expect(find.text('Account settings'), findsNothing);
+    await tester.tap(find.text('Retry verification'));
+    await tester.pumpAndSettle();
+    expect(await result, StartChoice.retry);
+  });
 }

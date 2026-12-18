@@ -359,8 +359,9 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
       GrantCoordinator access) {
     final status = access.status;
     final name = access.accountName;
-    final user = appState.portalAccount?.username;
-    final userId = appState.portalAccount?.id;
+    final user = access.portal.uploadAccount?.username;
+    final userId = access.portal.uploadAccount?.id;
+    final login = access.portal.uploadSession;
     final enabled = !access.busy && !appState.isSwitchingServer &&
         !appState.verifying && !appState.isConnecting;
     final active = access.hasApplication;
@@ -368,7 +369,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
     final paused = access.needsRecovery || status != null;
     final showConsent = access.canConsent;
     final canReturn = personal && active && !access.needsRecovery &&
-        access.sameAccount && !showConsent &&
+        access.sameAccount != false && !showConsent &&
         (status == AuthStatus.signInRequired ||
             status == AuthStatus.accountSuspended || status == AuthStatus.installRevoked);
     final mayChange = enabled && !appState.isConnected &&
@@ -423,8 +424,8 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
             ],
           ));
       if (confirmed != true || !context.mounted || appState.grants != access ||
-          appState.portalAccount?.username != user || appState.portalAccount?.id != userId ||
-          appState.isSwitchingServer ||
+          access.portal.uploadSession != login || access.portal.uploadAccount?.id != userId ||
+          access.portal.uploadAccount?.username != user || appState.isSwitchingServer ||
           appState.isConnected || appState.isConnecting || appState.verifying ||
           appState.isUploadingOfflineSession) {
         return;
@@ -469,9 +470,9 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
               child: const Text('Sign back in for uploads')),
         if (personal && active && !access.needsRecovery && appState.isPortalLoggedIn &&
             (status == null || status == AuthStatus.signInRequired || status == AuthStatus.approvalPending) &&
-            user != null && !access.sameAccount)
+            access.sameAccount != true)
           TextButton(onPressed: mayChange ? () => confirm(AuthPurpose.portalReplace) : null,
-              child: Text('Change upload account to @$user')),
+              child: Text(user == null ? 'Change upload account' : 'Change upload account to @$user')),
         if (personal && access.enrolled && active && !paused) ...[
           TextButton(onPressed: mayChange ? () => confirm(AuthPurpose.rotate) : null,
               child: const Text('Rotate installation key')),

@@ -35,6 +35,13 @@ class Grant {
 typedef VerificationPrompt = Future<StartChoice?> Function(
     GrantFailure failure);
 
+/// A renewal cannot change the key or owner. When its generation has
+/// been superseded only a fresh, explicit authentication may continue.
+class _SupersededRenewal extends GrantFailure {
+  const _SupersededRenewal(super.status, this.epoch);
+  final int epoch;
+}
+
 /// Owns exactly one store handle for one selection of a server. It has
 /// no authority to start drives, update transmit clocks or drain queues.
 class GrantCoordinator extends ChangeNotifier {
@@ -94,11 +101,17 @@ class GrantCoordinator extends ChangeNotifier {
       _journal['pair'] != null &&
       _journal['code'] == null &&
       _journal['envelope'] == null;
-  String? get accountName => _journal['account'] as String?;
-  bool get sameAccount {
-    final owner = _journal['ownerId'];
-    final signedIn = portal.account;
-    return owner == null || signedIn == null || owner == signedIn.id;
+  String? get accountName => _journal['confirmedOwnerId'] == null
+      ? null
+      : _journal['account'] as String?;
+
+  /// Unknown is not evidence for either operation. Keep both explicit
+  /// browser choices available. The server always checks actual ownership.
+  bool? get sameAccount {
+    if (_sessionMatches) return true;
+    final owner = _journal['confirmedOwnerId'];
+    final signedIn = portal.uploadAccount;
+    return owner == null || signedIn == null ? null : owner == signedIn.id;
   }
 
   bool get hasApplication =>
@@ -245,7 +258,7 @@ class GrantCoordinator extends ChangeNotifier {
         for (final key in [
           'session',
           'account',
-          'ownerId',
+          'confirmedOwnerId',
           'retryUpgrade',
           'hold',
           'due',
@@ -291,7 +304,15 @@ class GrantCoordinator extends ChangeNotifier {
         if (_renewing == identity) _renewal = null;
       });
     }
-    final grant = await _renewal!;
+    final Grant grant;
+    try {
+      grant = await _renewal!;
+    } on _SupersededRenewal catch (failure) {
+      if (!manual || personal || !current || _epoch != failure.epoch) rethrow;
+      // The user already requested fresh proof. Join the new authority's
+      // flight instead of requiring a second tap for the same decision.
+      return _refresh(scope, manual: true);
+    }
     if (!usable(grant) || !grant.scopes.contains(scope)) throw invalidProof;
     return grant;
   }
@@ -339,7 +360,7 @@ class GrantCoordinator extends ChangeNotifier {
         if (!current() || _closed) return null;
         if (choice == StartChoice.offline && allowOffline) return choice;
         if (choice != StartChoice.retry || retryAfter != null) return null;
-        manual = !busy && _hold != null;
+        manual = true;
       }
     }
     return null;
@@ -383,9 +404,7 @@ class GrantCoordinator extends ChangeNotifier {
       }
     }
     if (_state?.pendingOperation != null) {
-      if (manual &&
-          _journal['staleDenial'] == 1 &&
-          _original!.expiresAt <= _seconds) {
+      if (manual && _journal['staleDenial'] == 1) {
         return _reverifyAndroid(epoch);
       }
       if (_state!.pendingOperation!.purpose == AuthPurpose.firstBinding) {
@@ -490,7 +509,7 @@ class GrantCoordinator extends ChangeNotifier {
                     (_hold == AuthStatus.installRevoked ||
                             _hold == AuthStatus.accountSuspended) &&
                         !returning ||
-                    (returning || rotating) && !sameAccount)) {
+                    (returning || rotating) && sameAccount == false)) {
           throw invalidProof;
         }
         final fresh = initial && !enrolled && !personal;
@@ -544,9 +563,9 @@ class GrantCoordinator extends ChangeNotifier {
               'method': AuthProvider.portal.wire,
               'pair': jsonEncode(pair.toJson()),
               'pendingSession': session,
-              if (portal.account case final account?) ...{
+              if (portal.uploadAccount case final account?) ...{
                 'applicant': account.username,
-                'applicantId': account.id,
+                'confirmedApplicantId': account.id,
               },
               if (started.proposal != null) 'proposal': started.proposal!,
             }));
@@ -715,6 +734,8 @@ class GrantCoordinator extends ChangeNotifier {
     try {
       issued =
           recovering ? await _recover(epoch, op) : await _prepare(epoch, op);
+    } on _SupersededRenewal {
+      rethrow;
     } on GrantFailure catch (failure) {
       if (current && _epoch != epoch && _event == failure.status) rethrow;
       _check(epoch);
@@ -766,7 +787,10 @@ class GrantCoordinator extends ChangeNotifier {
           // Keep the confirmed owner and original eligibility, never the
           // tentative account or an installation-wide proof failure.
           await _save(epoch, state.checkpoint(journal: journal));
-        } else if (_journal['retainedRotation'] != null) {
+        } else if (!unsupported && _journal['retainedRotation'] != null) {
+          // A fresh authenticated unsupported decision settles K1 and
+          // supersedes the original denial. Only unresolved failures need
+          // the older proposal and its native recovery witness.
           final nextEpoch = _invalidate(hold);
           await _restoreRotation(nextEpoch, hold: hold);
         } else {
@@ -806,8 +830,21 @@ class GrantCoordinator extends ChangeNotifier {
       AuthGrant? grant}) async {
     final state = _state!;
     final session = state.journal['pendingSession'] ?? state.journal['session'];
-    final account = state.journal['applicant'] ?? state.journal['account'];
-    final owner = state.journal['applicantId'] ?? state.journal['ownerId'];
+    final changesOwner =
+        state.pendingOperation?.purpose == AuthPurpose.portalReplace ||
+            state.pendingOperation?.purpose == AuthPurpose.portalConsent;
+    final profile =
+        session == portal.uploadSession ? portal.uploadAccount : null;
+    final applicant = state.journal['confirmedApplicantId'];
+    final owner = profile?.id ??
+        applicant ??
+        (changesOwner ? null : state.journal['confirmedOwnerId']);
+    final account = profile?.username ??
+        (applicant != null
+            ? state.journal['applicant']
+            : changesOwner
+                ? null
+                : accountName);
     final signedOut =
         reauth || session == null || portal.uploadSession != session;
     await _save(
@@ -824,7 +861,7 @@ class GrantCoordinator extends ChangeNotifier {
           appleKeyId: state.appleKeyId,
           journal: {
             if (account != null) 'account': account,
-            if (owner != null) 'ownerId': owner,
+            if (owner != null) 'confirmedOwnerId': owner,
             if (!signedOut) 'session': session,
             if (signedOut)
               'hold': AuthStatus.signInRequired.name
@@ -964,8 +1001,9 @@ class GrantCoordinator extends ChangeNotifier {
   }
 
   /// The server may no longer be able to reproduce a previously signed
-  /// unsupported decision after the trust snapshot changes. Once the
-  /// original challenge expires, a user can present new evidence under K1.
+  /// unsupported decision after the trust snapshot changes. The observed
+  /// generation advance invalidates the old challenge. After backoff a
+  /// user can explicitly present new evidence under K1.
   /// Keep the old operation and K2 until a signed result confirms the owner.
   Future<Grant> _reverifyAndroid(int epoch) async {
     final state = _state!;
@@ -1037,6 +1075,25 @@ class GrantCoordinator extends ChangeNotifier {
         // A refused challenge is not a negative authenticated lookup.
         if (failure.status == AuthStatus.proofInvalid) throw unavailable;
         rethrow;
+      }
+      if (original.purpose == AuthPurpose.renew &&
+          c.generation > saved.generation) {
+        // Revoke and restore advance the generation without changing K.
+        // A renewal has no proposed key or owner to reconcile. Discard
+        // only that envelope and never adopt a challenge's generation.
+        final state = _state!;
+        final pause = _hold ??
+            (personal
+                ? AuthStatus.signInRequired
+                : AuthStatus.verificationUnavailable);
+        final next = _invalidate(pause);
+        await _save(
+            next,
+            state.checkpoint(journal: {
+              ..._confirmed(state),
+              'hold': pause.name,
+            }));
+        throw _SupersededRenewal(pause, next);
       }
       final changes = {
         AuthPurpose.rotate,
