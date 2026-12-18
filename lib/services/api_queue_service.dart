@@ -8,6 +8,7 @@ import '../utils/debug_logger_io.dart';
 import '../utils/public_key.dart';
 import 'api_service.dart';
 import 'app_auth/live_queue_transfers.dart';
+import 'app_auth/live_batch_journal.dart';
 import 'offline_session_service.dart';
 import 'custom_api_service.dart';
 import 'network_state_service.dart';
@@ -311,6 +312,15 @@ class ApiQueueService {
 
   // Offline mode
   bool offlineMode = false;
+  Future<void> Function()? onOfflineRow;
+  OfflineSessionService? recordings;
+
+  Future<void> _record(ApiQueueItem item) async {
+    final row = item.recordingRow();
+    if (row == null) return;
+    _offlinePings.add(row);
+    await onOfflineRow?.call();
+  }
   final List<Map<String, dynamic>> _offlinePings = [];
 
   /// Airborne block for Offline Mode. While set, accepted fixes are NOT
@@ -454,25 +464,14 @@ class ApiQueueService {
       _startBatchTimer();
       return;
     }
-    // Open Hive box with timeout and recovery
+    // Released browser rows have neither an owner nor a destination.
+    // Leave them in place. An unrelated connection cannot adopt them.
     _box = await _openBoxSafely();
-
-    // ALWAYS START FRESH - clear any leftover pings from previous sessions
-    // Pings without a valid session cannot be uploaded, so delete them
-    _bumpGeneration();
-    try {
-      if (_box != null && _box!.isNotEmpty) {
-        debugLog(
-            '[API QUEUE] Clearing ${_box!.length} stale items from previous session');
-        await _box!.clear();
-      }
-    } catch (e) {
-      debugError('[API QUEUE] Failed to clear stale items: $e - recovering');
-      await _recoverBox();
+    if (_box?.isNotEmpty == true) {
+      _box = null;
+      onPersistenceError?.call(
+          'An older queue has no saved radio identity. Kept for local recovery.');
     }
-    _memoryQueue.clear();
-    _rxBuffer.clear();
-    _offlinePings.clear();
 
     // Start batch timer
     debugLog('[API QUEUE] Starting batch timer...');
@@ -496,6 +495,7 @@ class ApiQueueService {
       await _discarding;
       await _transfers.recover(destination);
       destination.transfersReconciled();
+      if (_batch?.items?.any((item) => !item.isInBox) == true) _batch = null;
       _transferReadFailed = false;
     } catch (_) {
       _transferReadFailed = true;
@@ -537,10 +537,10 @@ class ApiQueueService {
       if (_owner != owner || _session != id || _terminal) {
         throw const OfflineSaveException();
       }
-      final rows = orderDiscBeforeScopes(source.values
-          .where((row) => !row.hasWireTag)
-          .map((row) => row.toApiJson())
-          .toList());
+      final rows = [
+        for (final item in source.values)
+          if (item.recordingRow() case final row?) row
+      ];
       await _transfers.stage(
           owner,
           id,
@@ -557,6 +557,7 @@ class ApiQueueService {
           },
           destination);
       onQueueUpdated?.call(queueSize);
+      _batch = null;
       return rows.length;
     } finally {
       _transferring = false;
@@ -607,6 +608,7 @@ class ApiQueueService {
     }
   }
 
+  LiveBatchJournal? _batch;
   String? _owner;
   String? _session;
 
@@ -614,7 +616,8 @@ class ApiQueueService {
   /// legacy box untouched. A replacement session under this same owner may
   /// carry untagged work, never a prior transmission.
   Future<void> _bindDrive(
-      String owner, String id, bool Function() current) async {
+      String owner, String id, bool Function() current,
+      Map<String, dynamic> metadata) async {
     await _discarding;
     await _transfers.checkAvailable(owner);
     if (_transferring) throw const OfflineSaveException();
@@ -630,6 +633,13 @@ class ApiQueueService {
       _deferredTag = null;
       _bumpGeneration();
     }
+    if (recordings?.signed == true) {
+      await _transfers.bind(owner, id, metadata, box, recordings!, current);
+    }
+    final batch = LiveBatchJournal(owner, id, box);
+    await batch.recover();
+    if (!current()) throw const OfflineSaveException();
+    _batch = batch;
     for (final item in box.values.where((i) => i.hasWireTag).toList()) {
       if (item.key != '$id#${item.pingCounter}') {
         if (!current()) throw StateError('Session changed');
@@ -707,43 +717,14 @@ class ApiQueueService {
 
     try {
       // First attempt with timeout
-      final box = await Hive.openBox<ApiQueueItem>(_boxName).timeout(timeout);
+      final box =
+          await Hive.openBox<ApiQueueItem>(_boxName, crashRecovery: false)
+              .timeout(timeout);
       debugLog('[API QUEUE] Hive box "$_boxName" opened successfully');
       return box;
-    } on TimeoutException {
-      debugError(
-          '[API QUEUE] Hive box "$_boxName" open timed out after ${timeout.inSeconds}s - attempting recovery');
-      return _attemptRecovery(timeout);
-    } catch (e) {
-      debugError(
-          '[API QUEUE] Hive box "$_boxName" failed to open: $e - attempting recovery');
-      return _attemptRecovery(timeout);
-    }
-  }
-
-  /// Attempt to recover from Hive corruption by deleting and recreating the box
-  Future<Box<ApiQueueItem>?> _attemptRecovery(Duration timeout) async {
-    try {
-      // Delete the corrupted box
-      debugLog('[API QUEUE] Deleting corrupted box "$_boxName"...');
-      await Hive.deleteBoxFromDisk(_boxName);
-      debugLog('[API QUEUE] Corrupted box deleted, retrying open...');
-
-      // Notify user that cleanup happened
-      onStorageCleanup?.call('Queue storage was corrupted and has been reset');
-
-      // Retry opening
-      final box = await Hive.openBox<ApiQueueItem>(_boxName).timeout(timeout);
-      debugLog('[API QUEUE] Hive box "$_boxName" opened after recovery');
-      return box;
-    } catch (e) {
-      debugError(
-          '[API QUEUE] Recovery failed for "$_boxName": $e - operating without persistence');
-
-      // Notify user of persistence failure
+    } catch (_) {
       onPersistenceError?.call(
-          'Queue storage unavailable - pings will not persist if app closes');
-
+          'Queue storage unavailable. Older data kept for local recovery.');
       return null;
     }
   }
@@ -757,7 +738,7 @@ class ApiQueueService {
 
   /// Recover from runtime Hive corruption by closing, deleting, and reopening the box
   Future<void> _recoverBox() async {
-    if (_owner != null) {
+    if (_apiService.installation != null) {
       onPersistenceError?.call('Drive storage unavailable. Keep the app open.');
       return;
     }
@@ -892,7 +873,7 @@ class ApiQueueService {
     // In offline mode, accumulate to offline pings list instead of queue
     if (offlineMode) {
       if (_dropOfflineRowIfPaused()) return;
-      _offlinePings.add(item.toApiJson());
+      await _record(item);
       debugLog('[API QUEUE] TX enqueued (offline): $heardRepeats');
       return;
     }
@@ -944,7 +925,20 @@ class ApiQueueService {
     // In offline mode, accumulate to offline pings list instead of queue
     if (offlineMode) {
       if (_dropOfflineRowIfPaused()) return;
-      _offlinePings.add(item.toApiJson());
+      await _record(item);
+      return;
+    }
+
+    if (_owner != null) {
+      // A signed queue is also the restart checkpoint. Keep the original
+      // capture order and do not strand a lone RX in the batching buffer.
+      if (!await _safeWrite((box) async {
+        await box.add(item);
+        await box.flush();
+      })) {
+        if (!item.isInBox) _memoryQueue.add(item);
+      }
+      onQueueUpdated?.call(queueSize);
       return;
     }
 
@@ -1004,7 +998,7 @@ class ApiQueueService {
     // In offline mode, accumulate to offline pings list instead of queue
     if (offlineMode) {
       if (_dropOfflineRowIfPaused()) return;
-      _offlinePings.add(item.toApiJson());
+      await _record(item);
       debugLog('[API QUEUE] DISC enqueued (offline): $repeaterId');
       return;
     }
@@ -1060,7 +1054,7 @@ class ApiQueueService {
     // In offline mode, accumulate to offline pings list instead of queue
     if (offlineMode) {
       if (_dropOfflineRowIfPaused()) return;
-      _offlinePings.add(item.toApiJson());
+      await _record(item);
       debugLog('[API QUEUE] TRACE enqueued (offline): $repeaterId');
       return;
     }
@@ -1108,7 +1102,7 @@ class ApiQueueService {
     // In offline mode, accumulate to offline pings list instead of queue
     if (offlineMode) {
       if (_dropOfflineRowIfPaused()) return;
-      _offlinePings.add(item.toApiJson());
+      await _record(item);
       debugLog('[API QUEUE] DISC drop enqueued (offline)');
       return;
     }
@@ -1149,7 +1143,7 @@ class ApiQueueService {
     // In offline mode, accumulate to offline pings list instead of queue
     if (offlineMode) {
       if (_dropOfflineRowIfPaused()) return;
-      _offlinePings.add(item.toApiJson());
+      await _record(item);
       debugLog('[API QUEUE] DEFER ($held) enqueued (offline)');
       return;
     }
@@ -1262,7 +1256,7 @@ class ApiQueueService {
             '[API QUEUE] ${item.type} dropped: queue or session changed');
         return false;
       }
-      _offlinePings.add(item.toApiJson());
+      await _record(item);
       debugLog('[API QUEUE] ${item.type} enqueued (offline)');
       return true;
     }
@@ -1449,7 +1443,7 @@ class ApiQueueService {
 
   Future<void> _dropDisallowedItems(
       String type, bool Function()? allowedGetter, String why) async {
-    if (allowedGetter?.call() != false) return;
+    if (_owner != null || allowedGetter?.call() != false) return;
 
     final hiveItems = _safeRead(
       (box) => box.values.where((i) => i.type == type).toList(),
@@ -1484,7 +1478,12 @@ class ApiQueueService {
     bool silentWhenEmpty = false,
     bool prioritizePings = false,
   }) async {
-    if (_terminal || _transferring || _transfers.holds(_owner)) return;
+    if (_terminal ||
+        _transferring ||
+        _transfers.holds(_owner) ||
+        _owner != null && _batch == null) {
+      return;
+    }
     final revision = _uploadRevision;
     if (_owner != null &&
         (_apiService.driveOwner != _owner ||
@@ -1524,6 +1523,13 @@ class ApiQueueService {
         return;
       }
 
+      if (_owner != null && _memoryQueue.isNotEmpty) {
+        for (final item in _memoryQueue.toList()) {
+          await _box!.add(item);
+          _memoryQueue.remove(item);
+        }
+      }
+      if (generation != _generation || revision != _uploadRevision) return;
       // Collect every eligible item from both Hive and memory queue, in the
       // existing order (Hive before memory), uncapped: the SCOPES dependency
       // filter below decides what fills the batch, not this read, or a run
@@ -1578,7 +1584,14 @@ class ApiQueueService {
       final sendAdverts = pingsReady.isEmpty ||
           (!prioritizePings && adverts.isNotEmpty &&
               eligible.indexOf(adverts.first) < eligible.indexOf(pingsReady.first));
-      final items = sendAdverts ? adverts : pingsReady;
+      final batch = _batch;
+      final items = batch?.items ?? (sendAdverts ? adverts : pingsReady);
+      if (batch != null &&
+          items.any((item) =>
+              item.type == 'SCOPES' && scopesBlocked ||
+              item.type == 'ADVERT' && advertsBlocked)) {
+        return;
+      }
       if (items.isEmpty) {
         debugLog('[API QUEUE] Upload skipped: no items ready for upload');
         return;
@@ -1610,7 +1623,29 @@ class ApiQueueService {
 
       // Attempt upload
       if (revision != _uploadRevision) return;
-      final result = await _apiService.uploadBatch(pings);
+      if (batch != null) {
+        if (memoryItems.isNotEmpty) return;
+        _apiService.freezeBatch = (body) async {
+          if (revision != _uploadRevision ||
+              generation != _generation ||
+              batch != _batch) {
+            throw const OfflineSaveException();
+          }
+          final frozen = await batch.freeze(body, items);
+          if (revision != _uploadRevision ||
+              generation != _generation ||
+              batch != _batch) {
+            throw const OfflineSaveException();
+          }
+          return frozen;
+        };
+      }
+      final UploadResult result;
+      try {
+        result = await _apiService.uploadBatch(pings);
+      } finally {
+        _apiService.freezeBatch = null;
+      }
       if (revision != _uploadRevision) return;
       // Disconnect or Offline Mode may have saved and cleared this queue
       // while the HTTP request was still in flight.
@@ -1633,11 +1668,14 @@ class ApiQueueService {
         // A partial receipt gives a count but no identities. Never guess
         // which tagged items to forward or use for the local map refresh.
         if (rejected > 0) sentItems.removeWhere((item) => item.hasWireTag);
-        // Remove successful Hive items
-        for (final item in hiveItems) {
-          try {
-            await item.delete();
-          } catch (_) {}
+        if (batch != null) {
+          await batch.acknowledge();
+        } else {
+          for (final item in hiveItems) {
+            try {
+              await item.delete();
+            } catch (_) {}
+          }
         }
         // Remove successful memory items
         for (final item in memoryItems) {
@@ -1656,7 +1694,7 @@ class ApiQueueService {
                   ? withoutScopesItems(forwardable)
                   : forwardable);
         }
-      } else if (result == UploadResult.nonRetryable) {
+      } else if (result == UploadResult.nonRetryable && batch == null) {
         // Data is permanently invalid — discard
         for (final item in hiveItems) {
           try {
@@ -1697,7 +1735,8 @@ class ApiQueueService {
 
       onQueueUpdated?.call(queueSize);
     } catch (e) {
-      debugError('[API QUEUE] Upload exception: $e');
+      if (_owner != null) _apiService.onDriveStorageError?.call();
+      debugError('[API QUEUE] Upload exception: ${e.runtimeType}');
       // Retry later
     } finally {
       _isUploading = false;
@@ -2045,8 +2084,10 @@ class ApiQueueService {
     // batch's DISC-heard keys before it checks any SCOPES in it, and this
     // snapshot becomes a fresh offline session that re-uploads in chunks.
     return (
-      pending: orderDiscBeforeScopes(
-          deliverable.map((item) => item.toApiJson()).toList()),
+      pending: _owner != null
+          ? deliverable.map((item) => item.toApiJson()).toList()
+          : orderDiscBeforeScopes(
+              deliverable.map((item) => item.toApiJson()).toList()),
       tagged: skipped,
     );
   }

@@ -648,7 +648,9 @@ class ApiService {
   String? get driveOwner => _owner;
   String? get driveRadio => _radio;
 
-  Future<void> Function(String owner, String id, bool Function() current)?
+  Future<Map<String, dynamic>> Function(Map<String, dynamic>)? freezeBatch;
+  Future<void> Function(String owner, String id, bool Function() current,
+      Map<String, dynamic> metadata)?
       bindDrive;
   void Function()? onTransmitChanged;
   void Function()? onDriveStorageError;
@@ -845,7 +847,7 @@ class ApiService {
       }
       throw unavailable;
     }
-    final refill = _tagsOffered && !listeningOnly && reservations.low
+    var refill = _tagsOffered && !listeningOnly && reservations.low
         ? await reservations.refill(id)
         : null;
     String? operation;
@@ -864,6 +866,12 @@ class ApiService {
         payload['batch_id'] = operation;
       }
       if (refill != null) payload['refill'] = refill;
+      if (payload['action'] == 'batch' && freezeBatch != null) {
+        payload = await freezeBatch!(payload);
+        if (!current()) throw unavailable;
+        operation = payload['batch_id'];
+        refill = payload['refill'];
+      }
     }
     final sent = _elapsed();
     final http.Response response;
@@ -1339,7 +1347,15 @@ class ApiService {
               await reservations.admit(owner, newSessionId, data,
                   current: valid);
               if (!valid()) throw unavailable;
-              await bindDrive?.call(owner, newSessionId, valid);
+              await bindDrive?.call(owner, newSessionId, valid, {
+                'devicePublicKey': radio,
+                'deviceName': who,
+                'deviceModel': model,
+                'powerLevel': power,
+                'contactUri': contactUri,
+                'appVersion': appVersion ?? AppConstants.appVersion,
+                'radioConfig': radioFreq,
+              });
               if (!valid()) throw unavailable;
             } on GrantFailure {
               rethrow;
@@ -2600,6 +2616,12 @@ class ApiService {
       if (result['success'] == true) {
         if (_retryAdverts(result, pings)) return UploadResult.retryable;
         if (installation != null) {
+          if (freezeBatch != null &&
+              (result['expires_at'] is! int ||
+                  result['tx_allowed'] is! bool ||
+                  result['rejected'] is! int)) {
+            return UploadResult.held;
+          }
           final rejected = result['rejected'] ?? 0;
           final tagged = pings.where((p) => p['wire_tag'] != null).length;
           if (rejected is! int ||

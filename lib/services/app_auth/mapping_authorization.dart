@@ -55,9 +55,11 @@ class MappingAuthorization {
   }
 
   Future<http.Response> post(String route, Map<String, dynamic> body,
-      {bool Function()? stillCurrent, String? operationId}) async {
+      {bool Function()? stillCurrent,
+      String? operationId,
+      bool Function(Map<String, Object?>)? acceptSession}) async {
     try {
-      return await _post(route, body, stillCurrent, operationId);
+      return await _post(route, body, stillCurrent, operationId, acceptSession);
     } on GrantFailure {
       rethrow;
     } catch (_) {
@@ -67,7 +69,8 @@ class MappingAuthorization {
   }
 
   Future<http.Response> _post(String route, Map<String, dynamic> body,
-      bool Function()? stillCurrent, String? operationId) async {
+      bool Function()? stillCurrent, String? operationId,
+      bool Function(Map<String, Object?>)? acceptSession) async {
     final auth = _current();
     final send = _send;
     if (auth == null || send == null || body.containsKey('key')) {
@@ -107,8 +110,8 @@ class MappingAuthorization {
           if (session != null) {
             _sessions.remove(session);
             _admitted.remove(session);
-          }
-          if (result['session_id'] case final String issued) {
+          } else if (result['session_id'] case final String issued) {
+            if (acceptSession?.call(result) == false) return response;
             _sessions[issued] = owner;
             _admitted[issued] = grant;
           }

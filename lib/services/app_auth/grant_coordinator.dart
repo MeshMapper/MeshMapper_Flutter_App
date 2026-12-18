@@ -14,6 +14,10 @@ import 'enrollment_client.dart';
 import 'models.dart';
 import 'native_keys.dart';
 
+class RecordingKeyUnavailable implements Exception {
+  const RecordingKeyUnavailable();
+}
+
 enum StartChoice { retry, offline, online }
 
 class Grant {
@@ -228,6 +232,8 @@ class GrantCoordinator extends ChangeNotifier {
         final result = await action(epoch);
         _check(epoch);
         return result;
+      } on RecordingKeyUnavailable {
+        rethrow;
       } on NativeKeyException catch (failure) {
         _check(epoch);
         _missing = failure.failure == NativeKeyFailure.missing;
@@ -305,6 +311,65 @@ class GrantCoordinator extends ChangeNotifier {
       throw GrantFailure(AuthStatus.rateLimited, retryAfter: delay);
     }
   }
+
+  int get nowSeconds => _seconds;
+
+  /// Bind under the current installation without replacing a renewal,
+  /// rotation or consent checkpoint. The native peer validates the pending
+  /// operation and the original recording key before signing E.
+  Future<Map<String, dynamic>> bindRecording(Grant grant, String alias,
+          String id, String digest, String thumbprint) =>
+      _exclusive((epoch) async {
+        final state = _state;
+        if (state == null ||
+            !usable(grant) ||
+            state.pendingOperation != null ||
+            !grant.scopes.contains(AuthScope.mapping)) {
+          throw unavailable;
+        }
+        final op = _operation(AuthPurpose.firstBinding, {
+          'recording_id': id,
+          'manifest_hash': digest,
+          'recording_key_thumbprint': thumbprint,
+        });
+        await _save(
+            epoch, state.checkpoint(journal: state.journal, operation: op));
+        try {
+          final challenge = await _client.challenge(op, state.provider,
+              state.installId, state.generation, () => _clock(epoch));
+          _check(epoch);
+          if (challenge.generation != state.generation) throw unavailable;
+          final key =
+              await _keys.readRequestKey(store.audience, state.requestKeyAlias);
+          _check(epoch);
+          final Uint8List signature;
+          try {
+            signature = await _keys.sign(
+                alias, challenge.evidenceBytes(op, key.jwk),
+                purpose: SignaturePurpose.firstBinding);
+          } on NativeKeyException catch (e) {
+            if (e.failure == NativeKeyFailure.missing ||
+                e.failure == NativeKeyFailure.denied) {
+              throw const RecordingKeyUnavailable();
+            }
+            throw unavailable;
+          }
+          _check(epoch);
+          if (!usable(grant) || challenge.expiresAt <= _seconds) {
+            throw unavailable;
+          }
+          return <String, dynamic>{
+            'challenge': challenge.toJson(),
+            'operation': op.toJson(),
+            'request_key_thumbprint': key.jwk.thumbprint,
+            'signature': authBase64Url(signature),
+          };
+        } finally {
+          if (current && _epoch == epoch && _state?.pendingOperation == op) {
+            await _save(epoch, state);
+          }
+        }
+      });
 
   Future<Grant> requireGrant(AuthScope scope) => _refresh(scope, manual: false);
 
@@ -440,9 +505,12 @@ class GrantCoordinator extends ChangeNotifier {
         return _reverifyAndroid(epoch);
       }
       if (_state!.pendingOperation!.purpose == AuthPurpose.firstBinding) {
-        throw unavailable;
+        // No admission can have started until this signing checkpoint
+        // cleared. Any dispatched statement lives with the recording.
+        await _save(epoch, _state!.checkpoint(journal: _journal));
+      } else {
+        return _run(epoch);
       }
-      return _run(epoch);
     }
     if (personal && (!_sessionMatches || !hasApplication) && !rotate ||
         _state == null && personalBuild) {

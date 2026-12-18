@@ -242,7 +242,9 @@ actor InstallationKeys {
           try site.validateOpening(value, local: local, thumbprint: info.thumbprint)
           if let saved { try requireInstallation(saved == hash) }
           else {
-            if !local {
+            if local {
+              try requireInstallation(try current(site)?["install_id"] == nil)
+            } else {
               guard let state = try current(site), state["install_id"] != nil,
                     state["request_key_alias"] as? String == alias else { throw InstallationFailure.denied }
             }
@@ -254,6 +256,9 @@ actor InstallationKeys {
             saved?.installationB64 == value.text("opening_hash", length: 32))
           _ = try value.text("chunks_hash", length: 32)
           _ = try value.number("chunk_count", min: 1, max: 8192)
+          let finalName = "final.\(alias).\(id)"
+          if let prior = try vault.read(finalName) { try requireInstallation(prior == hash) }
+          else { try vault.save(finalName, data: hash, replacing: false) }
         }
       case "enrollment", "rotation_previous", "first_binding":
         try site.validateChallenge(value, now: now())

@@ -564,6 +564,10 @@ class ApiQueueItem extends HiveObject {
   /// cell on the map for a ping that actually got heard.
   bool get hasWireTag => wireTag != null || pingCounter != null;
 
+  /// An on-air tag cannot be replayed against a saved recording. Preserve
+  /// every other observation before applying upload-specific projections.
+  Map<String, dynamic>? recordingRow() => hasWireTag ? null : toApiJson();
+
   /// Calculate next retry delay using exponential backoff
   Duration get nextRetryDelay {
     // Exponential backoff: 1s, 2s, 4s, 8s, 16s, 32s, max 60s

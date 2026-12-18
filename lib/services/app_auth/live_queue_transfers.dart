@@ -7,6 +7,8 @@ import '../../models/api_queue_item.dart';
 import '../offline_session_service.dart';
 import '../server_config.dart';
 import 'tag_reservations.dart';
+import 'live_batch_journal.dart';
+import 'models.dart';
 
 /// One immutable handoff per signed live queue. A manual copy stays hidden
 /// until the corresponding rows have been acknowledged in the source box.
@@ -35,6 +37,79 @@ class LiveQueueTransfers {
     return next;
   }
 
+  Future<Box<String>> _openings() =>
+      Hive.openBox<String>('drive_openings_v1', crashRecovery: false);
+
+  // A disconnect can arrive after rotation or a change of account. Sign
+  // the opening at admission, while this owner still has the original K.
+  Future<void> bind(
+      String owner,
+      String id,
+      Map<String, dynamic> metadata,
+      Box<ApiQueueItem> box,
+      OfflineSessionService destination,
+      bool Function() current) async {
+    final openings = await _openings();
+    final radio = metadata['devicePublicKey'];
+    for (final prior in openings.keys.cast<String>().toList()) {
+      final saved =
+          authJsonObject(openings.get(prior)!).cast<String, dynamic>();
+      if (prior == owner ||
+          !ServerConfig.ownsRecord(saved['server']) ||
+          saved['metadata']['devicePublicKey'] != radio) {
+        continue;
+      }
+      // A different owner cannot inherit the old radio's live queue.
+      if (!current()) throw const OfflineSaveException();
+      await checkAvailable(prior);
+      final source =
+          await Hive.openBox<ApiQueueItem>('live_$prior', crashRecovery: false);
+      if (source.isEmpty) continue;
+      final session = saved['session'] as String;
+      await LiveBatchJournal(prior, session, source).recover();
+      if (!current()) throw const OfflineSaveException();
+      await stage(
+          prior,
+          session,
+          source,
+          [
+            for (final item in source.values)
+              if (item.recordingRow() case final row?) row
+          ],
+          saved['metadata'],
+          destination);
+    }
+    if (!current()) throw const OfflineSaveException();
+    final old = openings.get(owner);
+    final entry = old != null && box.isNotEmpty
+        ? authJsonObject(old).cast<String, dynamic>()
+        : <String, dynamic>{
+            'metadata': metadata,
+            'server': ServerConfig.recordTag,
+            'created': DateTime.now().toUtc().toIso8601String(),
+            'owner': owner
+          };
+    if (entry['owner'] != owner ||
+        !ServerConfig.ownsRecord(entry['server']) ||
+        entry['metadata']['devicePublicKey'] != radio) {
+      throw const OfflineSaveException();
+    }
+    entry['session'] = id;
+    Future<void> persist(Map<String, dynamic> draft) async {
+      if (!current()) throw const OfflineSaveException();
+      entry['reservation'] = draft;
+      await openings.put(owner, jsonEncode(entry));
+      await openings.flush();
+    }
+
+    if (entry['reservation']?['stage'] == 'capturing') {
+      await persist(entry['reservation']);
+    } else {
+      await destination.prepareLive(entry['metadata'],
+          DateTime.parse(entry['created']), entry['reservation'], persist);
+    }
+  }
+
   Future<void> checkAvailable(String owner) async {
     if (holds(owner)) throw const OfflineSaveException();
     await _tail;
@@ -61,16 +136,33 @@ class LiveQueueTransfers {
     final id = mappingOperationId();
     _destination = destination;
     (_copies[(owner, session)] ??= <String>{}).add(id);
+    final openings = destination.signed && Hive.isBoxOpen('drive_openings_v1')
+        ? Hive.box<String>('drive_openings_v1')
+        : null;
+    final saved = openings?.get(owner);
+    final capture =
+        saved == null ? null : authJsonObject(saved).cast<String, dynamic>();
+    if (destination.signed && capture == null) {
+      throw const OfflineSaveException();
+    }
+    if (capture != null &&
+        (capture['owner'] != owner ||
+            capture['session'] != session ||
+            !ServerConfig.ownsRecord(capture['server']))) {
+      throw const OfflineSaveException();
+    }
     final contents = jsonEncode({
       'id': id,
       'server': ServerConfig.recordTag,
       'session': session,
-      'created': DateTime.now().toIso8601String(),
+      'created':
+          capture?['created'] ?? DateTime.now().toUtc().toIso8601String(),
       'source': [
         for (final item in box.values) [item.key, _digest(item)]
       ],
       'rows': rows,
-      'metadata': metadata,
+      'metadata': capture?['metadata'] ?? metadata,
+      if (capture != null) 'reservation': capture['reservation'],
     });
     _pending.add(owner);
     _unflushed[owner] = contents;
@@ -141,6 +233,10 @@ class LiveQueueTransfers {
         await Hive.openBox<ApiQueueItem>('live_$owner', crashRecovery: false);
     await source.clear();
     await source.flush();
+    await LiveBatchJournal.clear(owner);
+    final openings = await _openings();
+    await openings.delete(owner);
+    await openings.flush();
     if (ids.isNotEmpty) {
       if (destination == null) throw const OfflineSaveException();
       await destination.discardTransfers(ids);
@@ -221,6 +317,8 @@ class LiveQueueTransfers {
     if (rows.isNotEmpty) {
       await destination.saveSession(rows,
           transferId: id,
+          transferOwner: owner,
+          reservation: marker['reservation'],
           transferTime: DateTime.parse(marker['created']),
           devicePublicKey: meta['devicePublicKey'],
           deviceName: meta['deviceName'],
@@ -236,15 +334,30 @@ class LiveQueueTransfers {
     final source =
         await Hive.openBox<ApiQueueItem>('live_$owner', crashRecovery: false);
     final keys = <dynamic>[];
+    final untagged = <Map<String, dynamic>>[];
     for (final pair in marker['source'] as List) {
       final item = source.get(pair[0]);
       if (item == null) continue;
       if (_digest(item) != pair[1]) throw const OfflineSaveException();
       keys.add(pair[0]);
+      if (item.recordingRow() case final row?) untagged.add(row);
+    }
+    if (keys.length == (marker['source'] as List).length) {
+      // A marker from a released queue may have grouped DISC and SCOPES.
+      // Verify the full multiset as well as the individual source digests.
+      final actual = untagged.map(jsonEncode).toList()..sort();
+      final saved = rows.map(jsonEncode).toList()..sort();
+      if (jsonEncode(actual) != jsonEncode(saved)) {
+        throw const OfflineSaveException();
+      }
     }
     checkCurrent();
     await source.deleteAll(keys);
     await source.flush();
+    await LiveBatchJournal.clear(owner);
+    final openings = await _openings();
+    await openings.delete(owner);
+    await openings.flush();
     // A failed final flush can leave the deletion visible only in
     // memory. Replay the same idempotent marker on the next retry.
     _unflushed[owner] = contents;

@@ -35,6 +35,8 @@ import '../services/app_auth/grant_coordinator.dart';
 import '../services/app_auth/mapping_authorization.dart';
 import '../services/app_auth/drive_deadline.dart';
 import '../services/app_auth/models.dart';
+import '../services/app_auth/recording_manifest.dart';
+import '../services/app_auth/recording_upload.dart';
 import '../services/airborne_release.dart';
 import '../services/api_queue_service.dart';
 import '../utils/coverage_refresh.dart';
@@ -192,6 +194,7 @@ enum OfflineUploadResult {
 
   /// Session data is invalid or empty
   invalidSession,
+  localOnly,
 
   /// API authentication failed (device not registered / genuine rejection)
   authFailed,
@@ -1563,6 +1566,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _apiService = api;
     _apiQueueService = ApiQueueService(apiService: api);
     _offlineSessionService = sessions;
+    _attachRecording();
     _customApiService = CustomApiService(prefsGetter: () => _preferences);
     _portalAccountService = auth.portal;
     _portalAccount = auth.portal.account;
@@ -4642,7 +4646,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _handleMaintenanceModeConnected(message, url);
     };
 
-    _offlineSessionService = OfflineSessionService();
+    _offlineSessionService = kIsWeb
+        ? OfflineSessionService()
+        : OfflineSessionService.mobile(() => grants);
+    _attachRecording();
     _deviceModelService = DeviceModelService();
 
     // Initialize countdown timers. They self-notify via ChangeNotifier so only
@@ -11505,6 +11512,22 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  @visibleForTesting
+  ApiQueueService get recordingQueue => _apiQueueService;
+  @visibleForTesting
+  Future<bool> finishRecording() => _saveOfflineSession();
+
+  void _attachRecording() {
+    if (!_offlineSessionService.signed) return;
+    _apiQueueService.recordings = _offlineSessionService;
+    _apiQueueService.onOfflineRow = () async {
+      if (_finalOfflineSave != null) await _finalOfflineSave;
+      if (!_isDisposed && _apiQueueService.offlinePingCount > 0) {
+        await _writeOfflineSnapshot(finalize: false);
+      }
+    };
+  }
+
   Future<bool>? _finalOfflineSave;
 
   Future<bool> _saveOfflineSession() {
@@ -11523,6 +11546,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       await _offlineSessionService.updateCurrentSession(
         pings,
         retainOnFailure: finalize,
+        finalize: finalize,
         devicePublicKey: _devicePublicKey,
         deviceName: _offlineDeviceName,
         contactUri: _offlineContactUri,
@@ -11533,12 +11557,12 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         powerLevel: _preferences.powerLevel,
         appVersion: _appVersion,
       );
-    } on OfflineSaveException {
+    } on OfflineSaveException catch (error) {
       saved = false;
       logError(finalize && hasUnsavedSessions
           ? _saveWarning
           : 'Auto-save failed. Keep MeshMapper open while it retries.');
-      if (!finalize || !hasUnsavedSessions) return false;
+      if (!finalize || !error.retained) return false;
     }
     if (finalize) {
       // Only release the captured prefix once the store owns it, either
@@ -11653,6 +11677,93 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  Future<OfflineUploadResult> _uploadRecording(
+      OfflineSession original,
+      ValueChanged<String>? progress,
+      ValueChanged<AppUpdateRequirement>? update) async {
+    final position = _currentPosition;
+    if (position == null || !GpsService.isAccurateForZoneCheck(position)) {
+      return OfflineUploadResult.gpsRequired;
+    }
+    final mapping = _apiService.installation;
+    if (!_offlineSessionService.signed || original.source == null) {
+      return OfflineUploadResult.localOnly;
+    }
+    if (mapping == null) return OfflineUploadResult.authFailed;
+    final session = await _offlineSessionService.finishRecording(original);
+    final attempt = _verificationAttempt;
+    bool active() =>
+        !_isDisposed &&
+        _serverOperations.uploadCurrent &&
+        attempt == _verificationAttempt;
+    try {
+      final file = await RecordingManifest.seal(session);
+      bool valid() =>
+          active() &&
+          identical(
+              session, _offlineSessionService.getSession(session.filename));
+      if (!valid()) throw const OfflineSessionChanged();
+      final access = await _verifyAccess(current: valid, allowOffline: false);
+      final auth = grants;
+      if (!valid()) throw const OfflineSessionChanged();
+      if (access != StartChoice.online || auth == null) {
+        return OfflineUploadResult.authFailed;
+      }
+      final epoch = auth.authorityEpoch;
+      final upload = RecordingUpload(
+          session: session,
+          store: _offlineSessionService,
+          auth: auth,
+          mapping: mapping,
+          version: _appVersion,
+          progress: progress,
+          iata: zoneCode ?? _preferences.iataCode,
+          coords: {
+            'lat': position.latitude,
+            'lng': position.longitude,
+            'accuracy_m': position.accuracy,
+            'timestamp': auth.nowSeconds
+          },
+          current: () =>
+              active() && grants == auth && epoch == auth.authorityEpoch,
+          forward: (data, n, radio, admission) =>
+              _forwardOfflineBatchToCustomApi(data,
+                  batchNum: n, publicKey: radio, auth: admission));
+      final response = await _admit(() async {
+        final grant = await auth.requireGrant(AuthScope.mapping);
+        final result = await upload.resumeRecording(file, grant);
+        return {'success': result == UploadResult.success, 'result': result};
+      },
+          current: () =>
+              active() &&
+              grants == auth &&
+              identical(upload.session,
+                  _offlineSessionService.getSession(session.filename)),
+          saved: true,
+          updateCallback: update != null);
+      if (response?['reason'] == 'outofdate') {
+        if (update != null) {
+          final requirement = await _buildAppUpdateRequirement(
+              _getErrorMessage('outofdate', null), null);
+          if (active()) update(requirement);
+        }
+        return OfflineUploadResult.updateRequired;
+      }
+      if (response?['success'] == true) return OfflineUploadResult.success;
+      if (upload.advertsDeferred) return OfflineUploadResult.advertsDeferred;
+      if (response?['result'] == UploadResult.retryable) {
+        return OfflineUploadResult.partialFailure;
+      }
+      return OfflineUploadResult.authFailed;
+    } on OfflineSessionChanged {
+      rethrow;
+    } on OfflineSaveException {
+      rethrow;
+    } catch (_) {
+      return OfflineUploadResult.localOnly;
+    }
+  }
+
   /// Internal implementation of offline session upload with isolated session
   Future<OfflineUploadResult> _uploadOfflineSessionIsolated(
     String filename, {
@@ -11664,6 +11775,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (session == null) {
       debugLog('[OFFLINE] Session not found: $filename');
       return OfflineUploadResult.notFound;
+    }
+
+    if (!kIsWeb) {
+      return _uploadRecording(session, onProgress, onUpdateRequired);
     }
 
     // Each network step and acknowledgement must still refer to the same
@@ -11699,23 +11814,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     checkUpload();
     if (access != StartChoice.online) return OfflineUploadResult.authFailed;
 
-    // 2. Get device credentials from session, falling back to connected device
-    var publicKey = session.devicePublicKey;
-    var deviceName = session.deviceName;
-
+    final publicKey = session.devicePublicKey;
+    final deviceName = session.deviceName;
     if (publicKey == null || deviceName == null || deviceName.isEmpty) {
-      if (_devicePublicKey != null && displayDeviceName != null) {
-        publicKey ??= _devicePublicKey;
-        if (deviceName == null || deviceName.isEmpty) {
-          deviceName = displayDeviceName;
-        }
-        debugLog(
-            '[OFFLINE] Legacy session $filename: using connected device credentials');
-      } else {
-        debugLog(
-            '[OFFLINE] Session missing credentials and no device connected: $filename');
-        return OfflineUploadResult.invalidSession;
-      }
+      return OfflineUploadResult.invalidSession;
     }
 
     onProgress?.call('Authenticating...');
@@ -11850,7 +11952,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     // Extract session_id into local variable — never stored in shared state
     final offlineSessionId = effectiveAuth!['session_id'] as String?;
-    final uploadPublicKey = publicKey!;
+    final uploadPublicKey = publicKey;
     if (offlineSessionId == null) {
       debugError('[OFFLINE] Auth succeeded but no session_id in response');
       return OfflineUploadResult.authFailed;
@@ -13139,7 +13241,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
               devicePublicKey: _devicePublicKey,
               deviceName: _offlineDeviceName,
               contactUri: _offlineContactUri,
-              radioConfig: _meshCoreConnection?.selfInfo?.radioConfigApi,
+              radioConfig: liveRadioConfig ?? _lastRadioConfig,
+              deviceModel: _manufacturerString,
+              powerLevel: _preferences.powerLevel,
+              appVersion: _appVersion,
             );
           } else {
             final queuedPings = await _apiQueueService.extractAllAsJson();

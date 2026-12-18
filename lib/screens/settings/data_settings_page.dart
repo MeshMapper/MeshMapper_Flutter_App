@@ -283,6 +283,11 @@ class DataSettingsPage extends StatelessWidget {
           message = 'Session not found: $filename';
           backgroundColor = Colors.red;
           break;
+        case OfflineUploadResult.localOnly:
+          message = 'Upload needs the original recording proof. Unlock the '
+              'original phone and retry, or export the saved data here.';
+          backgroundColor = Colors.red;
+          break;
         case OfflineUploadResult.invalidSession:
           message = 'Invalid session data or missing device credentials';
           backgroundColor = Colors.red;
@@ -574,6 +579,10 @@ class _OfflineSessionTile extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('${session.recordSummary} • ${session.displayDate}'),
+          if (session.localOnly && !isUploaded)
+            const Text(
+                'Recording proof unavailable. Keep this file or export its data.',
+                style: TextStyle(fontSize: 12)),
           if (recording)
             const Text('Finish recording before uploading',
                 style: TextStyle(fontSize: 12)),

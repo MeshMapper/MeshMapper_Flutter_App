@@ -330,7 +330,7 @@ final class InstallationKeysTests: XCTestCase {
                          "opening_hash": digest(bytes), "chunk_count": 8192, "chunks_hash": nonce]
     _ = try await sign(json(final), "recording_final", recording)
     await failure { try await self.sign(json(final), "recording_final", request) }
-    for count in [0,8193] {
+    for count in [0,8193,1] {
       final["chunk_count"] = count
       await failure { try await self.sign(json(final), "recording_final", recording) }
     }
@@ -343,6 +343,12 @@ final class InstallationKeysTests: XCTestCase {
     let install = try state(["request_key_alias": request, "provider": "app_attest",
                              "generation": 1, "install_id": id])
     _ = try await invoke("replaceInstallationState", ["expected_record": NSNull(), "record": install])
+    var freshLocal = try JSONSerialization.jsonObject(with: bytes) as! Fields
+    freshLocal["recording_id"] = "_7DBsfVuAYvKCrhMYCQ2Mg"
+    await failure { try await self.sign(json(freshLocal), "recording_open", recording) }
+    _ = try await sign(bytes, "recording_open", recording)
+    final["chunk_count"] = 8192
+    _ = try await sign(json(final), "recording_final", recording)
     _ = try await sign(registered, "recording_open")
     let other = try await create(next)
     opening["thumbprint"] = digest(try json(other))

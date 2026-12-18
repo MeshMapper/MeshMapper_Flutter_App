@@ -3,8 +3,22 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../utils/debug_logger_io.dart';
+import '../utils/constants.dart';
 import '../utils/reporting_watts.dart';
 import 'server_config.dart';
+import 'app_auth/grant_coordinator.dart';
+import 'app_auth/models.dart';
+import 'app_auth/native_keys.dart';
+import 'app_auth/recording_manifest.dart';
+
+dynamic _freeze(dynamic value) {
+  if (value is Map) {
+    return Map<String, dynamic>.unmodifiable(
+        {for (final key in value.keys) key as String: _freeze(value[key])});
+  }
+  if (value is List) return List.unmodifiable(value.map(_freeze));
+  return value;
+}
 
 /// Represents an offline wardriving session stored locally
 class OfflineSession {
@@ -31,6 +45,12 @@ class OfflineSession {
   final Object? server;
   // Local handoff identity only. Never included in recording or API data.
   final String? transferId;
+  final String? transferOwner;
+  final RecordingFields? source;
+  final RecordingFields delivery;
+  final bool migrated;
+  final bool bindingSaved;
+  final bool localOnly;
 
   OfflineSession({
     required this.filename,
@@ -49,6 +69,12 @@ class OfflineSession {
     this.tooFarRegion,
     this.server,
     this.transferId,
+    this.transferOwner,
+    this.source,
+    this.delivery = const {},
+    this.migrated = false,
+    this.bindingSaved = false,
+    this.localOnly = false,
   });
 
   /// Create from stored JSON
@@ -73,6 +99,11 @@ class OfflineSession {
       tooFarRegion: json['tooFarRegion'] as int?,
       server: json['server'],
       transferId: json['transferId'] as String?,
+      transferOwner: json['transferOwner'] as String?,
+      source: _freeze(json['recordingV1']),
+      delivery: _freeze(json['deliveryV1'] ?? {}),
+      migrated: json['migratedV1'] == true,
+      bindingSaved: json['bindingSaved'] == true,
     );
   }
 
@@ -96,12 +127,22 @@ class OfflineSession {
       'tooFarRegion': tooFarRegion,
       if (server != null) 'server': server,
       if (transferId != null) 'transferId': transferId,
+      if (transferOwner != null) 'transferOwner': transferOwner,
+      if (source != null) 'recordingV1': source,
+      if (delivery.isNotEmpty) 'deliveryV1': delivery,
+      if (migrated) 'migratedV1': true,
+      if (bindingSaved) 'bindingSaved': true,
     };
   }
 
   /// Create a copy with updated fields
   OfflineSession copyWith({
     bool? uploaded,
+    bool? migrated,
+    String? transferOwner,
+    bool? localOnly,
+    RecordingFields? source,
+    RecordingFields? delivery,
     Map<String, dynamic>? data,
     int? pingCount,
     Map<String, int>? placementCounts,
@@ -124,6 +165,12 @@ class OfflineSession {
       tooFarRegion: tooFarRegion ?? this.tooFarRegion,
       server: server,
       transferId: transferId,
+      transferOwner: transferOwner ?? this.transferOwner,
+      migrated: migrated ?? this.migrated,
+      bindingSaved: bindingSaved || delivery?['binding'] != null,
+      localOnly: localOnly ?? this.localOnly,
+      source: source == null ? this.source : _freeze(source),
+      delivery: delivery == null ? this.delivery : _freeze(delivery),
     );
   }
 
@@ -150,8 +197,9 @@ class OfflineSession {
 
   /// Display-friendly date
   String get displayDate {
-    return '${createdAt.year}-${createdAt.month.toString().padLeft(2, '0')}-${createdAt.day.toString().padLeft(2, '0')} '
-        '${createdAt.hour.toString().padLeft(2, '0')}:${createdAt.minute.toString().padLeft(2, '0')}';
+    final local = createdAt.toLocal();
+    return '${local.year}-${local.month.toString().padLeft(2, '0')}-${local.day.toString().padLeft(2, '0')} '
+        '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
   }
 }
 
@@ -161,12 +209,29 @@ class OfflineSessionChanged implements Exception {
 }
 
 class OfflineSaveException implements Exception {
-  const OfflineSaveException();
+  const OfflineSaveException({this.retained = false});
+  final bool retained;
 }
 
 /// Service for managing offline wardriving sessions
 /// Stores sessions locally using SharedPreferences
 class OfflineSessionService {
+  OfflineSessionService()
+      : _auth = null,
+        _keys = const NativeKeys();
+  OfflineSessionService.mobile(GrantCoordinator? Function() auth,
+      {NativeKeys keys = const NativeKeys()})
+      : _auth = auth,
+        _keys = keys;
+
+  final GrantCoordinator? Function()? _auth;
+  final NativeKeys _keys;
+  bool get signed => _auth != null;
+  static const _format = '{"offline_format":1}';
+  final _opaque = <String>[];
+  final _original = Expando<String>();
+  bool _ready = false;
+
   static const String _sessionsKey = 'offline_sessions';
 
   SharedPreferences? _prefs;
@@ -244,26 +309,150 @@ class OfflineSessionService {
     debugLog('[OFFLINE] Initialized with ${_sessions.length} stored sessions');
   }
 
-  /// Load sessions from storage
+  // The format fence and every migrated ID commit in the same write.
+  // Rows arriving later without proofs are never granted legacy eligibility.
   Future<void> _loadSessions() async {
-    final sessionsJson = _prefs?.getStringList(_sessionsKey) ?? [];
-    _sessions = sessionsJson
-        .map((json) {
-          try {
-            return OfflineSession.fromJson(
-                jsonDecode(json) as Map<String, dynamic>);
-          } catch (e) {
-            debugError('[OFFLINE] Failed to parse session: $e');
-            return null;
+    final stored = _prefs!.getStringList(_sessionsKey) ?? [];
+    final upgrade = signed && !stored.contains(_format);
+    final next = <OfflineSession>[];
+    _opaque.clear();
+    for (final text in stored) {
+      if (signed && text == _format) continue;
+      try {
+        final json = authJsonObject(text).cast<String, dynamic>();
+        if (json.containsKey('offline_format')) {
+          throw const OfflineSaveException();
+        }
+        var session = OfflineSession.fromJson(json);
+        if (!ServerEnvironment.values
+            .any((s) => s.recordTag == session.server)) {
+          _opaque.add(text);
+          continue;
+        }
+        var original = text;
+        if (signed) {
+          final data = session.data;
+          if (data['pings'] is! List ||
+              !((data['pings'] as List).every((p) => p is Map))) {
+            throw const FormatException();
           }
-        })
-        .whereType<OfflineSession>()
-        .toList();
-
+          // Some older releases stored radio metadata only in the payload.
+          session = OfflineSession.fromJson({
+            ...json,
+            for (final pair in const {
+              'devicePublicKey': 'device_public_key',
+              'deviceName': 'device_name',
+              'radioConfig': 'radio_config',
+              'deviceModel': 'device_model',
+              'appVersion': 'app_version',
+              'powerLevel': 'power_level',
+              'power_dbm': 'power_dbm'
+            }.entries)
+              if (json[pair.key] == null && data[pair.value] != null)
+                pair.key: data[pair.value]
+          }).copyWith(data: _freeze(data));
+          if (upgrade && !session.uploaded && _released(json, data)) {
+            try {
+              session = session.copyWith(
+                  source: RecordingManifest.migrate(session), migrated: true);
+              original = jsonEncode({
+                ...json,
+                'createdAt': session.createdAt.toUtc().toIso8601String(),
+                'recordingV1': session.source,
+                'migratedV1': true
+              });
+            } catch (_) {
+              // An ambiguous legacy source remains available for data export.
+            }
+          }
+          if (session.source == null ||
+              session.source?['alias'] == null &&
+                  session.source?['stage'] != 'sealed') {
+            session = session.copyWith(localOnly: true);
+          }
+        }
+        _original[session] = original;
+        next.add(session);
+      } on OfflineSaveException {
+        rethrow;
+      } catch (_) {
+        _opaque.add(text);
+        debugError('[OFFLINE] Kept an unreadable recording for local recovery');
+      }
+    }
+    if (upgrade) await _persist(next);
+    _ready = true;
+    _sessions = next..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     _awaitingRecovery
         .addAll(_sessions.map((s) => s.transferId).whereType<String>());
-    // Sort by date, newest first
-    _sessions.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+  }
+
+  static bool _released(RecordingFields row, RecordingFields data) {
+    const top = {
+      'filename',
+      'createdAt',
+      'pingCount',
+      'data',
+      'devicePublicKey',
+      'deviceName',
+      'contactUri',
+      'radioConfig',
+      'deviceModel',
+      'powerLevel',
+      'power_dbm',
+      'appVersion',
+      'uploaded',
+      'placementCounts',
+      'tooFarRegion',
+      'server',
+      'transferId'
+    };
+    const payload = {
+      'offline',
+      'created_at',
+      'ping_count',
+      'pings',
+      'device_public_key',
+      'device_name',
+      'radio_config',
+      'device_model',
+      'power_level',
+      'power_dbm',
+      'app_version',
+      'processed_coverage',
+      'processed_adverts'
+    };
+    return top.containsAll(row.keys) &&
+        payload.containsAll(data.keys) &&
+        (data['ping_count'] == null ||
+            data['ping_count'] == row['pingCount']) &&
+        (row['devicePublicKey'] == null ||
+            data['device_public_key'] == null ||
+            (row['devicePublicKey'] as String).toUpperCase() ==
+                (data['device_public_key'] as String).toUpperCase()) &&
+        (row['appVersion'] == null ||
+            data['app_version'] == null ||
+            row['appVersion'] == data['app_version']);
+  }
+
+  Future<void> _persist(List<OfflineSession> next) async {
+    final rows = [
+      if (signed) _format,
+      for (final session in next)
+        _original[session] ?? jsonEncode(session.toJson()),
+      ..._opaque,
+    ];
+    try {
+      if (await _prefs?.setStringList(_sessionsKey, rows) != true) {
+        throw const OfflineSaveException();
+      }
+    } catch (_) {
+      // The preferences cache changes before platform acknowledgement.
+      try {
+        await _prefs?.reload();
+      } catch (_) {}
+      throw const OfflineSaveException();
+    }
   }
 
   // Serialize read-modify-write operations across timer, pause, disconnect
@@ -273,31 +462,26 @@ class OfflineSessionService {
     bool retainOnFailure = false,
     bool retryOnly = false,
     void Function(T result)? onCommit,
+    Future<void> Function(List<OfflineSession>, T)? prepare,
   }) {
     final revision = ServerConfig.revision.value;
     _writesInFlight++;
     final write = _writes.then((_) async {
-      if (revision != ServerConfig.revision.value) {
+      if (!_ready || revision != ServerConfig.revision.value) {
         throw const OfflineSaveException();
       }
       final next = List.of(_pending ?? _sessions);
       final result = change(next);
       if (retryOnly && _pending == null) return result;
       try {
-        final rows = next.map((s) => jsonEncode(s.toJson())).toList();
-        if (await _prefs?.setStringList(_sessionsKey, rows) != true) {
+        if (prepare != null) await prepare(next, result);
+        if (revision != ServerConfig.revision.value) {
           throw const OfflineSaveException();
         }
-      } catch (e) {
-        // SharedPreferences updates its cache before the platform answers.
+        await _persist(next);
+      } catch (_) {
         if (retainOnFailure) _pending = next;
-        debugError('[OFFLINE] Failed to store sessions: ${e.runtimeType}');
-        try {
-          await _prefs?.reload();
-        } catch (_) {
-          // Keep serving our last committed snapshot until storage recovers.
-        }
-        throw const OfflineSaveException();
+        throw OfflineSaveException(retained: retainOnFailure);
       }
       _pending = null;
       _sessions = next;
@@ -327,6 +511,29 @@ class OfflineSessionService {
     return candidate;
   }
 
+  Future<void> prepareLive(
+      RecordingFields metadata,
+      DateTime started,
+      RecordingFields? prior,
+      Future<void> Function(RecordingFields) save) async {
+    final source = prior ?? RecordingManifest.reserve(_auth!());
+    if (prior == null) await save(source);
+    final scratch = OfflineSession(
+        filename: '',
+        createdAt: started,
+        pingCount: 0,
+        data: const {},
+        devicePublicKey: metadata['devicePublicKey'],
+        deviceName: metadata['deviceName'],
+        radioConfig: metadata['radioConfig'],
+        deviceModel: metadata['deviceModel'],
+        powerLevel: metadata['powerLevel'],
+        appVersion: metadata['appVersion'],
+        server: ServerConfig.recordTag,
+        source: source);
+    await RecordingManifest.checkpoint(scratch, _keys, save, finalize: false);
+  }
+
   /// Store a separate drive, or update the one being recorded in place.
   Future<void> saveSession(
     List<Map<String, dynamic>> pings, {
@@ -338,19 +545,49 @@ class OfflineSessionService {
     double? powerLevel,
     String? appVersion,
     String? transferId,
+    String? transferOwner,
+    RecordingFields? reservation,
+    bool finalize = true,
     DateTime? transferTime,
     bool retainOnFailure = false,
     bool trackCurrent = false,
   }) async {
     if (pings.isEmpty) return;
-    final now = transferTime ?? DateTime.now();
+    final instant = transferTime ?? DateTime.now();
+    final now = signed ? instant.toUtc() : instant;
     final server = ServerConfig.recordTag;
+    final reserved = !signed
+        ? null
+        : reservation ??
+            (transferId == null
+                ? RecordingManifest.reserve(_auth!())
+                : const <String, dynamic>{'stage': 'unavailable'});
+    final rows = signed ? _freeze(pings) as List : pings;
     final filename = await _edit<String>(
         (next) {
           if (transferId != null) {
             for (final existing in next) {
               if (existing.transferId == transferId &&
                   belongsToActiveServer(existing)) {
+                if (existing.transferOwner != null &&
+                        existing.transferOwner != transferOwner ||
+                    existing.devicePublicKey?.toUpperCase() !=
+                        devicePublicKey?.toUpperCase() ||
+                    jsonEncode(existing.data['pings']) != jsonEncode(rows)) {
+                  throw const OfflineSaveException();
+                }
+                if (existing.transferOwner == null && transferOwner != null) {
+                  final claimed =
+                      existing.copyWith(transferOwner: transferOwner);
+                  final raw = _original[existing];
+                  if (raw != null) {
+                    _original[claimed] = jsonEncode({
+                      ...authJsonObject(raw),
+                      'transferOwner': transferOwner
+                    });
+                  }
+                  next[next.indexOf(existing)] = claimed;
+                }
                 return existing.filename;
               }
             }
@@ -359,13 +596,34 @@ class OfflineSessionService {
               ? _indexOfOwned(next, _currentSessionFilename!)
               : -1;
           final previous = index < 0 ? null : next[index];
+          if (signed && previous != null) {
+            if (previous.source == null ||
+                previous.pingCount > rows.length ||
+                jsonEncode(previous.data['pings']) !=
+                    jsonEncode(rows.take(previous.pingCount).toList()) ||
+                previous.source!['stage'] == 'sealed' ||
+                previous.source!['stage'] == 'final' && !finalize ||
+                previous.devicePublicKey != devicePublicKey) {
+              throw const OfflineSaveException();
+            }
+            next[index] = previous.copyWith(
+                pingCount: rows.length,
+                data: _freeze({
+                  ...previous.data,
+                  'pings': rows,
+                  'ping_count': rows.length
+                }));
+            return previous.filename;
+          }
           final created = previous?.createdAt ?? now;
           final key = devicePublicKey ?? previous?.devicePublicKey;
           final name = deviceName ?? previous?.deviceName;
           final config = radioConfig ?? previous?.radioConfig;
           final model = deviceModel ?? previous?.deviceModel;
           final power = powerLevel ?? previous?.powerLevel;
-          final version = appVersion ?? previous?.appVersion;
+          final version = appVersion ??
+              previous?.appVersion ??
+              (signed ? AppConstants.appVersion : null);
           final session = OfflineSession(
             filename: previous?.filename ?? _generateFilename(next),
             createdAt: created,
@@ -375,7 +633,7 @@ class OfflineSessionService {
               'offline': true,
               'created_at': created.toIso8601String(),
               'ping_count': pings.length,
-              'pings': pings,
+              'pings': rows,
               if (key != null) 'device_public_key': key,
               if (name != null) 'device_name': name,
               if (config != null) 'radio_config': config,
@@ -393,6 +651,8 @@ class OfflineSessionService {
             appVersion: version,
             server: server,
             transferId: transferId,
+            transferOwner: transferOwner,
+            source: reserved,
           );
           if (index < 0) {
             next.insert(0, session);
@@ -401,7 +661,25 @@ class OfflineSessionService {
           }
           return session.filename;
         },
-        retainOnFailure: retainOnFailure,
+        prepare: !signed
+            ? null
+            : (next, name) async {
+                final index = next.indexWhere((s) =>
+                    s.filename == name &&
+                    belongsToActiveServer(s) &&
+                    s.transferId == transferId);
+                if (transferId != null &&
+                    (next[index].source == null ||
+                        next[index].source?['stage'] == 'sealed')) {
+                  return;
+                }
+                next[index] =
+                    next[index].copyWith(data: _freeze(next[index].data));
+                if (trackCurrent) _currentSessionFilename = name;
+                await _persist(next);
+                await _checkpoint(next, index, finalize);
+              },
+        retainOnFailure: retainOnFailure || signed,
         onCommit: (name) {
           // Publish the tracker inside the same serialized operation. A queued
           // final save may run before the caller resumes after its await.
@@ -423,6 +701,7 @@ class OfflineSessionService {
     double? powerLevel,
     String? appVersion,
     bool retainOnFailure = false,
+    bool finalize = false,
   }) =>
       saveSession(
         pings,
@@ -434,8 +713,55 @@ class OfflineSessionService {
         powerLevel: powerLevel,
         appVersion: appVersion,
         trackCurrent: true,
+        finalize: finalize,
         retainOnFailure: retainOnFailure,
       );
+
+  Future<void> _checkpoint(
+      List<OfflineSession> next, int index, bool finalize) async {
+    try {
+      await RecordingManifest.checkpoint(next[index], _keys, (source) async {
+        next[index] = next[index].copyWith(source: source, localOnly: false);
+        await _persist(next);
+      }, finalize: finalize);
+    } on OfflineSaveException {
+      rethrow;
+    } catch (_) {
+      // Retain the exact interrupted checkpoint. A later explicit Upload
+      // can finish it if the original alias is still available.
+      next[index] = next[index].copyWith(localOnly: true);
+    }
+  }
+
+  Future<OfflineSession> finishRecording(OfflineSession expected) async {
+    if (expected.source == null || expected.source!['stage'] == 'sealed') {
+      return expected;
+    }
+    late OfflineSession finished;
+    await _edit<int>(
+        (next) => _indexOfOwned(next, expected.filename, expected: expected),
+        prepare: (next, i) async {
+      await _checkpoint(next, i, true);
+      finished = next[i];
+    }, retainOnFailure: true);
+    return finished;
+  }
+
+  Future<OfflineSession> checkpointDelivery(
+          OfflineSession expected, RecordingFields delivery,
+          {bool complete = false, Map<String, int>? placements, int? tooFar}) =>
+      _edit<OfflineSession>((next) {
+        final index =
+            _indexOfOwned(next, expected.filename, expected: expected);
+        if (expected.uploaded || expected.source?['stage'] != 'sealed') {
+          throw const OfflineSessionChanged();
+        }
+        return next[index] = expected.copyWith(
+            delivery: delivery,
+            uploaded: complete,
+            placementCounts: placements,
+            tooFarRegion: tooFar);
+      }, retainOnFailure: true);
 
   /// Clear the current session tracker so the next save creates a fresh session file.
   /// Called after final saves (mode switch, disconnect) to create a clean break.
@@ -464,6 +790,7 @@ class OfflineSessionService {
     Map<String, int>? placementCounts,
     int? tooFarRegion,
   }) => _edit<void>((next) {
+    if (signed) throw const OfflineSessionChanged();
     final index = _indexOfOwned(next, filename, expected: expected);
     if (index == -1) return;
     next[index] = next[index].copyWith(
@@ -480,6 +807,7 @@ class OfflineSessionService {
     Map<String, int>? placementCounts,
     int? tooFarRegion,
   }) => _edit<int?>((next) {
+    if (signed) throw const OfflineSessionChanged();
     final index = _indexOfOwned(next, filename, expected: expected);
     if (index == -1) return null;
     final session = next[index];
@@ -515,6 +843,7 @@ class OfflineSessionService {
     List<Map<String, dynamic>> pings, {
     OfflineSession? expected,
   }) => _edit<OfflineSession?>((next) {
+    if (signed) throw const OfflineSessionChanged();
     final index = _indexOfOwned(next, filename, expected: expected);
     if (index == -1) return null;
     final session = next[index];

@@ -1213,7 +1213,21 @@ Ping observations and repeater adverts share one persistent upload queue per own
 Signed mobile sessions open `live_<digest>` after admission. The digest covers
 the server audience, installation, provider, approval and complete companion
 public key. An account change or server switch cannot redirect the old box.
-The legacy queue stays separate. A signed disconnect clears saved rows only
+An older queue without a destination or radio stays isolated in its
+original Hive box. Mobile never adopts it. After admission,
+`drive_openings_v1` pins the signing alias, original radio settings,
+capture version and signed opening. A replacement account using the same
+radio moves the previous owner's eligible pending observations into Offline
+Sessions. A replacement session with the same owner keeps eligible RX and
+drops stale tagged TX. The signed RX path writes directly to the owner box.
+
+`drive_batches_v1` pins the selected Hive keys, operation, destination,
+owner, session, digest and logical request bytes before dispatch. A reply
+lost before acknowledgement leaves the same batch ahead of later arrivals.
+Record success durably before source deletion and verify the source rows
+when finishing it after a restart. Reusing a session preserves the original
+tags and refill. A different session requires a new operation.
+A signed disconnect clears saved rows only
 after upload or successful preservation. A failed save keeps the original
 records and reports the problem. See TX Wire-Tag for the send journal.
 
@@ -1242,7 +1256,7 @@ batch. Keep skipped counts in diagnostics only.
 
 - **Storage**: Hive-based persistent queue survives app restarts
 - **Batch Size**: Max 50 messages per batch. A periodic batch timer uploads every 15 seconds (60 seconds on a constrained link), and a ping flush runs 5 seconds after a ping is enqueued (60 seconds constrained)
-- **Payload Format**: `[{type:"TX"|"RX"|"DISC"|"TRACE"|"SCOPES"|"DEFER"|"ADVERT", ...}]`. TX/RX include `heard_repeats`; DISC includes `repeater_id`, `node_type`, `local_snr`, `local_rssi`, `remote_snr`, `public_key`; TRACE includes `repeater_id`, `local_snr`, `local_rssi`, `remote_snr`; SCOPES carries only `public_key` and `scopes` (see Scope Discovery), none of `external_antenna`, `noisefloor`, `altitude` or `power`. DEFER carries the held ping type and ADVERT carries the raw packet. TX, RX, DISC and TRACE also carry `altitude` (whole meters) together with `altitude_ref` (`msl` above mean sea level, or `ellipsoid` above the WGS84 ellipsoid) and `altitude_acc` (vertical accuracy in whole meters, about one sigma, omitted when unknown). The altitude and its reference travel together or not at all, and the accuracy only beside them: an altitude whose reference the app cannot prove is never uploaded, and an offline session saved by an older build has its bare altitudes stripped at upload (`withoutUnlabelledAltitude`). iOS is always `msl`. Android below 14 is always `ellipsoid` (the app never enables the plugin's NMEA sea level option). On Android 14 and later the plugin swaps in a sea level value whenever the fix object carries one, so `GpsService` asks a native handler (`MeshMapperAltitudeService.kt`, channel `meshmapper/altitude`) to describe the provider's last fix and `resolveFixAltitude` (`lib/services/fix_altitude.dart`) proves identity by exact timestamp, coordinates and altitude value before labelling; nearness is never accepted. The GPS simulator and mocked fixes resolve unknown. Resolution runs in the background per fix (`FixAltitudeResolver`, keyed by exact fix plus a source generation, 128 entries) so no send path waits; it never notifies or bumps `mapRevision`. Logged under `[GPS]`, one line on first resolution, a once-a-minute warning when an Android fix cannot be proved, and one summary line per 50 Android resolutions (`AltitudeResolutionStats`). Contract: `MeshMapper_Server/docs/APP_API.md`)
+- **Payload Format** uses `[{type:"TX"|"RX"|"DISC"|"TRACE"|"SCOPES"|"DEFER"|"ADVERT", ...}]`. TX/RX include `heard_repeats`. DISC includes `repeater_id`, `node_type`, `local_snr`, `local_rssi`, `remote_snr`, `public_key`. TRACE includes `repeater_id`, `local_snr`, `local_rssi`, `remote_snr`. SCOPES carries only `public_key` and `scopes` (see Scope Discovery), none of `external_antenna`, `noisefloor`, `altitude` or `power`. DEFER carries the held ping type and ADVERT carries the raw packet. TX, RX, DISC and TRACE also carry `altitude` (whole meters) together with `altitude_ref` (`msl` above mean sea level, or `ellipsoid` above the WGS84 ellipsoid) and `altitude_acc` (vertical accuracy in whole meters, about one sigma, omitted when unknown). The altitude and its reference travel together or not at all, with accuracy only beside them. New capture omits altitudes without a proven reference. Browser uploads strip bare altitudes (`withoutUnlabelledAltitude`). Signed offline chunks retain the original bytes for server validation. iOS is always `msl`. Android below 14 is always `ellipsoid` (the app never enables the plugin's NMEA sea level option). On Android 14 and later the plugin swaps in a sea level value whenever the fix object carries one, so `GpsService` asks a native handler (`MeshMapperAltitudeService.kt`, channel `meshmapper/altitude`) to describe the provider's last fix and `resolveFixAltitude` (`lib/services/fix_altitude.dart`) proves identity by exact timestamp, coordinates and altitude value before labelling. Nearness is never accepted. The GPS simulator and mocked fixes resolve unknown. Resolution runs in the background per fix (`FixAltitudeResolver`, keyed by exact fix plus a source generation, 128 entries) so no send path waits. It never notifies or bumps `mapRevision`. Logged under `[GPS]`, one line on first resolution, a once-a-minute warning when an Android fix cannot be proved, and one summary line per 50 Android resolutions (`AltitudeResolutionStats`). See `MeshMapper_Server/docs/APP_API.md`.
 - **Radio preset stamp**: every item (TX, RX, DISC, TRACE and DEFER) carries `radio_freq`, the
   radio's configuration tag `freqMHz,bwKHz,SF,CR` as reported at connect (`ApiQueueItem` Hive
   field 20, read at enqueue time through `ApiQueueService.radioConfigGetter`, wired to the live
@@ -1457,7 +1471,9 @@ opening digest is saved against the signing alias and recording ID so the
 final signature remains bound to that recording across restarts. A new
 registered opening needs the current enrolled request key. After rotation
 the old key can resume its exact saved opening and finish that recording.
-Use the separate local recording key before enrollment.
+New local openings require an installation without an enrolled key. An
+existing opening can finish after enrollment. Native storage pins the final
+digest for the alias and recording ID before signing.
 
 Create the request key first. Keep the separate App Attest alias and key ID
 and the original `pending_operation` in the selected installation record
@@ -1508,7 +1524,38 @@ Session writes run in order. The list shows only committed drives. A failed peri
 
 A drive being recorded is visible in Settings > Data. Upload and delete stay disabled for that drive until its final save succeeds. Each upload edit checks the exact session it read inside the serialized write. A filename can be reused after deletion, so the filename alone cannot authorize a replacement or acknowledgement.
 
-An interrupted upload stores the remaining rows together with cumulative placement and out-of-region counts. The list shows outstanding pings and adverts separately, then totals for the entire drive on completion. The stored `pingCount` remains the row count for compatibility.
+The mobile store commits a format marker and all eligible old drives
+together in the existing `offline_sessions` list. Only recognized unsigned
+entries present during this upgrade can receive a legacy manifest. Migrate
+the remaining rows of a partial drive and keep prior placement totals.
+An absent capture version becomes `UNKNOWN`. Missing and null destinations
+mean Live, the exact Dev tag means Dev, and other destinations stay local.
+Unrelated saves retain original strings, including unreadable records.
+
+`RecordingManifest` keeps exact array text, positions, ordered chunk
+hashes and canonical opening and final controls in `recordingV1`. The first
+offline row reserves an ID and signing alias. Each row checkpoints the tail.
+Save the controls before invoking the native signer, so an interruption can
+resume under the same alias. A sealed drive never changes its bytes. A local
+key is distinct from the installation key. On first Upload the coordinator
+requests mapping alone, stages the bind operation in installation storage
+and uses the original local key to sign. Save the statement alongside the
+file before sending admission. Preserve it through uncertain replies,
+rotation and restore. A rejected expired challenge can need a new signature.
+Keep the drive for local export if a required statement or key is lost.
+The JSON export contains observation data only and cannot restore proofs.
+
+`RecordingUpload` uses current authorization, a current location, the running
+uploader version and the original radio metadata. A companion need not be
+connected. Reconnect never starts an upload. Each explicit attempt uses
+a separate passive session or a terminal whole-file receipt. The upload
+passes the saved UTF-8 chunk text unchanged, including DISC and SCOPES
+ordering. A missing advert capability holds the whole affected chunk.
+`deliveryV1` records operation IDs, pending request digests and verified
+chunk results outside the signed source. Skip acknowledged chunks and keep
+the entire drive until an authorized completion. Neither a count nor HTTP
+success alone is a receipt. The browser keeps its own prefix-based retry
+path. See `docs/APP_API.md` in the Server repository.
 
 `OfflineSessionService` enables wardriving when the API is unavailable (no network, maintenance mode, etc.). Data accumulates locally and can be uploaded later.
 
@@ -1517,7 +1564,7 @@ An interrupted upload stores the remaining rows together with cumulative placeme
 - **Upload**: Sessions can be uploaded from Settings → Data when connectivity is restored
 - **Export**: each session's download button writes its data payload as pretty JSON (`offlineSessionJson`, `lib/services/offline_session_export.dart`) to a temp file named after the session and opens the share sheet (`shareOfflineSession`); web downloads it instead. **Export all**, the last row of the Offline Sessions card (hidden when there are none), shares every session in one sheet, a file each with the same name and JSON (`shareAllOfflineSessions` through the pure `writeOfflineSessionExports`, which encodes off the UI isolate and suffixes a repeated name ` (2)` rather than overwrite it); web downloads each. The row shows a spinner and is disabled while the files are built and the sheet is open. Both pass the tapped row's rect as `sharePositionOrigin` (iPad). Exporting only reads: no session is deleted or marked uploaded, a dismissed sheet is not an error, and a failure shows `Error exporting: ...`. Logged under `[OFFLINE]`.
 - **Non-persistent**: Offline mode is never persisted — always off on app restart. Users must re-enable if needed.
-- **When pings are written**: pings collect in memory (`ApiQueueService` offline buffer, cleared on every app launch) and reach the session file at these points: a 60 s auto-save that runs for as long as Offline Mode is on (it stops only when Offline Mode is turned off or the switch back to online succeeds, never on a save), a snapshot whenever the app is backgrounded, and a final save on mode stop, mode switch, user disconnect and the BLE-drop cleanup after a reconnect gives up. The noise floor session is stored on those same teardowns, so a teardown that skipped the final save left a drive in Session History with no offline file. The final save finalizes the file, so the next connect starts a new one.
+- **Saving pings**. Mobile checkpoints each arrival from the `ApiQueueService` buffer. Both platforms save every 60 seconds during Offline Mode and when the app enters the background. A final save closes the drive on mode stop, mode switch, user disconnect or Bluetooth cleanup after reconnect fails. The same events save the noise floor session.
 - **Maintenance integration**: When maintenance mode is detected while disconnected, the UI suggests using Offline Mode
 - **Airborne pause**: while the airborne latch is set, no fix is appended to the offline recording (`ApiQueueService.setOfflineRecordingPaused`); the session itself ends through the normal airborne block. See GPS & Zone Validation.
 - **File**: `lib/services/offline_session_service.dart`
