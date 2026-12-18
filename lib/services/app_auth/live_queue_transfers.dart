@@ -7,6 +7,7 @@ import '../../models/api_queue_item.dart';
 import '../offline_session_service.dart';
 import '../server_config.dart';
 import 'tag_reservations.dart';
+import 'ended_batches.dart';
 import 'live_batch_journal.dart';
 import 'models.dart';
 
@@ -68,7 +69,12 @@ class LiveQueueTransfers {
       final session = saved['session'] as String;
       final batch = LiveBatchJournal(prior, session, source);
       await batch.recover();
-      if (batch.conflicted) continue;
+      await EndedBatches.finishReleases(prior, source);
+      // A batch that may be on the server stays with the owner who sent
+      // it. Only that owner can read its record, so these rows are neither
+      // offered for a manual upload nor sent by anyone else.
+      if (batch.held) await batch.park();
+      if (source.isEmpty) continue;
       if (!current()) throw const OfflineSaveException();
       await stage(
           prior,
@@ -236,6 +242,8 @@ class LiveQueueTransfers {
     await source.clear();
     await source.flush();
     await LiveBatchJournal.clear(owner);
+    // A batch of this session that was kept back is part of the discard.
+    await EndedBatches.discard(owner, session);
     final openings = await _openings();
     await openings.delete(owner);
     await openings.flush();

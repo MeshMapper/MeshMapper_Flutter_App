@@ -855,6 +855,50 @@ void main() {
     expect(installation.refused.first.$2!.inSeconds, 120);
   });
 
+  test('a refusal on a report, device or repeater route stays with its request',
+      () async {
+    const routes = [
+      ('/debug/submitdebug.php/create-ticket', AuthScope.debugUpload),
+      ('/wardrive-api.php/devices', AuthScope.deviceReport),
+      ('/wardrive-api.php/repeater', AuthScope.repeaterMine),
+    ];
+    var seed = 40;
+    PreparedOperation action((String, AuthScope) route) =>
+        PreparedOperation.json(
+            audience: main,
+            path: route.$1,
+            purpose: route.$2,
+            operationId: operationId(seed++),
+            fields: const {'action': 'fixture'});
+    late http.Response next;
+    final sent = transport((request) async {
+      expect(peer.check(request, origin: main), isNull);
+      return next;
+    });
+    for (final route in routes) {
+      // A content refusal, a rate limit and an outage say nothing about the
+      // installation. The shared write grant never hears of them.
+      next = _Peer.denial(403, 'proof_invalid');
+      expect((await sent.send(action(route))).status, AuthStatus.proofInvalid);
+      next = _Peer.denial(429, 'rate_limited', headers: {'retry-after': '120'});
+      expect((await sent.send(action(route))).retryAfter!.inSeconds, 120);
+      next = http.Response('', 503, headers: {'retry-after': '7'});
+      expect((await sent.send(action(route))).statusCode, 503);
+    }
+    expect(installation.refused, isEmpty);
+    // A verdict on the installation itself still reaches its owner.
+    next = _Peer.denial(403, 'install_revoked');
+    for (final route in routes) {
+      expect((await sent.send(action(route))).statusCode, 403);
+    }
+    expect(installation.refused.map((entry) => entry.$1),
+        List.filled(3, AuthStatus.installRevoked));
+    // The same content refusal on a coverage batch is the grant's business.
+    next = _Peer.denial(403, 'proof_invalid');
+    await sent.send(wardrive(60));
+    expect(installation.refused.last.$1, AuthStatus.proofInvalid);
+  });
+
   test('a recorded result answers the exact replay, changed bytes conflict',
       () async {
     var effects = 0;
@@ -1079,6 +1123,41 @@ void main() {
         expect(request.url.toString(), isNot(contains(token)));
       }
       expect(installation.issued, 1);
+    });
+
+    test('a refused report is described without asking for verification',
+        () async {
+      final refusals = <String, http.Response>{};
+      final debug = DebugSubmitService(
+          retryDelayUnit: const Duration(milliseconds: 1),
+          client: MockClient((request) async => fail('a keyed request')),
+          transport: transport((request) async {
+            final path = request.url.path;
+            final route = path.substring(path.lastIndexOf('/') + 1);
+            expect(peer.check(request, origin: main), isNull);
+            return refusals[route] ??
+                http.Response(jsonEncode({'success': true}), 200);
+          }));
+      Future<BugReportResult> report() => debug.submitBugReport(
+          title: 'x' * 201,
+          body: 'body',
+          platform: 'app',
+          ticketType: 'bug',
+          deviceId: 'dev',
+          publicKey: 'AB' * 32,
+          appVersion: '1.4.3',
+          devicePlatform: 'ios');
+      // The server refuses content it will not take with the generic reason.
+      refusals['create-ticket'] = _Peer.denial(403, 'proof_invalid');
+      final content = await report();
+      expect(content.success, false);
+      expect(content.errorMessage, 'The server did not accept this request.');
+      expect(installation.refused, isEmpty);
+      // A refusal of the installation still asks for verification.
+      refusals['create-ticket'] = _Peer.denial(403, 'install_revoked');
+      final revoked = await report();
+      expect(revoked.errorMessage, contains('App verification is needed'));
+      expect(installation.refused.single.$1, AuthStatus.installRevoked);
     });
 
     test('a file changed after its session opened is never sent', () async {

@@ -255,6 +255,46 @@ void main() {
     expect(bare.toApiJson().containsKey('altitude'), isFalse);
   });
 
+  test('a copy stores the same bytes as its original', () async {
+    final item = ApiQueueItem(
+      type: 'TX',
+      latitude: 45.26974,
+      longitude: -75.77746,
+      timestamp: DateTime.utc(2026, 12, 17, 12),
+      heardRepeats: '4e(12.25),77(-3.5)',
+      canUploadAfter: 1757400005,
+      externalAntenna: true,
+      retryCount: 2,
+      lastRetryAt: DateTime.utc(2026, 12, 17, 12, 1),
+      noiseFloor: -112,
+      power: 0.3,
+      pingCounter: 7,
+      wireTag: 'MM:abc',
+      altitude: 91.5,
+      altitudeRef: 'msl',
+      altitudeAccuracy: 3.5,
+      autoMode: 'hybrid',
+      radioFreq: '910.525',
+      scopes: ['#one', '#two'],
+    );
+    final copy = item.copy();
+    expect(identical(copy, item), isFalse);
+    expect(identical(copy.scopes, item.scopes), isFalse);
+    // The same key in two boxes: equal files mean no stored field was lost.
+    final first = await Hive.openBox<ApiQueueItem>('original');
+    final second = await Hive.openBox<ApiQueueItem>('copied');
+    await first.put('row', item);
+    await second.put('row', copy);
+    final paths = [first.path!, second.path!];
+    await first.close();
+    await second.close();
+    final bytes = [for (final path in paths) await File(path).readAsBytes()];
+    expect(bytes[0], isNotEmpty);
+    expect(bytes[1], bytes[0]);
+    final reopened = await Hive.openBox<ApiQueueItem>('copied');
+    expect(reopened.get('row')!.toApiJson(), item.toApiJson());
+  });
+
   test(
       'a record genuinely lacking field 21 (written before it existed) '
       'reads scopes as null through the real adapter', () async {

@@ -55,6 +55,35 @@ bool connectionWasAlreadyClosed(Object error) =>
     error is http.ClientException &&
     error.message.contains('Connection closed before full header was received');
 
+/// The connection could not be opened at all, so nothing was written to the
+/// network. A timeout or a connection lost later proves no such thing.
+bool requestNeverLeft(Object error) {
+  if (error is! http.ClientException &&
+      !error.runtimeType.toString().contains('SocketException')) {
+    return false;
+  }
+  final text = error.toString();
+  return text.contains('Failed host lookup') ||
+      text.contains('Connection refused') ||
+      text.contains('Network is unreachable') ||
+      text.contains('No route to host');
+}
+
+/// A report, device or repeater action can be refused for what it says, be
+/// rate limited or meet an outage. None of that is a verdict on the
+/// installation, so it stays with the request that met it and never reaches
+/// the write grant the live drive shares.
+bool refusalStaysWithRequest(AuthScope purpose, AuthStatus status) =>
+    purpose != AuthScope.mapping &&
+    purpose != AuthScope.regionRead &&
+    refusalOfOneRequest(status);
+
+/// The answers that can speak for a single request and nothing else.
+bool refusalOfOneRequest(AuthStatus status) =>
+    status == AuthStatus.proofInvalid ||
+    status == AuthStatus.rateLimited ||
+    status == AuthStatus.verificationUnavailable;
+
 enum _Body { json, multipart, none }
 
 /// One logical operation. The method, target, raw query, body bytes,
@@ -385,6 +414,8 @@ class SignedTransport {
 
   /// Sends [operation], renewing an expired grant at most once. A backoff,
   /// conflict or denial is returned to the caller, which keeps its work.
+  /// The authority hears of a denial only when it concerns the installation
+  /// or the route is one the write grant exists for.
   Future<SignedResponse> send(PreparedOperation operation) async {
     try {
       final authority = operation.purpose == AuthScope.regionRead
@@ -401,7 +432,8 @@ class SignedTransport {
         } else if (status != null &&
             status != AuthStatus.sessionExpired &&
             status != AuthStatus.sessionRevoked &&
-            status != AuthStatus.operationConflict) {
+            status != AuthStatus.operationConflict &&
+            !refusalStaysWithRequest(operation.purpose, status)) {
           await authority.refuse(credential, status, response.retryAfter);
         }
         return response;
@@ -415,29 +447,33 @@ class SignedTransport {
   }
 
   /// Sends under a grant the caller already holds and keeps checking.
-  Future<SignedResponse> sendWith(Grant grant, PreparedOperation operation) {
+  /// [leaving] completes before each request is handed to the network, so
+  /// the caller can record first that the operation may reach the server.
+  Future<SignedResponse> sendWith(Grant grant, PreparedOperation operation,
+      {Future<void> Function()? leaving}) {
     final authority = _installation;
     if (authority is! InstallationAuthority) throw unavailable;
-    return authority
-        .forGrant(grant)
-        .then((credential) => deliver(credential, operation));
+    return authority.forGrant(grant).then(
+        (credential) => deliver(credential, operation, leaving: leaving));
   }
 
   /// One credential, at most two attempts: a request that found its socket
   /// already closed is sent once more with a new proof.
   Future<SignedResponse> deliver(
-      ProofCredential credential, PreparedOperation operation) async {
+      ProofCredential credential, PreparedOperation operation,
+      {Future<void> Function()? leaving}) async {
     try {
-      return await attempt(credential, operation);
+      return await attempt(credential, operation, leaving: leaving);
     } catch (error) {
       if (!connectionWasAlreadyClosed(error)) rethrow;
-      return attempt(credential, operation);
+      return attempt(credential, operation, leaving: leaving);
     }
   }
 
   /// Exactly one HTTP request with a proof made for it.
   Future<SignedResponse> attempt(
-      ProofCredential credential, PreparedOperation operation) async {
+      ProofCredential credential, PreparedOperation operation,
+      {Future<void> Function()? leaving}) async {
     operation._admit(credential);
     final proof = await RequestProof.build(operation, credential,
         issuedAt: _now(),
@@ -453,6 +489,7 @@ class SignedTransport {
           'Content-Type': operation.contentType!,
       });
     if (operation.method != 'GET') request.bodyBytes = operation.bodyBytes;
+    await leaving?.call();
     final response = await _client
         .send(request)
         .then(http.Response.fromStream)

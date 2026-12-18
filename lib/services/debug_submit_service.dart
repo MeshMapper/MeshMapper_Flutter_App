@@ -249,10 +249,22 @@ class DebugSubmitService {
       if (status != 401 && status != 403 && status != 409 && status != 429) {
         return null;
       }
+      // The server answers content it will not take (a long title, a log
+      // that trips its screen) with the generic reason. Verifying again
+      // cannot change that, so the driver is not told to.
+      var content = status == 409;
+      if (status == 403) {
+        try {
+          final reply = json.decode(response.body);
+          content = reply is Map && reply['reason'] == 'proof_invalid';
+        } catch (_) {}
+      }
       final message = status == 429
           ? 'Too many requests. Try again later.'
-          : 'App verification is needed before a report can be sent. '
-              'Reconnect to verify this app, then try again.';
+          : content
+              ? 'The server did not accept this request.'
+              : 'App verification is needed before a report can be sent. '
+                  'Reconnect to verify this app, then try again.';
       _refusalMessage = message;
       debugWarn('[BUG REPORT] Refused by the server ($status), not retrying');
       return message;

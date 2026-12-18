@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:hive/hive.dart';
 
@@ -7,6 +8,7 @@ import '../models/api_queue_item.dart';
 import '../utils/debug_logger_io.dart';
 import '../utils/public_key.dart';
 import 'api_service.dart';
+import 'app_auth/ended_batches.dart';
 import 'app_auth/live_queue_transfers.dart';
 import 'app_auth/live_batch_journal.dart';
 import 'offline_session_service.dart';
@@ -461,6 +463,11 @@ class ApiQueueService {
       _apiService.bindDrive = _bindDrive;
       _apiService.onStationary = discardStationary;
       _apiService.retryTagTransfer = _retryTagTransfer;
+      try {
+        _heldRecords = await EndedBatches.count();
+      } catch (_) {
+        // The count is for display. Each owner's records are read at bind.
+      }
       _startBatchTimer();
       return;
     }
@@ -525,24 +532,31 @@ class ApiQueueService {
     _transferring = true;
     try {
       await _transfers.checkAvailable(owner);
-      // A frozen batch still on the wire is answered by its own request.
-      // Its rows stay queued, and that answer still applies to them.
-      if (_isUploading && _batch?.unsettled == true) {
-        throw const UnconfirmedUpload();
-      }
       _uploadRevision++;
       await _batch?.settle(source);
       final batch = _batch;
       if (batch != null && batch.unsettled) {
-        // A batch that was sent and never settled is reconciled under its
-        // original operation ID first. Until the server answers for it,
-        // none of this queue is offered for a manual upload.
-        await _reconcile(batch).timeout(const Duration(seconds: 10),
-            onTimeout: () {});
-        if (_owner != owner || _session != id || _terminal) {
-          throw const OfflineSaveException();
+        if (batch.held && !_isUploading) {
+          // The drive is still open, and a retry here can finish the batch
+          // exactly once. No later read of its record can do that.
+          await _reconcile(batch).timeout(const Duration(seconds: 10),
+              onTimeout: () {});
+          if (_owner != owner || _session != id || _terminal) {
+            throw const OfflineSaveException();
+          }
         }
-        if (batch.unsettled) throw const UnconfirmedUpload();
+        if (batch.held) {
+          // It may be on the server and has no answer. Only its own rows
+          // are kept back, apart from the queue, for the server's record of
+          // that operation. Everything else is saved below as usual.
+          final parked = batch.size;
+          await batch.park();
+          await _loadEnded(owner);
+          onUploadHeld?.call(parked);
+        } else if (batch.unsettled) {
+          // Frozen for a request that never left the phone.
+          await batch.release();
+        }
       }
       await _retryTagTransfer();
       await _flushRxBuffer();
@@ -556,7 +570,7 @@ class ApiQueueService {
         throw const OfflineSaveException();
       }
       if (source.isEmpty) {
-        // The server's record settled everything. Nothing is left to save.
+        // Settled by the server's record or kept back. Nothing to save.
         onQueueUpdated?.call(queueSize);
         _batch = null;
         return 0;
@@ -588,6 +602,9 @@ class ApiQueueService {
     }
   }
 
+  /// True while a save of this queue for manual upload is running.
+  bool get isTransferring => _transferring;
+
   Future<void> Function()? stopTerminalWriters;
   bool _terminal = false;
   Future<void>? _discarding;
@@ -618,6 +635,7 @@ class ApiQueueService {
         _memoryQueue.clear();
         _rxBuffer.clear();
       }).timeout(const Duration(seconds: 5));
+      await _loadEnded(owner);
       onQueueUpdated?.call(queueSize);
     } finally {
       done.complete();
@@ -669,12 +687,14 @@ class ApiQueueService {
     ];
     _apiService.freezeBatch = (_) async => saved;
     _apiService.frozenBatchText = () => batch.text;
+    _watch(batch);
     final UploadResult result;
     try {
       result = await _apiService.uploadBatch(rows);
     } finally {
       _apiService.freezeBatch = null;
       _apiService.frozenBatchText = null;
+      _unwatch();
     }
     if (batch != _batch || !batch.unsettled) return;
     if (result == UploadResult.success) {
@@ -705,6 +725,175 @@ class ApiQueueService {
       _reissues++;
       _apiService.omitEmbeddedRefill();
       await batch.release();
+    }
+  }
+
+  /// Follows one upload of the frozen [batch]. The journal learns that a
+  /// request may leave before it does, and that it stayed when it could
+  /// not even open a connection. A session refusal that answers the first
+  /// request that could have reached the server frees the rows: the server
+  /// holds nothing for them. A refusal of a later retry proves less, since
+  /// an earlier request may have been committed, and leaves the batch held.
+  void _watch(LiveBatchJournal batch) {
+    var first = false;
+    var departures = 0;
+    _apiService.batchLeaving = (generation) async {
+      departures++;
+      final marked = await batch.leaving(
+          generation, clock.now().millisecondsSinceEpoch);
+      first = first || marked;
+    };
+    _apiService.batchStayed = () async {
+      if (first && departures == 1) {
+        await batch.stayed();
+        first = false;
+      }
+    };
+    _apiService.batchRefused = () async {
+      if (first && batch.unsettled && !batch.conflicted) {
+        await batch.release();
+      }
+    };
+  }
+
+  void _unwatch() {
+    _apiService.batchLeaving = null;
+    _apiService.batchStayed = null;
+    _apiService.batchRefused = null;
+  }
+
+  /// Observations of batches that were sent, never answered and kept back
+  /// when their drive ended, for every owner on the selected server. They
+  /// are in no queue and no manual recording.
+  int get heldRecordCount => _heldRecords;
+  int _heldRecords = 0;
+
+  /// A batch of this many observations was kept back from a save because
+  /// the server may already hold it.
+  void Function(int rows)? onUploadHeld;
+
+  var _ended = <EndedBatch>[];
+  final _unknowable = <String>{};
+  int _endedTries = 0;
+  DateTime? _endedRetryAt;
+  static const _endedTryLimit = 8;
+  static const _recordLifetime = Duration(days: 90);
+
+  Future<void> _loadEnded(String owner) async {
+    _ended = await EndedBatches.of(owner);
+    _heldRecords = await EndedBatches.count();
+  }
+
+  /// Asks the server what it recorded for each batch of this owner that
+  /// was sent and never answered before its drive ended. The saved bytes
+  /// go out under their original session and operation with a new proof.
+  ///
+  /// A recorded result is credited once and the batch forgotten. A refusal
+  /// frees the untagged rows for a new operation only when it is a verdict:
+  /// the grant and key were accepted on another request close in time, the
+  /// key generation is the one the batch was sent under, the batch is less
+  /// than 90 days old, no admission or release of our own is on the wire,
+  /// and a second request gets the same refusal. Any other answer leaves
+  /// the rows where they are. Past 90 days or under another key generation
+  /// no answer can say what happened, so they stay kept and are not asked
+  /// about again on this drive.
+  Future<void> _settleEnded() async {
+    final owner = _owner;
+    final box = _box;
+    if (owner == null || box == null || _ended.isEmpty || _terminal) return;
+    if (_endedRetryAt?.isAfter(clock.now()) == true ||
+        _endedTries >= _endedTryLimit) {
+      return;
+    }
+    final generation = _generation;
+    // A save or a clear that started meanwhile owns the queue. An answer
+    // that arrives then is not applied, and the record answers again later.
+    bool current() =>
+        _owner == owner &&
+        _box == box &&
+        !_terminal &&
+        !_transferring &&
+        generation == _generation &&
+        _apiService.driveOwner == owner;
+    Future<EndedReplay> ask(EndedBatch batch) => _apiService
+        .replayEndedBatch(batch.text, batch.operation, current: current);
+    var unanswered = false;
+    Duration? wait;
+    for (final batch in _ended.toList()) {
+      if (!current()) return;
+      if (_unknowable.contains(batch.operation)) continue;
+      final first = await ask(batch);
+      if (!current()) return;
+      if (first.outcome == EndedOutcome.committed) {
+        await _creditEnded(batch, first.rejected);
+        continue;
+      }
+      final age = clock.now().millisecondsSinceEpoch - batch.sentAt;
+      if (first.outcome == EndedOutcome.absent &&
+          (age < 0 ||
+              age >= _recordLifetime.inMilliseconds ||
+              first.generation != batch.generation)) {
+        _unknowable.add(batch.operation);
+        continue;
+      }
+      if (first.outcome == EndedOutcome.absent &&
+          first.vouched &&
+          !_apiService.sessionChanging) {
+        final second = await ask(batch);
+        if (!current()) return;
+        if (second.outcome == EndedOutcome.committed) {
+          await _creditEnded(batch, second.rejected);
+          continue;
+        }
+        if (second.outcome == EndedOutcome.absent &&
+            second.status == first.status &&
+            second.vouched &&
+            second.generation == batch.generation &&
+            !_apiService.sessionChanging) {
+          final restored = await EndedBatches.release(batch, box);
+          _ended.remove(batch);
+          debugLog('[API QUEUE] An unanswered batch was not on the server: '
+              '$restored of ${batch.rows} rows are queued again');
+          continue;
+        }
+        wait = _longer(wait, second.retryAfter);
+      }
+      unanswered = true;
+      wait = _longer(wait, first.retryAfter);
+    }
+    if (unanswered) {
+      _endedTries++;
+      _endedRetryAt = clock.now().add(_longer(
+          wait, Duration(seconds: 30 << (_endedTries - 1).clamp(0, 5)))!);
+    }
+    _heldRecords = await EndedBatches.count();
+    onQueueUpdated?.call(queueSize);
+  }
+
+  static Duration? _longer(Duration? a, Duration? b) =>
+      a == null || b != null && b > a ? b : a;
+
+  /// The server committed [batch] before its drive ended. Its rows are
+  /// forgotten first and then credited exactly as the lost reply would
+  /// have, with the same count of rejected transmissions.
+  Future<void> _creditEnded(EndedBatch batch, int rejected) async {
+    final rows = batch.data();
+    final items = await EndedBatches.settle(batch);
+    _ended.remove(batch);
+    final sent = [
+      for (final item in items)
+        if (item.type != 'ADVERT' && !(rejected > 0 && item.hasWireTag)) item
+    ];
+    final credit =
+        rows.where((row) => row['type'] != 'ADVERT').length - rejected;
+    if (credit > 0) onUploadSuccess?.call(credit, sent);
+    final forwardable = withoutAdvertItems(rejected > 0
+        ? rows.where((row) => row['wire_tag'] == null).toList()
+        : rows);
+    if (forwardable.isNotEmpty) {
+      customApiService?.forwardPings(scopesAllowedGetter?.call() == false
+          ? withoutScopesItems(forwardable)
+          : forwardable);
     }
   }
 
@@ -777,6 +966,11 @@ class ApiQueueService {
     }
     final batch = LiveBatchJournal(owner, id, box);
     await batch.recover();
+    await EndedBatches.finishReleases(owner, box);
+    await _loadEnded(owner);
+    _unknowable.clear();
+    _endedTries = 0;
+    _endedRetryAt = null;
     if (!current()) throw const OfflineSaveException();
     _batch = batch;
     for (final item in box.values.where((i) => i.hasWireTag).toList()) {
@@ -796,6 +990,8 @@ class ApiQueueService {
       await finishTag(id, pending.pingCounter!,
           _apiService.reservations.pendingHeard ?? pending.heardRepeats);
     }
+    // Batches left unanswered by an earlier drive are asked about first.
+    if (_ended.isNotEmpty) _schedulePingFlush();
     onQueueUpdated?.call(queueSize);
   }
 
@@ -1656,6 +1852,8 @@ class ApiQueueService {
           await _reconcile(held);
           return;
         }
+        await _settleEnded();
+        if (generation != _generation || revision != _uploadRevision) return;
       }
       await _retryTagTransfer();
       if (generation != _generation || revision != _uploadRevision) return;
@@ -1794,6 +1992,7 @@ class ApiQueueService {
         };
         // The journal's own text goes on the wire, never a second encoding.
         _apiService.frozenBatchText = () => batch.text;
+        _watch(batch);
       }
       final UploadResult result;
       try {
@@ -1801,6 +2000,7 @@ class ApiQueueService {
       } finally {
         _apiService.freezeBatch = null;
         _apiService.frozenBatchText = null;
+        _unwatch();
       }
       if (revision != _uploadRevision) return;
       // Disconnect or Offline Mode may have saved and cleared this queue
@@ -2010,8 +2210,11 @@ class ApiQueueService {
       _transferring = true;
       _uploadRevision++;
       _bumpGeneration();
-      // Captures still waiting in the batching buffer belong to this clear.
+      // Captures already waiting in the batching buffer belong to this
+      // clear. They are taken out now and put back if the clear fails.
+      final buffered = Map.of(_rxBuffer);
       _rxBuffer.clear();
+      var cleared = false;
       final earlier = _writers.toList();
       final gate = Completer<void>();
       _clearing = gate.future;
@@ -2028,9 +2231,19 @@ class ApiQueueService {
         final memory = _memoryQueue.toList();
         final batch = _batch ?? LiveBatchJournal(_owner!, _session!, _box!);
         await batch.cancel(onBatchClear);
+        cleared = true;
         _memoryQueue.removeWhere(memory.contains);
+        // The driver's clear also drops what an earlier drive left
+        // unanswered. Nothing else ever removes those rows unasked.
+        await EndedBatches.discard(_owner!);
+        await _loadEnded(_owner!);
         onQueueUpdated?.call(queueSize);
       } finally {
+        if (!cleared) {
+          for (final entry in buffered.entries) {
+            (_rxBuffer[entry.key] ??= []).insertAll(0, entry.value);
+          }
+        }
         _clearing = null;
         _transferring = false;
         gate.complete();
@@ -2254,10 +2467,7 @@ class ApiQueueService {
   /// Count excluded TX and collect replayable rows from the same queue snapshot.
   Future<({List<Map<String, dynamic>> pending, int tagged})>
       disconnectSnapshot() async {
-    if (_batch != null) {
-      await _batch!.settle(_box!);
-      if (_batch?.conflicted == true) throw const OfflineSaveException();
-    }
+    if (_batch != null) await _batch!.settle(_box!);
     await _retryTagTransfer();
     await _flushRxBuffer();
     final hiveItems = _owner == null

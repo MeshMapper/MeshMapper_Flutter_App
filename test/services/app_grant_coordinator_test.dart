@@ -19,12 +19,14 @@ import 'package:mesh_mapper/services/api_service.dart';
 import 'package:mesh_mapper/services/app_auth/auth_store.dart';
 import 'package:mesh_mapper/services/app_auth/enrollment_client.dart';
 import 'package:mesh_mapper/services/app_auth/grant_coordinator.dart';
+import 'package:mesh_mapper/services/app_auth/live_queue_transfers.dart';
 import 'package:mesh_mapper/services/app_auth/mapping_authorization.dart';
 import 'package:mesh_mapper/services/app_auth/models.dart';
 import 'package:mesh_mapper/services/app_auth/native_keys.dart';
 import 'package:mesh_mapper/services/app_auth/signed_transport.dart';
 import 'package:mesh_mapper/services/repeater_admin/repeater_admin_api.dart';
 import 'package:mesh_mapper/services/app_auth/tag_reservations.dart';
+import 'package:mesh_mapper/services/debug_submit_service.dart';
 import 'package:mesh_mapper/services/bluetooth/bluetooth_service.dart';
 import 'package:mesh_mapper/services/external_commands/external_command_models.dart';
 import 'package:mesh_mapper/services/fix_altitude.dart';
@@ -744,7 +746,11 @@ void main() {
       OfflineSessionService? saved,
       void Function(Map, String)? observe,
       Future<void> Function(ApiQueueService)? early,
-      Future<http.Response> Function()? batch}) async {
+      Future<http.Response> Function()? batch,
+      Future<http.Response> Function(Map<String, dynamic>, String)? wardrive,
+      String Function(int admission)? session,
+      void Function(Map<String, dynamic>)? onAuth,
+      Duration Function()? uptime}) async {
     final dir = await Directory.systemTemp.createTemp('signed-queue-');
     Hive.init(dir.path);
     addTearDown(() async {
@@ -752,14 +758,18 @@ void main() {
       await dir.delete(recursive: true);
     });
     var connects = 0;
-    final gateway =
-        MappingAuthorization(() => coordinator, send: (_, leg, body, op) async {
+    var admissions = 0;
+    final gateway = MappingAuthorization(() => coordinator, uptime: uptime,
+        send: (_, leg, body, op) async {
       if (leg == 'wardrive') observe?.call(body, op);
+      if (leg == 'wardrive' && wardrive != null) return wardrive(body, op);
       if (leg == 'wardrive' && batch != null) return batch();
       if (body['reason'] == 'disconnect' && releaseLost) {
         throw TimeoutException('lost release');
       }
       if (leg == 'auth') connects++;
+      if (leg == 'auth') onAuth?.call(body);
+      if (leg == 'auth' && body['reason'] != 'disconnect') admissions++;
       final now = time + connects;
       return http.Response(
           jsonEncode({
@@ -769,7 +779,7 @@ void main() {
             'rejected': rejected,
             if (rejected > 0) 'rejected_reason': 'wire_tag_mismatch',
             if (leg == 'auth') ...{
-              'session_id': 'ZZZ-20261217-0005',
+              'session_id': session?.call(admissions) ?? 'ZZZ-20261217-0005',
               'zone': {'code': 'ZZZ'},
               'rx_allowed': true,
               if (connects == 1)
@@ -908,6 +918,115 @@ void main() {
     expect(claims(wire[2])['jti'], isNot(claims(wire[1])['jti']));
     expect(wire.map((request) => claims(request)['jti']).toSet().length, 5);
     expect(jsonDecode(wire[3].body)['action'], 'mine');
+  });
+
+  test('a refused report, device or repeater action leaves the drive uploading',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('signed-refusal-');
+    Hive.init(dir.path);
+    addTearDown(() async {
+      await Hive.close();
+      await dir.delete(recursive: true);
+    });
+    final routes = <String>[];
+    http.Response? refusal;
+    final signed = SignedTransport(
+        installation: InstallationAuthority(() => coordinator),
+        now: () => time,
+        client: MockClient((request) async {
+          final route = request.url.pathSegments.last;
+          routes.add(route);
+          final refused = refusal;
+          if (refused != null && route != 'wardrive' && route != 'auth') {
+            return refused;
+          }
+          return http.Response(
+              jsonEncode({
+                'success': true,
+                'tx_allowed': true,
+                'expires_at': time + 300,
+                'rejected': 0,
+                if (route == 'auth') ...{
+                  'session_id': 'ZZZ-20261217-0005',
+                  'zone': {'code': 'ZZZ'},
+                  'rx_allowed': true,
+                  ...block(1)
+                },
+              }),
+              200,
+              headers: {
+                'date': HttpDate.format(DateTime.fromMillisecondsSinceEpoch(
+                    time * 1000,
+                    isUtc: true))
+              });
+        }));
+    final gateway = MappingAuthorization(() => coordinator, transport: signed);
+    final api = ApiService(installation: gateway, elapsed: () => 10);
+    final queue = ApiQueueService(apiService: api);
+    await queue.init();
+    addTearDown(() {
+      api.dispose();
+      queue.dispose();
+    });
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'aa' * 32, lat: 0, lon: 0);
+    final grant = await require();
+    final debug = DebugSubmitService(
+        retryDelayUnit: const Duration(milliseconds: 1),
+        client: MockClient((_) async => fail('no keyed request')),
+        transport: signed);
+    final admin = RepeaterAdminApi(
+        client: MockClient((_) async => fail('no keyed request')),
+        sessionId: () => api.sessionId,
+        appVersion: () => '1.0.0',
+        radioConfig: () => null,
+        installation: gateway);
+    Future<BugReportResult> report() => debug.submitBugReport(
+        title: 'x' * 201,
+        body: 'A pasted key ${'ab' * 32}',
+        platform: 'app',
+        ticketType: 'bug',
+        deviceId: 'dev',
+        publicKey: 'AB' * 32,
+        appVersion: '1.0.0',
+        devicePlatform: 'ios');
+    Future<void> device() => api.reportUnknownDevice(
+        manufacturer: 'Fixture board',
+        appVersion: '1.0.0',
+        firmwareVersion: 'v1',
+        operationId: mappingOperationId());
+
+    // The server refuses content it will not take with its generic reason.
+    refusal = http.Response(
+        jsonEncode({'success': false, 'reason': 'proof_invalid'}), 403);
+    final refused = await report();
+    expect(refused.success, false);
+    expect(refused.errorMessage, 'The server did not accept this request.');
+    expect((await admin.mine()).failure, RepeaterAdminFailureKind.invalid);
+    await device();
+    // Neither a rate limit nor an outage on these routes pauses mapping.
+    refusal = http.Response(
+        jsonEncode({'success': false, 'reason': 'rate_limited'}), 429,
+        headers: {'retry-after': '600'});
+    expect((await report()).success, false);
+    expect((await admin.mine()).failure, RepeaterAdminFailureKind.rateLimited);
+    await device();
+    refusal = http.Response('', 503, headers: {'retry-after': '600'});
+    expect((await report()).success, false);
+    expect((await admin.mine()).failure, RepeaterAdminFailureKind.network);
+    await device();
+    expect(routes.where((route) => route != 'auth').toSet(),
+        {'create-ticket', 'repeater', 'devices'});
+
+    // The same grant is still good and the live queue still uploads.
+    expect(coordinator.status, isNull);
+    expect(await require(), same(grant));
+    await fixtureRx(queue, 73);
+    await queue.forceUpload();
+    expect(queue.queueSize, 0);
+    expect(routes.last, 'wardrive');
+    await restart();
+    expect(await require(), isNotNull);
   });
 
   test('repeater actions are signed per permission and keep typed refusals',
@@ -1249,21 +1368,24 @@ void main() {
     final files = OfflineSessionService();
     SharedPreferences.setMockInitialValues({});
     await files.init();
-    await expectLater(
-        queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
-        throwsA(isA<OfflineSaveException>()));
+    // A save keeps the conflicted rows out of the manual copy and out of
+    // the queue. They wait for the server's record or the driver's clear.
+    expect(await queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
+        0);
     expect(files.sessions, isEmpty);
     expect(calls, 5);
-    // A restart on the same drive keeps the hold.
+    expect(queue.queueSize, 0);
+    expect(queue.heldRecordCount, 1);
     await Hive.close();
     final next = ApiQueueService(apiService: api);
     await next.init();
     addTearDown(next.dispose);
+    expect(next.heldRecordCount, 1);
     await api.requestAuth(
         reason: 'connect', publicKey: 'aa' * 32, lat: 0, lon: 0);
-    expect(next.queueSize, 1);
-    await next.clear();
     expect(next.queueSize, 0);
+    await next.clear();
+    expect(next.heldRecordCount, 0);
   });
 
   test('an unanswered batch is settled by its operation before any manual copy',
@@ -1294,62 +1416,671 @@ void main() {
     expect(credited, 1);
   });
 
-  test('an unanswered batch is withheld from manual upload until answered',
-      () async {
-    final sent = <(String, String)>[];
-    var reachable = false;
-    final (_, queue) = await queueFixture(
-        observe: (body, id) => sent.add((id, jsonEncode(body))),
-        batch: () async {
-          if (!reachable) throw TimeoutException('lost');
-          return reply(accepted());
+  /// A drive against the batch peer. The wire can lose a request before it
+  /// arrives, or its reply on the way back.
+  Future<(ApiService, ApiQueueService, _BatchPeer, _Wire)> endedDrive(
+      {Duration Function()? uptime, OfflineSessionService? saved}) async {
+    final peer = _BatchPeer(() => time);
+    final wire = _Wire();
+    final (api, queue) = await queueFixture(
+        saved: saved,
+        uptime: uptime,
+        session: (admission) => 'ZZZ-20261217-000${4 + admission}',
+        onAuth: peer.auth,
+        wardrive: (body, op) async {
+          if (body['action'] != 'batch') return reply(accepted());
+          wire.sent.add((op, jsonEncode(body)));
+          if (wire.lose == 'request') throw TimeoutException('lost');
+          if (wire.lose == 'offline') {
+            throw const SocketException("Failed host lookup: 'example.invalid'");
+          }
+          final hold = wire.hold;
+          final posted = wire.posted;
+          final answer = wire.answer?.call(body, op) ?? peer.post(body, op);
+          posted?.complete();
+          if (hold != null) await hold.future;
+          if (wire.lose == 'reply') throw TimeoutException('lost');
+          return answer;
         });
+    return (api, queue, peer, wire);
+  }
+
+  Future<OfflineSessionService> manualFiles() async {
     SharedPreferences.setMockInitialValues({});
     final files = OfflineSessionService();
     await files.init();
+    return files;
+  }
+
+  Future<void> nextDrive(ApiService api, ApiQueueService queue,
+      {bool release = true}) async {
+    if (release) {
+      await api.requestAuth(reason: 'disconnect', publicKey: 'aa' * 32);
+    }
+    await queue.clearOnDisconnect();
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'aa' * 32, lat: 0, lon: 0);
+  }
+
+  Box<String> endedBox() => Hive.box<String>('drive_ended_v1');
+
+  test('only the rows of a possibly sent batch are kept back from a manual copy',
+      () async {
+    final (api, queue, peer, wire) = await endedDrive();
+    final held = <int>[];
+    queue.onUploadHeld = held.add;
+    final files = await manualFiles();
     await fixtureRx(queue, 32);
+    wire.lose = 'request';
     await queue.forceUpload();
+    expect(
+        jsonDecode(Hive.box<String>('drive_batches_v1').get(api.driveOwner)!)[
+            'sent'],
+        isNotNull);
     await fixtureRx(queue, 33);
-    await expectLater(
-        queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
-        throwsA(isA<UnconfirmedUpload>()));
-    expect(files.sessions, isEmpty);
-    expect(queue.queueSize, 2);
-    reachable = true;
-    await queue.forceUpload();
-    expect(sent.length, 3);
-    expect(sent.map((request) => request.$1).toSet().length, 1);
-    expect(sent.map((request) => request.$2).toSet().length, 1);
-    expect(queue.queueSize, 1);
+    // The drive ends with no answer. The batch that may have arrived stays
+    // out of the manual copy. The row that was never in it is saved.
     expect(await queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
         1);
     expect(files.sessions.single.data['pings'].single['timestamp'], 33);
+    expect(held, [1]);
+    expect(queue.queueSize, 0);
+    expect(queue.heldRecordCount, 1);
+    expect(endedBox().length, 1);
+    expect(Hive.box<String>('drive_batches_v1').get(api.driveOwner), isNull);
+    // One retry while the drive was still open, same bytes and operation.
+    expect(wire.sent.length, 2);
+    expect(wire.sent[1], wire.sent[0]);
+    expect(peer.commits, 0);
   });
 
-  test('a batch still on the wire is never copied for manual upload',
-      () async {
-    final response = Completer<http.Response>();
-    final posted = Completer<void>();
-    var calls = 0;
-    final (_, queue) = await queueFixture(batch: () {
-      calls++;
-      posted.complete();
-      return response.future;
-    });
-    SharedPreferences.setMockInitialValues({});
-    final files = OfflineSessionService();
-    await files.init();
+  test('a batch that never left the phone is saved with the rest', () async {
+    final (api, queue, peer, wire) = await endedDrive();
+    final held = <int>[];
+    queue.onUploadHeld = held.add;
+    final files = await manualFiles();
     await fixtureRx(queue, 34);
+    wire.lose = 'offline';
+    await queue.forceUpload();
+    // Frozen, but no connection was ever opened for it.
+    final frozen =
+        jsonDecode(Hive.box<String>('drive_batches_v1').get(api.driveOwner)!);
+    expect(frozen['body'], isNotNull);
+    expect(frozen.containsKey('sent'), false);
+    await fixtureRx(queue, 35);
+    expect(await queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
+        2);
+    expect(files.sessions.single.data['pings'].map((row) => row['timestamp']),
+        [34, 35]);
+    expect(held, isEmpty);
+    expect(queue.heldRecordCount, 0);
+    expect(endedBox().isEmpty, true);
+    expect(wire.sent.length, 1);
+    expect(peer.commits, 0);
+    // Nothing is left to ask the server about on the next drive.
+    wire.lose = null;
+    await nextDrive(api, queue);
+    await queue.forceUpload();
+    expect(wire.sent.length, 1);
+  });
+
+  test('a connection failure after an earlier timeout still counts as sent',
+      () async {
+    final (api, queue, _, wire) = await endedDrive();
+    await fixtureRx(queue, 36);
+    wire.lose = 'request';
+    await queue.forceUpload();
+    wire.lose = 'offline';
+    await queue.forceUpload();
+    expect(wire.sent.length, 2);
+    expect(
+        jsonDecode(Hive.box<String>('drive_batches_v1').get(api.driveOwner)!)[
+            'sent'],
+        isNotNull);
+  });
+
+  test('a batch still on the wire is kept back and its late answer is not lost',
+      () async {
+    final (api, queue, peer, wire) = await endedDrive();
+    var credited = 0;
+    queue.onUploadSuccess = (count, _) => credited += count;
+    final files = await manualFiles();
+    await fixtureRx(queue, 37);
+    final hold = wire.hold = Completer<void>();
+    final posted = wire.posted = Completer<void>();
+    final upload = queue.forceUpload();
+    // The server has committed the batch. Its reply is still on the way.
+    await posted.future;
+    wire.hold = null;
+    wire.posted = null;
+    await fixtureRx(queue, 38);
+    expect(await queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
+        1);
+    expect(files.sessions.single.data['pings'].single['timestamp'], 38);
+    expect(queue.heldRecordCount, 1);
+    // The answer arrives after the save. It is not applied to a queue that
+    // has moved on, and the server's record still credits the batch once.
+    hold.complete();
+    await upload;
+    expect(credited, 0);
+    await nextDrive(api, queue);
+    await queue.forceUpload();
+    expect(credited, 1);
+    expect(peer.commits, 1);
+    expect(queue.heldRecordCount, 0);
+    expect(wire.sent.map((request) => request.$1).toSet().length, 1);
+  });
+
+  test('a session refusal that answers the first request frees the batch',
+      () async {
+    final (api, queue, peer, wire) = await endedDrive();
+    final held = <int>[];
+    queue.onUploadHeld = held.add;
+    final files = await manualFiles();
+    var saved = -1;
+    api.onSessionError = (reason, message, {subReason}) async {
+      // The handler runs inside the upload that was refused, as in the app.
+      saved = await queue.transferForDisconnect(files,
+          devicePublicKey: 'aa' * 32);
+    };
+    await fixtureRx(queue, 39);
+    await fixtureRx(queue, 40);
+    wire.answer = (_, __) => denial(AuthStatus.sessionRevoked);
+    await queue.forceUpload();
+    expect(wire.sent.length, 1);
+    expect(saved, 2);
+    expect(files.sessions.single.data['pings'].map((row) => row['timestamp']),
+        [39, 40]);
+    expect(held, isEmpty);
+    expect(queue.heldRecordCount, 0);
+    expect(queue.queueSize, 0);
+    expect(peer.commits, 0);
+  });
+
+  test('a session refusal of a retry leaves the possibly sent batch kept back',
+      () async {
+    final (api, queue, peer, wire) = await endedDrive();
+    final held = <int>[];
+    queue.onUploadHeld = held.add;
+    final files = await manualFiles();
+    var saved = -1;
+    api.onSessionError = (reason, message, {subReason}) async {
+      saved = await queue.transferForDisconnect(files,
+          devicePublicKey: 'aa' * 32);
+    };
+    await fixtureRx(queue, 41);
+    // The first request commits and its reply is lost. The retry meets a
+    // session that has ended in the meantime.
+    wire.lose = 'reply';
+    await queue.forceUpload();
+    expect(peer.commits, 1);
+    await fixtureRx(queue, 42);
+    wire.lose = null;
+    wire.answer = (_, __) => denial(AuthStatus.sessionRevoked);
+    await queue.forceUpload();
+    expect(wire.sent.length, 2);
+    expect(saved, 1);
+    expect(files.sessions.single.data['pings'].single['timestamp'], 42);
+    expect(held, [1]);
+    expect(queue.heldRecordCount, 1);
+  });
+
+  test('a session refusal of the retry a save makes itself still saves the rest',
+      () async {
+    final (api, queue, peer, wire) = await endedDrive();
+    final held = <int>[];
+    queue.onUploadHeld = held.add;
+    final files = await manualFiles();
+    final refusals = <String?>[];
+    // A save that is already running hears the refusal and carries on.
+    api.onSessionError =
+        (reason, message, {subReason}) async => refusals.add(reason);
+    await fixtureRx(queue, 43);
+    wire.lose = 'reply';
+    await queue.forceUpload();
+    await fixtureRx(queue, 44);
+    wire.lose = null;
+    wire.answer = (_, __) => denial(AuthStatus.sessionRevoked);
+    expect(await queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
+        1);
+    expect(refusals, ['session_revoked']);
+    expect(wire.sent.length, 2);
+    expect(files.sessions.single.data['pings'].single['timestamp'], 44);
+    expect(held, [1]);
+    expect(queue.heldRecordCount, 1);
+    expect(peer.commits, 1);
+  });
+
+  test('a release waits for a batch request that is still out', () async {
+    final (api, queue, peer, wire) = await endedDrive();
+    var credited = 0;
+    queue.onUploadSuccess = (count, _) => credited += count;
+    final first = api.sessionId!;
+    await fixtureRx(queue, 45);
+    final hold = wire.hold = Completer<void>();
+    final posted = wire.posted = Completer<void>();
     final upload = queue.forceUpload();
     await posted.future;
-    await expectLater(
-        queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
-        throwsA(isA<UnconfirmedUpload>()));
-    expect(files.sessions, isEmpty);
-    response.complete(reply(accepted()));
+    wire.hold = null;
+    wire.posted = null;
+    // The driver disconnects while the batch has no answer yet. The server
+    // must not see the session end before it has answered the batch.
+    final release =
+        api.requestAuth(reason: 'disconnect', publicKey: 'aa' * 32);
+    await pumpEventQueue();
+    expect(peer.closed, isEmpty);
+    hold.complete();
     await upload;
-    expect(calls, 1);
+    await release;
+    expect(peer.closed, {first});
+    expect(peer.commits, 1);
+    // An answer that arrives once the release has begun is not applied.
+    // The server's record credits the batch on the next drive, once.
+    expect(credited, 0);
+    await nextDrive(api, queue, release: false);
+    await queue.forceUpload();
+    expect(credited, 1);
+    expect(peer.commits, 1);
     expect(queue.queueSize, 0);
+    expect(queue.heldRecordCount, 0);
+  });
+
+  test('a committed batch whose reply was lost is credited once by its record',
+      () async {
+    final (api, queue, peer, wire) = await endedDrive();
+    var credited = 0;
+    queue.onUploadSuccess = (count, _) => credited += count;
+    final files = await manualFiles();
+    final first = api.sessionId!;
+    await fixtureRx(queue, 101);
+    wire.lose = 'reply';
+    await queue.forceUpload();
+    expect(peer.commits, 1);
+    await fixtureRx(queue, 102);
+    expect(await queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
+        1);
+    expect(files.sessions.single.data['pings'].single['timestamp'], 102);
+    wire.lose = null;
+    await nextDrive(api, queue);
+    expect(api.sessionId, isNot(first));
+    final open = (
+      api.listeningOnly,
+      api.sessionExpiresAt,
+      api.reservations.issued,
+      api.reservations.low
+    );
+    // A reply that looked like a live one must change nothing either.
+    wire.answer = (body, op) {
+      final recorded = peer.post(body, op);
+      if (body['session_id'] != first) return recorded;
+      return reply({
+        ...jsonDecode(recorded.body) as Map,
+        'tx_allowed': true,
+        'expires_at': time + 9000,
+        ...block(1985)
+      });
+    };
+    await queue.forceUpload();
+    // The exact bytes went out again under the first session and operation.
+    expect(wire.sent.length, 3);
+    expect(wire.sent[2], wire.sent[0]);
+    expect(jsonDecode(wire.sent[2].$2)['session_id'], first);
+    expect(peer.commits, 1);
+    expect(credited, 1);
+    expect(queue.heldRecordCount, 0);
+    expect(endedBox().isEmpty, true);
+    // Nothing from the ended session reached the open one: no expiry, no
+    // transmit permission and no tags.
+    expect(
+        (
+          api.listeningOnly,
+          api.sessionExpiresAt,
+          api.reservations.issued,
+          api.reservations.low
+        ),
+        open);
+    // It is neither asked about nor credited a second time.
+    await queue.forceUpload();
+    expect(wire.sent.length, 3);
+    await fixtureRx(queue, 103);
+    await queue.forceUpload();
+    expect(wire.sent.length, 4);
+    expect(wire.sent[3].$1, isNot(wire.sent[0].$1));
+    expect(jsonDecode(wire.sent[3].$2)['session_id'], api.sessionId);
+    expect(peer.commits, 2);
+    expect(credited, 2);
+  });
+
+  for (final ending in ['closed', 'timed out']) {
+    test(
+        'a batch the server never held is queued again after two refusals, '
+        'session $ending', () async {
+      final (api, queue, peer, wire) = await endedDrive();
+      var credited = 0;
+      queue.onUploadSuccess = (count, _) => credited += count;
+      final files = await manualFiles();
+      final first = api.sessionId!;
+      await fixtureRx(queue, 111);
+      wire.lose = 'request';
+      await queue.forceUpload();
+      expect(await queue.transferForDisconnect(files,
+              devicePublicKey: 'aa' * 32),
+          0);
+      expect(queue.heldRecordCount, 1);
+      wire.lose = null;
+      if (ending == 'timed out') peer.lapse(first);
+      await nextDrive(api, queue, release: ending == 'closed');
+      final statuses = <int>[];
+      wire.answer = (body, op) {
+        final answer = peer.post(body, op);
+        statuses.add(answer.statusCode);
+        return answer;
+      };
+      await queue.forceUpload();
+      // Two reads of the record under the first session, both refused in
+      // the way the server refuses a batch it holds nothing for. Only then
+      // does the row travel as a new operation of the open session.
+      expect(statuses, [ending == 'closed' ? 403 : 401, statuses.first, 200]);
+      expect(wire.sent.length, 5);
+      expect(wire.sent[2], wire.sent[0]);
+      expect(wire.sent[3], wire.sent[0]);
+      final reissued = jsonDecode(wire.sent[4].$2) as Map;
+      expect(wire.sent[4].$1, isNot(wire.sent[0].$1));
+      expect(reissued['session_id'], api.sessionId);
+      expect(reissued['data'], jsonDecode(wire.sent[0].$2)['data']);
+      expect(peer.commits, 1);
+      expect(credited, 1);
+      expect(queue.heldRecordCount, 0);
+      expect(queue.queueSize, 0);
+      expect(files.sessions, isEmpty);
+      // The refusal stayed with that batch. The grant is still good.
+      expect(coordinator.status, isNull);
+    });
+  }
+
+  test('a single refusal never releases the rows', () async {
+    var now = DateTime.utc(2026, 12, 17, 12);
+    await withClock(Clock(() => now), () async {
+      final (api, queue, peer, wire) = await endedDrive();
+      final files = await manualFiles();
+      final first = api.sessionId!;
+      await fixtureRx(queue, 121);
+      wire.lose = 'request';
+      await queue.forceUpload();
+      await queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32);
+      wire.lose = null;
+      await nextDrive(api, queue);
+      var reads = 0;
+      wire.answer = (body, op) {
+        if (body['session_id'] != first) return null;
+        // The second read meets an outage, which is never a verdict.
+        return ++reads == 2
+            ? http.Response('', 503, headers: {'retry-after': '60'})
+            : null;
+      };
+      await queue.forceUpload();
+      expect(reads, 2);
+      expect(wire.sent.length, 4);
+      expect(queue.heldRecordCount, 1);
+      expect(queue.queueSize, 0);
+      expect(peer.commits, 0);
+      // The outage did not pause the drive, and nothing is asked again
+      // before the wait the server named has passed.
+      expect(coordinator.status, isNull);
+      await queue.forceUpload();
+      expect(reads, 2);
+      now = now.add(const Duration(minutes: 5));
+      await queue.forceUpload();
+      expect(reads, 4);
+      expect(queue.heldRecordCount, 0);
+      expect(peer.commits, 1);
+      expect(jsonDecode(wire.sent.last.$2)['session_id'], api.sessionId);
+    });
+  });
+
+  test('a refusal is no verdict without another request accepted close in time',
+      () async {
+    var now = DateTime.utc(2026, 12, 17, 12);
+    var up = Duration.zero;
+    await withClock(Clock(() => now), () async {
+      final (api, queue, peer, wire) = await endedDrive(uptime: () => up);
+      final files = await manualFiles();
+      await fixtureRx(queue, 131);
+      wire.lose = 'request';
+      await queue.forceUpload();
+      await queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32);
+      wire.lose = null;
+      await nextDrive(api, queue);
+      // Nothing else was accepted under this grant for a while, so the
+      // refusal could as well come from a wrong clock or a stale grant.
+      up += const Duration(minutes: 3);
+      await queue.forceUpload();
+      expect(wire.sent.length, 3);
+      expect(queue.heldRecordCount, 1);
+      expect(peer.commits, 0);
+      // A heartbeat is accepted under the same grant and key.
+      expect((await api.sendHeartbeat(lat: 0, lon: 0))?['success'], true);
+      now = now.add(const Duration(minutes: 5));
+      await queue.forceUpload();
+      expect(queue.heldRecordCount, 0);
+      expect(peer.commits, 1);
+    });
+  });
+
+  for (final cause in ['after 90 days', 'under another key generation']) {
+    test('a refusal $cause leaves the rows kept and never sends them',
+        () async {
+      var now = DateTime.utc(2026, 12, 17, 12);
+      await withClock(Clock(() => now), () async {
+        final (api, queue, peer, wire) = await endedDrive();
+        final files = await manualFiles();
+        await fixtureRx(queue, 141);
+        wire.lose = 'request';
+        await queue.forceUpload();
+        await queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32);
+        wire.lose = null;
+        if (cause == 'after 90 days') {
+          now = now.add(const Duration(days: 90, minutes: 1));
+        } else {
+          final key = endedBox().keys.single;
+          final entry = jsonDecode(endedBox().get(key)!) as Map;
+          await endedBox().put(key,
+              jsonEncode({...entry, 'generation': entry['generation'] + 1}));
+        }
+        await nextDrive(api, queue);
+        await queue.forceUpload();
+        // One read. Its refusal cannot say what happened to the batch.
+        expect(wire.sent.length, 3);
+        expect(queue.heldRecordCount, 1);
+        expect(queue.queueSize, 0);
+        now = now.add(const Duration(hours: 2));
+        await fixtureRx(queue, 142);
+        await queue.forceUpload();
+        // The drive goes on. The kept rows are neither asked about again
+        // nor sent, and they are in no manual recording.
+        expect(wire.sent.length, 4);
+        expect(jsonDecode(wire.sent[3].$2)['data'].single['timestamp'], 142);
+        expect(peer.commits, 1);
+        expect(queue.heldRecordCount, 1);
+        expect(files.sessions, isEmpty);
+        // Only the driver's own clear removes them.
+        await queue.clear();
+        expect(queue.heldRecordCount, 0);
+        expect(endedBox().isEmpty, true);
+      });
+    });
+  }
+
+  test('answers that are no verdict keep the batch and are not hammered',
+      () async {
+    var now = DateTime.utc(2026, 12, 17, 12);
+    await withClock(Clock(() => now), () async {
+      final (api, queue, peer, wire) = await endedDrive();
+      final files = await manualFiles();
+      final first = api.sessionId!;
+      await fixtureRx(queue, 151);
+      wire.lose = 'reply';
+      await queue.forceUpload();
+      await queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32);
+      wire.lose = null;
+      await nextDrive(api, queue);
+      http.Response? next;
+      var reads = 0;
+      wire.answer = (body, op) {
+        if (body['session_id'] != first) return null;
+        reads++;
+        return next;
+      };
+      for (final answer in [
+        http.Response('', 503),
+        http.Response(jsonEncode({'success': false, 'reason': 'rate_limited'}),
+            429,
+            headers: {'retry-after': '60'}),
+        denial(AuthStatus.operationConflict),
+        reply({'success': true}),
+      ]) {
+        next = answer;
+        final before = reads;
+        await queue.forceUpload();
+        expect(reads, before + 1);
+        // Asking again at once sends nothing.
+        await queue.forceUpload();
+        expect(reads, before + 1);
+        expect(queue.heldRecordCount, 1);
+        expect(coordinator.status, isNull);
+        now = now.add(const Duration(hours: 1));
+      }
+      // The record answers at last and the batch is credited once.
+      next = null;
+      var credited = 0;
+      queue.onUploadSuccess = (count, _) => credited += count;
+      await queue.forceUpload();
+      expect(credited, 1);
+      expect(peer.commits, 1);
+      expect(queue.heldRecordCount, 0);
+    });
+  });
+
+  test('a tagged transmission of an ended batch is never sent again', () async {
+    final (api, queue, peer, wire) = await endedDrive();
+    final files = await manualFiles();
+    final id = api.sessionId!;
+    await api.reserveTag(id, capture);
+    await queue.finishTag(id, 1, 'None');
+    await fixtureRx(queue, 2);
+    wire.lose = 'request';
+    await queue.forceUpload();
+    expect(jsonDecode(wire.sent[0].$2)['data'].map((row) => row['type']).toSet(),
+        {'RX', 'TX'});
+    expect(await queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
+        0);
+    expect(queue.heldRecordCount, 2);
+    wire.lose = null;
+    await nextDrive(api, queue);
+    await queue.forceUpload();
+    // The server held nothing. The observation goes into a new operation.
+    // The transmission was tagged under the ended session and is dropped.
+    final reissued = jsonDecode(wire.sent.last.$2) as Map;
+    expect(reissued['session_id'], api.sessionId);
+    expect(reissued['data'].map((row) => row['type']), ['RX']);
+    expect(jsonEncode(reissued), isNot(contains('wire_tag')));
+    expect(peer.commits, 1);
+    expect(queue.heldRecordCount, 0);
+    expect(queue.queueSize, 0);
+  });
+
+  test('a rejected transmission in the recorded result is credited as rejected',
+      () async {
+    final (api, queue, peer, wire) = await endedDrive();
+    final credits = <String>[];
+    queue.onUploadSuccess = (count, items) =>
+        credits.add('$count ${items.map((item) => item.type).join(',')}');
+    final files = await manualFiles();
+    final id = api.sessionId!;
+    await api.reserveTag(id, capture);
+    await queue.finishTag(id, 1, 'None');
+    await fixtureRx(queue, 2);
+    peer.rejects = 1;
+    wire.lose = 'reply';
+    await queue.forceUpload();
+    await queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32);
+    wire.lose = null;
+    await nextDrive(api, queue);
+    await queue.forceUpload();
+    expect(credits, ['1 RX']);
+    expect(queue.heldRecordCount, 0);
+  });
+
+  test('a possibly sent batch left by a killed app waits for its record',
+      () async {
+    final (api, queue, peer, wire) = await endedDrive();
+    var credited = 0;
+    final first = api.sessionId!;
+    await fixtureRx(queue, 161);
+    wire.lose = 'reply';
+    await queue.forceUpload();
+    await fixtureRx(queue, 162);
+    // No save ran. The next start finds the journal of the earlier drive.
+    await Hive.close();
+    peer.close(first);
+    wire.lose = null;
+    final next = ApiQueueService(apiService: api);
+    await next.init();
+    addTearDown(next.dispose);
+    next.onUploadSuccess = (count, _) => credited += count;
+    expect(next.heldRecordCount, 0);
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'aa' * 32, lat: 0, lon: 0);
+    expect(api.sessionId, isNot(first));
+    // The batch left the queue at once. The other row stays for upload.
+    expect(next.heldRecordCount, 1);
+    expect(next.queueSize, 1);
+    await next.forceUpload();
+    expect(wire.sent.length, 3);
+    expect(wire.sent[1], wire.sent[0]);
+    expect(jsonDecode(wire.sent[2].$2)['data'].single['timestamp'], 162);
+    expect(peer.commits, 2);
+    expect(credited, 2);
+    expect(next.heldRecordCount, 0);
+    expect(next.queueSize, 0);
+  });
+
+  test('another owner on the same radio never receives a possibly sent batch',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final files = mobile();
+    await files.init();
+    final (api, queue, peer, wire) = await endedDrive(saved: files);
+    var credited = 0;
+    queue.onUploadSuccess = (count, _) => credited += count;
+    final owner = api.driveOwner!;
+    await fixtureRx(queue, 171);
+    wire.lose = 'reply';
+    await queue.forceUpload();
+    await fixtureRx(queue, 172);
+    // Someone else connects this radio before the first owner saved.
+    final other = 'f' * 64;
+    final box = await Hive.openBox<ApiQueueItem>('live_$other',
+        crashRecovery: false);
+    await LiveQueueTransfers().bind(other, 'ZZZ-20261217-0099',
+        {'devicePublicKey': 'aa' * 32}, box, files, () => true);
+    // The row that was never sent is offered for a manual upload. The
+    // batch that may be on the server stays with the owner who sent it.
+    expect(files.sessions.single.data['pings'].single['timestamp'], 172);
+    expect(box.isEmpty, true);
+    expect(Hive.box<ApiQueueItem>('live_$owner').isEmpty, true);
+    final kept = jsonDecode(endedBox().values.single) as Map;
+    expect(kept['owner'], owner);
+    expect(kept['body'], wire.sent[0].$2);
+    // The first owner returns and the record credits the batch once.
+    wire.lose = null;
+    peer.close(api.sessionId!);
+    await nextDrive(api, queue, release: false);
+    await queue.forceUpload();
+    expect(wire.sent.last, wire.sent[0]);
+    expect(peer.commits, 1);
+    expect(credited, 1);
+    expect(queue.heldRecordCount, 0);
   });
 
   test('clear empties captures still waiting in the batching buffer', () async {
@@ -1368,6 +2099,29 @@ void main() {
     expect(queue.hasLiveRecords, false);
     await queue.disconnectSnapshot();
     expect(queue.testBox!.isEmpty, true);
+    expect(queue.pendingLiveRecordCount, 0);
+  });
+
+  test('a refused clear keeps captures waiting in the batching buffer',
+      () async {
+    final (_, queue) = await queueFixture(
+        early: (queue) => queue.enqueueRx(
+            latitude: 0,
+            longitude: 0,
+            heardRepeats: 'FF(5.25)',
+            timestamp: 52,
+            repeaterId: 'FF',
+            externalAntenna: false));
+    expect(queue.pendingLiveRecordCount, 1);
+    queue.onBatchClear = (_) async => throw const OfflineSaveException();
+    await expectLater(queue.clear(), throwsA(isA<OfflineSaveException>()));
+    // The driver is told nothing was cleared, and nothing was.
+    expect(queue.pendingLiveRecordCount, 1);
+    await queue.disconnectSnapshot();
+    expect(queue.testBox!.values.single.timestamp.millisecondsSinceEpoch,
+        52000);
+    queue.onBatchClear = null;
+    await queue.clear();
     expect(queue.pendingLiveRecordCount, 0);
   });
 
@@ -1671,8 +2425,8 @@ void main() {
         () async {
       final response = Completer<http.Response>();
       final posted = Completer<void>();
-      // The late refusal rides a heartbeat. A frozen batch still on the
-      // wire would keep its rows out of the transfer altogether.
+      // The late refusal answers a frozen batch that is still on the wire
+      // while the rest of the queue is being saved.
       final (api, queue) = await queueFixture(batch: () {
         posted.complete();
         return response.future;
@@ -1693,8 +2447,9 @@ void main() {
       final kept = dest.sessions.single.filename;
       final owner = api.driveOwner!;
       await fixtureRx(queue, 1);
-      final upload = api.sendHeartbeat(lat: 0, lon: 0);
+      final upload = queue.forceUpload();
       await posted.future;
+      await fixtureRx(queue, 2);
       final parked = Completer<void>();
       final resume = Completer<void>();
       final terminal = Completer<void>();
@@ -1743,6 +2498,9 @@ void main() {
           await Hive.openBox<ApiQueueItem>('live_$owner', crashRecovery: false);
       expect(source.isEmpty, true);
       expect(recovered.hasPendingTransfer, false);
+      // The batch that was refused is not kept for a later answer either.
+      expect(recovered.heldRecordCount, 0);
+      expect((await Hive.openBox<String>('drive_ended_v1')).isEmpty, true);
     });
   }
   test('a transient tag handoff failure can retry without rebind', () async {
@@ -3302,6 +4060,137 @@ void main() {
     queue.onBatchClear = null;
     expect(await app.clearQueue(), true);
     expect(queue.queueSize, 0);
+  });
+
+  /// A provider with an open signed drive and two rows waiting. [batch]
+  /// answers every coverage upload.
+  Future<AppStateProvider> openDrive(Future<http.Response> Function() batch,
+      {List<int>? uploads}) async {
+    final dir = await Directory.systemTemp.createTemp('signed-end-');
+    Hive.init(dir.path);
+    addTearDown(() async {
+      await Hive.close();
+      await dir.delete(recursive: true);
+    });
+    await personal();
+    final app = await provider((_, route, body, ___) async {
+      if (route == 'wardrive' && body['action'] == 'batch') {
+        uploads?.add((body['data'] as List).length);
+        return batch();
+      }
+      return reply({
+        'success': true,
+        'session_id': 'ZZZ-20261217-0001',
+        'zone': {'code': 'ZZZ'},
+        'tx_allowed': true,
+        'rx_allowed': true,
+        'expires_at': time + 300,
+        ...block(1)
+      });
+    }, connected: true);
+    final queue = app.recordingQueue;
+    await queue.init();
+    expect(await app.authorizeConnection(ServerConfig.revision.value), true);
+    expect((await app.createAuthCallback()())?['success'], true);
+    await fixtureRx(queue, 71);
+    await fixtureRx(queue, 72);
+    expect(queue.queueSize, 2);
+    return app;
+  }
+
+  for (final switching in [false, true]) {
+    final action = switching ? 'the switch to Offline Mode' : 'Disconnect';
+    test('$action with no connectivity saves the queue to Offline Sessions',
+        () async {
+      final uploads = <int>[];
+      final app = await openDrive(
+          () async => throw const SocketException(
+              "Failed host lookup: 'example.invalid'"),
+          uploads: uploads);
+      if (switching) {
+        expect((await app.setOfflineMode(true)).success, true);
+        expect(app.offlineMode, true);
+      } else {
+        // The save a Disconnect tap runs before it releases the session.
+        expect(await app.finishOnlineUploads(), true);
+      }
+      // The save tried the upload, and no connection was ever opened for it.
+      expect(uploads, isNotEmpty);
+      expect(
+          offline.sessions.single.data['pings'].map((row) => row['timestamp']),
+          [71, 72]);
+      expect(app.recordingQueue.queueSize, 0);
+      expect(app.heldUploadCount, 0);
+      expect(Hive.box<String>('drive_ended_v1').isEmpty, true);
+      expect(app.errorLogEntries.map((entry) => entry.message), [
+        'Upload unconfirmed. Saved 2 pending records in '
+            'Settings > Data > Offline Sessions. Check the map before retrying.'
+      ]);
+    });
+  }
+
+  test('Disconnect tells the driver what happens to a sent, unanswered upload',
+      () async {
+    final app = await openDrive(() async => throw TimeoutException('lost'));
+    expect(await app.finishOnlineUploads(), true);
+    // Both rows were in the request that may have arrived. They are kept,
+    // counted for the driver, and in no manual recording.
+    expect(offline.sessions, isEmpty);
+    expect(app.recordingQueue.queueSize, 0);
+    expect(app.heldUploadCount, 2);
+    expect(app.errorLogEntries.map((entry) => entry.message), [
+      'An upload of 2 records was sent but not confirmed. They are kept on '
+          'this phone, outside Offline Sessions, and checked with the server '
+          'when this radio and account connect again.'
+    ]);
+  });
+
+  test('a session refusal that answers an upload saves its rows and says so',
+      () async {
+    final app =
+        await openDrive(() async => denial(AuthStatus.sessionRevoked));
+    final queue = app.recordingQueue;
+    // The handler runs inside the refused upload, as it does in the app.
+    api.onSessionError = (reason, message, {subReason}) =>
+        app.handleSessionError(reason, message, subReason: subReason);
+    await queue.forceUpload();
+    expect(offline.sessions.single.data['pings'].map((row) => row['timestamp']),
+        [71, 72]);
+    expect(queue.queueSize, 0);
+    expect(app.heldUploadCount, 0);
+    final messages = [...app.errorLogEntries.map((entry) => entry.message)];
+    expect(messages,
+        contains('Saved 2 pending records in Settings > Data > Offline Sessions.'));
+    expect(messages, isNot(contains('Could not save pending uploads.')));
+    expect(api.sessionId, isNull);
+  });
+
+  test('a session refusal of a retry tells the driver the upload is kept back',
+      () async {
+    var requests = 0;
+    final app = await openDrive(() async => ++requests == 1
+        ? throw TimeoutException('lost')
+        : denial(AuthStatus.sessionRevoked));
+    final queue = app.recordingQueue;
+    api.onSessionError = (reason, message, {subReason}) =>
+        app.handleSessionError(reason, message, subReason: subReason);
+    await queue.forceUpload();
+    expect(app.errorLogEntries, isEmpty);
+    await queue.forceUpload();
+    expect(requests, 2);
+    // The first request may have arrived, so the refusal of its retry says
+    // nothing about it. Its rows are in no manual recording.
+    expect(offline.sessions, isEmpty);
+    expect(queue.queueSize, 0);
+    expect(app.heldUploadCount, 2);
+    final messages = [...app.errorLogEntries.map((entry) => entry.message)];
+    expect(
+        messages,
+        contains('An upload of 2 records was sent but not confirmed. They are '
+            'kept on this phone, outside Offline Sessions, and checked with '
+            'the server when this radio and account connect again.'));
+    expect(messages, isNot(contains('Could not save pending uploads.')));
+    expect(messages.where((message) => message.startsWith('Saved ')), isEmpty);
   });
 
   test('provider logout after admission prevents connection completion',
@@ -5270,4 +6159,86 @@ class _Connection extends Fake implements MeshCoreConnection {
   String get devicePublicKey => 'ab' * 32;
   @override
   dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+/// What the server does with a signed coverage batch, live and after its
+/// session has ended, as the protocol document states it under "Replay
+/// after the session has ended". A committed batch keeps its recorded
+/// result. After the session ends, the exact bytes read that result back
+/// and anything else is refused: with the generic reason on a closed
+/// session, with a conflict or the expiry reason on one that only timed out.
+class _BatchPeer {
+  _BatchPeer(this.clock);
+  final int Function() clock;
+  final closed = <String>{};
+  final lapsed = <String>{};
+  final _ended = <String, int>{};
+  final _results = <String, (String, int)>{};
+  int commits = 0;
+
+  /// How many of the next batch's transmissions fail their tag check.
+  int rejects = 0;
+
+  void close(String session) {
+    closed.add(session);
+    _ended.putIfAbsent(session, clock);
+  }
+
+  void lapse(String session) {
+    lapsed.add(session);
+    _ended.putIfAbsent(session, clock);
+  }
+
+  void auth(Map<String, dynamic> body) {
+    if (body['reason'] == 'disconnect') close(body['session_id'] as String);
+  }
+
+  Map<String, Object?> _result(int rejected, int expires, bool tx) => {
+        'success': true,
+        'rejected': rejected,
+        if (rejected > 0) 'rejected_reason': 'wire_tag_mismatch',
+        'expires_at': expires,
+        'tx_allowed': tx,
+      };
+
+  http.Response post(Map<String, dynamic> body, String operation) {
+    final session = body['session_id'] as String;
+    final text = jsonEncode(body);
+    final done = _results[operation];
+    if (body['batch_id'] != operation) return denial(AuthStatus.proofInvalid);
+    if (closed.contains(session) || lapsed.contains(session)) {
+      if (done != null && done.$1 == text) {
+        // A read of the stored result. It changes nothing and issues no tags.
+        return reply(_result(done.$2, _ended[session]!, false));
+      }
+      if (closed.contains(session)) return denial(AuthStatus.proofInvalid);
+      return done != null
+          ? denial(AuthStatus.operationConflict)
+          : denial(AuthStatus.sessionExpired);
+    }
+    if (done != null) {
+      return done.$1 == text
+          ? reply(_result(done.$2, clock() + 300, true))
+          : denial(AuthStatus.operationConflict);
+    }
+    commits++;
+    _results[operation] = (text, rejects);
+    return reply(_result(rejects, clock() + 300, true));
+  }
+}
+
+class _Wire {
+  final sent = <(String, String)>[];
+
+  /// 'request' loses a request before it arrives, 'reply' loses the answer
+  /// on the way back, 'offline' fails before any connection is opened.
+  String? lose;
+
+  /// Answers instead of the peer when it returns a response.
+  http.Response? Function(Map<String, dynamic> body, String operation)? answer;
+
+  /// Completes once the peer has processed a request. [hold] then keeps
+  /// its reply on the wire.
+  Completer<void>? posted;
+  Completer<void>? hold;
 }

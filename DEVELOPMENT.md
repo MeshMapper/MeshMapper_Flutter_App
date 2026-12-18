@@ -1218,7 +1218,8 @@ original Hive box. Mobile never adopts it. After admission,
 `drive_openings_v1` pins the signing alias, original radio settings,
 capture version and signed opening. A replacement account using the same
 radio moves the previous owner's eligible pending observations into Offline
-Sessions. A replacement session with the same owner keeps eligible RX and
+Sessions, except a batch that may already be on the server (see below). A
+replacement session with the same owner keeps eligible RX and
 drops stale tagged TX. The signed RX path writes directly to the owner box.
 
 `drive_batches_v1` pins the selected Hive keys, operation, destination,
@@ -1226,7 +1227,9 @@ owner, session, digest and logical request bytes before dispatch. A reply
 lost before acknowledgement leaves the same batch ahead of later arrivals.
 Record success durably before source deletion and verify the source rows
 when finishing it after a restart. Reusing a session preserves the original
-tags and refill. A different session requires a new operation.
+tags and refill. A batch that never left the phone becomes a new operation
+on a different session. One that may have left is never sent again on its
+own (see below).
 A signed disconnect clears saved rows only
 after upload or successful preservation. A failed save keeps the original
 records and reports the problem. See TX Wire-Tag for the send journal.
@@ -1246,19 +1249,74 @@ conflict means the server wrote nothing for those bytes, so the journal
 entry is released and the rows travel as a new operation that embeds no tag
 refill (`ApiService.omitEmbeddedRefill`). After two such releases on one
 drive the batch stays held and the driver is told. A held batch never
-enters Offline Sessions. It ends with a recorded success, a release, a new
-drive (the conflict wrote nothing, so the rows start over), Clear Queue or
-a terminal discard. Nothing in this path deletes a row.
+enters Offline Sessions. It ends with a recorded success, a release, Clear
+Queue or a terminal discard. When its drive ends first it is kept back like
+any other batch that may be on the server. Nothing in this path deletes a
+row.
 
-A batch that was sent and never answered is treated the same way before a
-disconnect or an offline switch. `transferForDisconnect` replays it once
-under its operation ID. A recorded success removes the rows, a conflict
-frees them for the transfer, and no answer withholds the whole transfer
-(`UnconfirmedUpload`): the rows stay in the owner queue and the driver sees
-that an upload was not confirmed. A batch still on the wire also withholds
-the transfer, and its own answer still applies. Resuming the same drive
-replays the same operation. The server cannot answer for a batch once its
-drive has closed, so a new drive sends those rows as a new operation.
+The journal also records whether a request for the frozen batch may have
+left the phone. `LiveBatchJournal.leaving` flushes a `sent` mark, with the
+time and the key generation, before each request is handed to the network
+(`ApiService.batchLeaving`, called from the transport right before the
+send). The mark is taken back only when that one request could not open a
+connection at all (`requestNeverLeft`: failed host lookup, connection
+refused, network or host unreachable) and no earlier request left. A
+timeout, a lost connection or any other failure counts as possibly sent. A
+session refusal that answers the first request that could have reached the
+server releases the batch (`ApiService.batchRefused`): the server holds
+nothing for it. A refusal of a later retry leaves it marked.
+
+A frozen batch without the mark never left, so a disconnect, an offline
+switch or a session error saves its rows to Offline Sessions with the rest,
+and a new drive sends them as a new operation. No connectivity therefore
+never keeps anything out of Offline Sessions.
+
+A marked batch with no answer may be on the server. `transferForDisconnect`
+retries it once under its operation ID while the drive is still open,
+because only a live retry can finish an interrupted batch exactly once. A
+recorded success removes the rows. Without an answer the batch is kept
+back: `EndedBatches` (`lib/services/app_auth/ended_batches.dart`) moves its
+rows into `ended_<owner>` and its exact text, session, operation ID, time
+and key generation into `drive_ended_v1`, then clears the journal slot.
+Only that batch's rows are kept back. Every other row is saved as usual.
+The same move happens at the next bind for a journal a killed app left
+behind under an earlier session, and when another owner binds the same
+radio, so a possibly sent batch is never sent as a new operation, staged
+for a manual upload or handed to another owner unasked.
+`ApiQueueService.onUploadHeld` reports the count, the error log tells the
+driver that the records are kept outside Offline Sessions and checked when
+that radio and account connect again, and Settings > Data shows
+`heldRecordCount` as Unconfirmed Uploads.
+
+Kept-back batches are settled at the start of an upload pass after their
+owner binds again (`_settleEnded`). `ApiService.replayEndedBatch` posts the
+saved text under its original session and operation ID with a new proof
+from the current grant, even though another session is open. A 200 with
+`success` is the server's recorded result: the rows are forgotten first and
+then credited once with the recorded `rejected` count. Nothing from that
+reply reaches the open session: not `expires_at`, not `tx_allowed`, and no
+tags, even when the batch embedded a refill. A `403 proof_invalid` or
+`401 session_expired` counts as "nothing was committed" only when all of
+these hold: another signed request under the same grant was accepted within
+the last two minutes (`MappingAuthorization.acceptedRecently`), the key
+generation is the one the batch was sent under (the owner digest already
+pins installation, approval and account), the batch is less than 90 days
+old, no admission or release of this app's own is on the wire, and a second
+replay gets the same refusal. Then the untagged rows return to the owner
+queue for a new operation. A transmission tagged under the ended session is
+dropped, never re-sent. Past 90 days or under another key generation no
+answer can say what happened: the rows stay kept, are not asked about again
+on that drive and are never uploaded automatically. Every other answer
+(timeout, 503, 429, a conflict, a hold on the installation) keeps the
+batch and is retried with backoff, at most eight rounds per drive and never
+sooner than the server's `Retry-After`. A refusal on such a replay stays
+with that batch and does not touch the write grant. Clear Queue discards
+the connected owner's kept-back batches, and a stationary discard drops
+those of its session.
+
+`ApiService.requestAuth` waits for a batch request that is still out, first
+attempt or replay, before it sends a release or a new admission, and a
+replay is not started while such a call is in flight.
 
 Clear Queue on a signed queue first waits for writes that began before the
 tap, including a tag row still being written and a memory fallback.
@@ -1268,7 +1326,8 @@ those rows, then retires the journal entry. A restart between those steps
 replays the decision at the next bind. It replaces a frozen or conflicting
 batch, so no deleted row can be selected again. A transmitted tag still
 waiting for its row is settled without one. Captures waiting in the RX
-batching buffer are dropped with the rest. Clear refuses during a bind, a
+batching buffer are dropped with the rest and put back if the clear fails.
+Clear refuses during a bind, a
 transfer or a terminal discard. `AppStateProvider.clearQueue` returns false
 for a refusal, logs it and the Data page tells the driver that nothing was
 cleared.
@@ -1491,8 +1550,13 @@ error. The catalog refresh, zone status and border requests stay public, and
 map tiles keep their own public route.
 
 `send` renews an expired grant at most once. A 429 or 503 delay, a typed
-denial and a 409 are returned to the caller, which keeps its work, and the
-delay or denial is reported to the grant coordinator. There is no fallback
+denial and a 409 are returned to the caller, which keeps its work. On the
+mapping routes the delay or denial is also reported to the grant
+coordinator. On the report, device and repeater routes only a verdict on
+the installation is: the server answers content it will not take with the
+generic `proof_invalid`, so that reason, a 429 and a 503 stay with the
+request that met them (`refusalStaysWithRequest`) and never pause a live
+drive. `MappingAuthorization.post` applies the same rule. There is no fallback
 to a key anywhere on the mobile path. `SignedResponse`, `PreparedOperation`
 and `ProofCredential` print no contents, and library or socket errors are
 replaced by a plain unavailable failure so request bytes cannot reach a log.
@@ -1824,6 +1888,9 @@ the server revision that was selected when it started, and every upload session 
 it was opened under: after a server change nothing more is sent for them, neither a token nor a
 later file nor an upload-complete. A signed refusal
 (401, 403, 409 or 429) is final and shows a fixed sentence, because a typed refusal has no prose.
+A `403 proof_invalid` or a 409 reads "The server did not accept this request.", since the server
+uses that reason for content it will not take and verifying again cannot help. A 429 asks to try
+again later. Only another 401 or 403 asks the driver to verify the app again.
 
 In the browser build every one of the four calls carries the app's API key as `key` (a JSON body field, a form field on
 the multipart upload), the same key the wardrive API takes. `request-upload` answers with an
@@ -2199,7 +2266,7 @@ the app shows as "This region does not support claiming yet."
   `neighbours`, all `POST /wardrive-api.php/repeater` with `session_id`, `action`,
   `app_ver`. The mobile app signs each action under its own permission
   (`repeater.mine`, `repeater.neighbours`, `repeater.claim`, `repeater.unclaim`) and sends no
-  key; a typed refusal maps to `verification`, a delay to `rateLimited`. The browser build adds `key`. **The body never carries a top-level `data`, `public_key`, `heartbeat`, `lat`,
+  key; a typed refusal maps to `verification`, the generic `proof_invalid` to `invalid` (the server uses it for a table it will not take, so verifying again is not suggested), a delay to `rateLimited`. The browser build adds `key`. **The body never carries a top-level `data`, `public_key`, `heartbeat`, `lat`,
   `lng` or `lon`** (the old router keys on them; asserted in `_post`). Every body carries a top-level `radio_freq` (the full configuration tag) when the radio reported
   one, so a claim and a neighbour table are tied to the preset they were made on. Refusals map to
   `RepeaterAdminFailureKind` with one sentence each (`userMessage`); a 429 carries
@@ -3718,7 +3785,7 @@ All API endpoints may return maintenance mode:
 3. **Control locking during ping lifecycle** - `sendPing()` disables all controls until API post completes. Must call unlock in ALL code paths (success/error).
 
 4. **Disconnect cleanup has 3 different flows**:
-   - **Unconfirmed uploads**: On manual disconnect, Close App or an ordinary failed reconnect, the online queue has up to five seconds to finish. Remaining eligible records go to Settings > Data > Offline Sessions for manual retry on the original server. A timeout can mean the server accepted the request but its reply was lost. Check the map before retrying. Session-bound TX tags cannot be replayed. Forced drops, including stationary revocation, do not use this fallback.
+   - **Unconfirmed uploads**: On manual disconnect, Close App or an ordinary failed reconnect, the online queue has up to five seconds to finish. Remaining eligible records go to Settings > Data > Offline Sessions for manual retry on the original server. A timeout can mean the server accepted the request but its reply was lost. Check the map before retrying. On mobile a batch that may have reached the server is not copied there: it is kept back, shown as Unconfirmed Uploads in Settings > Data, and settled by the server's record when that radio and account connect again (see API Queue System). Session-bound TX tags cannot be replayed. Forced drops, including stationary revocation, do not use this fallback.
    - **User disconnect** stops auto-ping, the noise floor session and the iOS per-mode service. Flush the RX logger, drain and preserve the queue, then release the session. Delete the wardriving channel while BLE is connected. Close the radio, dispose services and reset state. Android stops its session service after upload and release.
    - **Unexpected BLE disconnect**: Partial cleanup: preserves API session, API queue, and noise floor session for reconnection. Stops timers, disposes BLE-dependent objects (Android's session service and iOS's per-mode service keep running, so the process stays alive through the reconnect window), then starts auto-reconnect with exponential backoff (max 30s timeout; a connect still in flight when it runs out gets one 15 s grace). On reconnect success, restores auto-ping if it was active. The provider disposes the `PingService` here without a force disable, so `PingService.dispose()` itself bumps the send epoch and clears the modes, and no parked send can re-arm a lane. Three drops in a row each within 30 s of a reconnect success give up (`ReconnectFlapGuard`, error-log entry naming the radio's power and battery).
    - **Lost iOS pairing** (Apple error 14) stops retries and shows how to forget the companion in Bluetooth settings and pair it again. Auto-reconnect releases the session through normal disconnect cleanup. An encryption timeout (error 15) can still retry without removing the pairing.

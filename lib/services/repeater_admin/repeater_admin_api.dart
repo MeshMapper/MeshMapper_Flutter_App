@@ -221,10 +221,13 @@ class RepeaterAdminApi {
         return RepeaterAdminResult.failed(RepeaterAdminFailureKind.rateLimited,
             retryAfter: failure.retryAfter);
       }
-      return RepeaterAdminResult.failed(
-          failure.status == AuthStatus.verificationUnavailable
-              ? RepeaterAdminFailureKind.network
-              : RepeaterAdminFailureKind.verification);
+      // The server refuses a table or proof it will not take with the same
+      // generic reason. Verifying again cannot change that answer.
+      return RepeaterAdminResult.failed(switch (failure.status) {
+        AuthStatus.verificationUnavailable => RepeaterAdminFailureKind.network,
+        AuthStatus.proofInvalid => RepeaterAdminFailureKind.invalid,
+        _ => RepeaterAdminFailureKind.verification,
+      });
     } catch (e) {
       debugError('[RADMIN] POST /repeater $action failed to reach the '
           'server: ${e.runtimeType}');

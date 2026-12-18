@@ -45,6 +45,27 @@ enum UploadResult {
   nonRetryable
 }
 
+/// What the server said about a batch sent again after its session ended.
+enum EndedOutcome {
+  /// The recorded result came back: the batch was committed.
+  committed,
+
+  /// The server refused in the way it does when it holds no result.
+  absent,
+
+  /// No answer that says anything about the batch. Ask again later.
+  pending,
+}
+
+typedef EndedReplay = ({
+  EndedOutcome outcome,
+  int rejected,
+  AuthStatus? status,
+  Duration? retryAfter,
+  int? generation,
+  bool vouched,
+});
+
 /// Result of attempting to replace a server-expired session.
 ///
 /// A superseded request belongs to an older connection lifecycle. It is not a
@@ -672,6 +693,35 @@ class ApiService {
   /// goes on the wire as written, never re-encoded.
   String? Function()? frozenBatchText;
 
+  /// The frozen batch is about to be handed to the network, signed under
+  /// this key generation. It completes before the request can leave.
+  Future<void> Function(int generation)? batchLeaving;
+
+  /// That request could not open a connection: nothing left the phone.
+  Future<void> Function()? batchStayed;
+
+  /// The server answered the frozen batch by refusing its session, so it
+  /// holds nothing for it. Called before the session error is reported.
+  Future<void> Function()? batchRefused;
+
+  /// A batch POST, first attempt or replay, that has no answer yet.
+  Completer<void>? _batchOnWire;
+  int _sessionCalls = 0;
+
+  /// An admission or a release of this app's own is on the wire. A refusal
+  /// that crosses one says nothing reliable about an earlier batch.
+  bool get sessionChanging => _sessionCalls > 0 || _admitting;
+
+  /// The server must never see a release or a new admission for this radio
+  /// while a batch is still unanswered. Every batch request ends within its
+  /// own timeout, so this wait is bounded.
+  Future<void> _batchAnswered() async {
+    final wire = _batchOnWire;
+    if (wire == null) return;
+    await wire.future.timeout(const Duration(seconds: 40),
+        onTimeout: () => throw unavailable);
+  }
+
   /// After a batch conflict this drive's batches carry observations only.
   /// Its tag supply is renewed by the standalone refill.
   void omitEmbeddedRefill() => _plainBatches = _sessionId;
@@ -882,6 +932,8 @@ class ApiService {
         : null;
     String? operation;
     String? frozen;
+    final leaves = batchLeaving;
+    final stays = batchStayed;
     if (standalone) {
       if (refill == null) throw unavailable;
       operation = refill['op_id'];
@@ -907,15 +959,26 @@ class ApiService {
     }
     final sent = _elapsed();
     final http.Response response;
+    final wire = payload['action'] == 'batch' ? Completer<void>() : null;
+    if (wire != null) _batchOnWire = wire;
     try {
       response = await installation!.post('wardrive', payload,
-          operationId: operation, stillCurrent: current, text: frozen);
+          operationId: operation,
+          stillCurrent: current,
+          text: frozen,
+          leaving: frozen == null || leaves == null
+              ? null
+              : (grant) => leaves(grant.generation),
+          stayed: frozen == null ? null : stays);
     } on GrantFailure catch (failure) {
       if (current() && failure.status == AuthStatus.rateLimited) {
         _wardriveBlockedUntil =
             _paceNow.add(failure.retryAfter ?? defaultWardriveRetryAfter);
       }
       rethrow;
+    } finally {
+      wire?.complete();
+      if (identical(_batchOnWire, wire)) _batchOnWire = null;
     }
     if (!current()) throw unavailable;
     final data = jsonDecode(response.body) as Map;
@@ -1220,6 +1283,7 @@ class ApiService {
         (!live || epoch == _driveEpoch) && shouldStoreSession?.call() != false;
     final radio = publicKey?.toLowerCase();
     final stopwatch = Stopwatch()..start();
+    if (live) _sessionCalls++;
     try {
       final payload = <String, dynamic>{
         if (installation == null) 'key': apiKey,
@@ -1301,6 +1365,7 @@ class ApiService {
               !RegExp(r'^[a-f0-9]{64}$').hasMatch(radio))) {
         throw unavailable;
       }
+      if (live) await _batchAnswered();
       final sent = live ? _elapsed() : -1;
       final response = installation != null
           ? await installation!.post('auth', payload, stillCurrent: current)
@@ -1589,6 +1654,7 @@ class ApiService {
       debugError('[API] POST /wardrive-api.php/auth failed: $detail');
       return null;
     } finally {
+      if (live) _sessionCalls--;
       if (live && epoch == _driveEpoch) {
         if (admitting) {
           if (_admitting && hasSession) {
@@ -2717,6 +2783,8 @@ class ApiService {
         debugError('[API] Upload batch session error: $reason'
             '${subReason != null ? ' ($subReason)' : ''}');
         final message = result['message'] as String?;
+        // The server answered this batch itself: it holds nothing for it.
+        await batchRefused?.call();
         // Clear session locally since it's invalid on server
         _clearSession();
         // Notify listener for auto-disconnect. MUST be awaited: the handler
@@ -2760,6 +2828,73 @@ class ApiService {
       debugError('[API] Upload batch exception: $e');
       return UploadResult.retryable;
     }
+  }
+
+  /// Sends a batch again after its session has ended, exactly as it was
+  /// first written and under its original operation ID, to read the result
+  /// the server recorded for it. The reply describes that ended session
+  /// only: nothing here touches the open session, its expiry, its transmit
+  /// permission or the tag supply, even when the batch carried a refill.
+  Future<EndedReplay> replayEndedBatch(String text, String operationId,
+      {required bool Function() current}) async {
+    final gateway = installation;
+    const pending = (
+      outcome: EndedOutcome.pending,
+      rejected: 0,
+      status: null,
+      retryAfter: null,
+      generation: null,
+      vouched: false,
+    );
+    if (gateway == null || !current() || sessionChanging) return pending;
+    final wire = Completer<void>();
+    _batchOnWire = wire;
+    final EndedReply reply;
+    try {
+      reply = await gateway.replay(text,
+          operationId: operationId, stillCurrent: current);
+    } finally {
+      wire.complete();
+      if (identical(_batchOnWire, wire)) _batchOnWire = null;
+    }
+    if (!current()) return pending;
+    final result = reply.result;
+    if (result != null) {
+      final rows = (jsonDecode(text) as Map)['data'] as List;
+      final tagged =
+          rows.where((row) => (row as Map)['wire_tag'] != null).length;
+      final rejected = result['rejected'];
+      if (result['success'] != true ||
+          rejected is! int ||
+          rejected < 0 ||
+          rejected > tagged ||
+          rejected > 0 && result['rejected_reason'] != 'wire_tag_mismatch') {
+        return pending;
+      }
+      return (
+        outcome: EndedOutcome.committed,
+        rejected: rejected,
+        status: null,
+        retryAfter: null,
+        generation: reply.generation,
+        vouched: reply.vouched,
+      );
+    }
+    final status = reply.status;
+    return (
+      // The server names a session it has closed with the generic refusal
+      // and one that only timed out with its own reason. Whether either is
+      // a verdict on the batch is for the caller to establish.
+      outcome: status == AuthStatus.proofInvalid ||
+              status == AuthStatus.sessionExpired
+          ? EndedOutcome.absent
+          : EndedOutcome.pending,
+      rejected: 0,
+      status: status,
+      retryAfter: reply.retryAfter,
+      generation: reply.generation,
+      vouched: reply.vouched,
+    );
   }
 
   /// Fetch repeaters for a zone from the MeshMapper API

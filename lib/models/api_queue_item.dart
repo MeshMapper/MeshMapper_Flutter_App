@@ -134,6 +134,29 @@ class ApiQueueItem extends HiveObject {
     this.scopes,
   });
 
+  /// A detached copy of every stored field, for a move between boxes.
+  ApiQueueItem copy() => ApiQueueItem(
+        type: type,
+        latitude: latitude,
+        longitude: longitude,
+        timestamp: timestamp,
+        heardRepeats: heardRepeats,
+        canUploadAfter: canUploadAfter,
+        externalAntenna: externalAntenna,
+        retryCount: retryCount,
+        lastRetryAt: lastRetryAt,
+        noiseFloor: noiseFloor,
+        power: power,
+        pingCounter: pingCounter,
+        wireTag: wireTag,
+        altitude: altitude,
+        altitudeRef: altitudeRef,
+        altitudeAccuracy: altitudeAccuracy,
+        autoMode: autoMode,
+        radioFreq: radioFreq,
+        scopes: scopes == null ? null : List.of(scopes!),
+      );
+
   /// Create from TX ping
   /// heardRepeats format: "4e(12.25),77(12.25)" or "None"
   factory ApiQueueItem.fromTx({

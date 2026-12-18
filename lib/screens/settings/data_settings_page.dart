@@ -49,14 +49,26 @@ class DataSettingsPage extends StatelessWidget {
                   ),
                   IconButton(
                     icon: const Icon(Icons.delete_outline),
-                    onPressed: appState.queueSize > 0
-                        ? () => _confirmClearQueue(context, appState)
-                        : null,
+                    onPressed:
+                        appState.queueSize > 0 || appState.heldUploadCount > 0
+                            ? () => _confirmClearQueue(context, appState)
+                            : null,
                     tooltip: 'Clear queue',
                   ),
                 ],
               ),
             ),
+            if (appState.heldUploadCount > 0)
+              ListTile(
+                leading: const Icon(Icons.hourglass_bottom),
+                title: const Text('Unconfirmed Uploads'),
+                subtitle: Text(
+                    'Sent but not confirmed: ${appState.heldUploadCount}. '
+                    'Kept on this phone and checked with the server when '
+                    'the radio and account that sent them connect again. '
+                    'Clearing the queue while that radio is connected '
+                    'discards them.'),
+              ),
             ListTile(
               leading: const Icon(Icons.delete_sweep),
               title: const Text('Clear Map Markers'),
@@ -149,7 +161,8 @@ class DataSettingsPage extends StatelessWidget {
       builder: (context) => AlertDialog(
         title: const Text('Clear Queue?'),
         content: Text(
-          'This will permanently delete ${appState.queueSize} queued pings that haven\'t been uploaded yet.',
+          'This will permanently delete ${appState.queueSize} queued pings that haven\'t been uploaded yet.'
+          '${appState.heldUploadCount > 0 ? ' Unconfirmed uploads of the connected radio are discarded too.' : ''}',
         ),
         actions: [
           TextButton(

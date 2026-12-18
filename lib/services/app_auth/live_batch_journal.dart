@@ -5,6 +5,7 @@ import 'package:hive/hive.dart';
 import '../../models/api_queue_item.dart';
 import '../offline_session_service.dart';
 import '../server_config.dart';
+import 'ended_batches.dart';
 import 'models.dart';
 
 /// Only one batch at a time owns rows in an authenticated queue. Flush the
@@ -33,19 +34,62 @@ class LiveBatchJournal {
   /// The exact logical bytes of the frozen batch, as first written.
   String? get text => _entry?['body'] as String?;
 
-  /// A frozen batch the server has not settled: sent and never answered, or
-  /// answered with a conflict. Its rows belong to that operation until the
-  /// server's own record says otherwise.
+  /// A frozen batch with no decision yet. It is written before anything is
+  /// sent, so on its own it says nothing about the server.
   bool get unsettled =>
       text != null && _entry?.containsKey('remove') != true;
+
+  /// A request for this batch may have left the phone.
+  bool get sent => _entry?['sent'] != null;
+
+  /// How many observations the frozen batch carries.
+  int get size => (_entry?['keys'] as List?)?.length ?? 0;
+
+  /// The batch may be on the server: it left the phone and was never
+  /// answered, or it was answered with a conflict. Its rows belong to that
+  /// operation until the server's own record says otherwise.
+  bool get held => unsettled && (sent || conflicted);
+
+  /// Call before a request for the frozen batch is handed to the network,
+  /// never after. Records the time and the key [generation] it is signed
+  /// under. True when this is the first request that may leave.
+  Future<bool> leaving(int generation, int now) => _serial(() async {
+        final entry = _entry;
+        if (entry == null || !unsettled) throw const OfflineSaveException();
+        if (entry['sent'] != null) return false;
+        await _decide({...entry, 'sent': now, 'generation': generation});
+        return true;
+      });
+
+  /// The one request recorded by [leaving] could not open a connection, so
+  /// nothing was written to the network and the batch never left.
+  Future<void> stayed() => _serial(() async {
+        final entry = _entry;
+        if (entry == null || !unsettled || !sent || conflicted) return;
+        await _decide({...entry}
+          ..remove('sent')
+          ..remove('generation'));
+      });
+
+  /// The drive is over and the batch may be on the server. Its rows leave
+  /// the live queue and wait for the server's record of this operation.
+  Future<void> park() => _serial(() async {
+        final entry = _entry;
+        if (entry == null || !held) throw const OfflineSaveException();
+        await EndedBatches.park(entry, source);
+        await clear(owner);
+        _entry = null;
+        items = null;
+      });
 
   /// The saved request, decoded, for an exact replay under its original
   /// operation ID.
   Map<String, dynamic> saved() =>
       authJsonObject(text!).cast<String, dynamic>();
 
-  /// The server holds no result for these bytes under this operation and
-  /// wrote nothing for them. Their rows stay in place for a new operation.
+  /// The batch never left the phone, or the server answered that it holds
+  /// no result for these bytes under this operation and wrote nothing for
+  /// them. Their rows stay in place for a new operation.
   Future<void> release() => _serial(() async {
         if (!unsettled) throw const OfflineSaveException();
         await clear(owner);
@@ -150,13 +194,19 @@ class LiveBatchJournal {
       throw const OfflineSaveException();
     }
     authDecodeBase64Url(entry['op'], length: 16);
+    final possible = entry['sent'] != null || entry['conflict'] == true;
+    if (await EndedBatches.holds(owner, entry['op']) ||
+        possible &&
+            entry['accepted'] != true &&
+            entry['session'] != session) {
+      // That drive is over and the batch may be on the server. A new drive
+      // never sends these rows again on its own: they wait, apart from the
+      // queue, for the server's record of the original operation.
+      await EndedBatches.park(entry, source);
+      await clear(owner);
+      return;
+    }
     if (entry['conflict'] == true) {
-      if (entry['session'] != session) {
-        // A conflict wrote nothing, and a closed drive cannot answer a
-        // replay. The rows start over as a new operation of this drive.
-        await clear(owner);
-        return;
-      }
       _entry = entry;
       final held = [
         for (final key in keys)
@@ -179,7 +229,8 @@ class LiveBatchJournal {
       await source.flush();
       await clear(owner);
     } else if (entry['session'] != session) {
-      // A new drive means a new operation. The caller excludes stale tags.
+      // The batch never left the phone. A new drive means a new operation.
+      // The caller excludes stale tags.
       await clear(owner);
     } else {
       _entry = entry;

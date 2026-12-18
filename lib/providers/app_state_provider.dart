@@ -2054,6 +2054,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   String get wireAutoMode => _autoPingEnabled ? _autoMode.wireName : 'none';
   String? get targetRepeaterId => _targetRepeaterId;
   int get queueSize => _queueSize;
+
+  /// Records that were sent, never confirmed and kept back when their drive
+  /// ended. They are in no queue and no offline session.
+  int get heldUploadCount => _apiQueueService.heldRecordCount;
   int? get currentNoiseFloor => _currentNoiseFloor;
   int? get currentBatteryPercent => _currentBatteryPercent;
   List<DiscoveredDevice> get discoveredDevices => _discoveredDevices;
@@ -11552,15 +11556,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         autoSwitch: false,
       );
       return true;
-    } on UnconfirmedUpload {
-      // The server has not answered for a batch it may have accepted. Its
-      // rows are not offered for a manual upload: they stay queued and the
-      // same operation is checked again on the next connection.
-      logError(
-          'An upload was sent but not confirmed. Its records stay queued '
-          'and are checked again when this radio reconnects.',
-          severity: ErrorSeverity.warning, autoSwitch: false);
-      return false;
     } catch (e) {
       debugError('[APP] Failed to preserve pending uploads: $e');
       if (!switching) {
@@ -11574,10 +11569,26 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   @visibleForTesting
   ApiQueueService get recordingQueue => _apiQueueService;
+
+  /// The save that Disconnect runs before it releases the session.
+  @visibleForTesting
+  Future<bool> finishOnlineUploads() => _finishOnlineUploads();
   @visibleForTesting
   Future<bool> finishRecording() => _saveOfflineSession();
 
   void _attachRecording() {
+    _apiQueueService.onUploadHeld = (rows) {
+      // Say only what happens: these rows are in no queue and no offline
+      // session, and the server is asked about them at the next connection
+      // of the same radio and account.
+      logError(
+          'An upload of $rows ${rows == 1 ? 'record' : 'records'} was sent '
+          'but not confirmed. ${rows == 1 ? 'It is' : 'They are'} kept on '
+          'this phone, outside Offline Sessions, and checked with the server '
+          'when this radio and account connect again.',
+          severity: ErrorSeverity.warning,
+          autoSwitch: false);
+    };
     if (!_offlineSessionService.signed) return;
     _apiQueueService.recordings = _offlineSessionService;
     _apiQueueService.onOfflineRow = () async {
@@ -13308,7 +13319,12 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           await _rxLogger?.stopWardriving(trigger: 'session_expiry');
 
           final int count;
-          if (_apiService.installation != null) {
+          if (_apiService.installation != null &&
+              _apiQueueService.isTransferring) {
+            // This refusal answered a retry made by a save that is already
+            // running. That save keeps every row and reports what it did.
+            count = 0;
+          } else if (_apiService.installation != null) {
             await _stopAndSettlePings();
             count = await _apiQueueService.transferForDisconnect(
               _offlineSessionService,
