@@ -6,6 +6,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/services/app_auth/drive_deadline.dart';
 import 'package:mesh_mapper/services/bluetooth/mobile_bluetooth.dart';
 import 'package:mesh_mapper/services/transport/android_serial_service.dart';
+import 'package:mesh_mapper/services/bluetooth/bluetooth_service.dart'
+    show DiscoveredDevice;
+import 'package:mesh_mapper/services/transport/stream_transport_base.dart';
 
 final class _Platform extends FlutterBluePlusPlatform {
   final states =
@@ -39,6 +42,18 @@ final class _Platform extends FlutterBluePlusPlatform {
         errorCode: 0,
         errorString: ''));
     return true;
+  }
+}
+
+class _Link extends StreamTransportBase {
+  int writes = 0;
+  @override
+  Future<void> openConnection() async {}
+  @override
+  Future<void> closeConnection() async {}
+  @override
+  Future<void> writeRawBytes(Uint8List data) async {
+    writes++;
   }
 }
 
@@ -94,5 +109,29 @@ void main() {
     code = 'usb_write_failed';
     await expectLater(
         service.writeRawBytes(Uint8List(1)), throwsA(isA<PlatformException>()));
+  });
+
+  test('a stream link that dropped before the write submits nothing', () async {
+    final link = _Link();
+    addTearDown(link.dispose);
+    var submitted = 0;
+    final permit = RadioPermit(() => true).trackingSubmission(() => submitted++);
+    // A mapping command under a permit was certainly not transmitted.
+    await expectLater(permit.dispatch(() => link.write(Uint8List(1))),
+        throwsA(isA<TransmissionPaused>()));
+    expect(link.writes, 0);
+    expect(submitted, 0);
+    // Other writes keep the plain not connected error.
+    await expectLater(link.write(Uint8List(1)), throwsA(isA<StateError>()));
+    expect(link.writes, 0);
+    link.setConnected(const DiscoveredDevice(id: 'fixture', name: 'fixture'));
+    await permit.dispatch(() => link.write(Uint8List(1)));
+    expect(link.writes, 1);
+    expect(submitted, 1);
+    link.setDisconnected();
+    await expectLater(permit.dispatch(() => link.write(Uint8List(1))),
+        throwsA(isA<TransmissionPaused>()));
+    expect(link.writes, 1);
+    expect(submitted, 1);
   });
 }

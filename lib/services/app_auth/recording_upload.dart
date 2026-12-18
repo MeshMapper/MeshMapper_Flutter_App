@@ -22,6 +22,7 @@ class RecordingUpload {
       required this.iata,
       required this.version,
       required this.forward,
+      this.maintenance,
       this.progress});
 
   OfflineSession session;
@@ -35,7 +36,16 @@ class RecordingUpload {
   final void Function(List<RecordingFields>, int, String, RecordingFields)
       forward;
   final void Function(String)? progress;
+
+  /// The server's maintenance notice, which it can add to any accepted reply.
+  final void Function(String? message, String? url)? maintenance;
   bool advertsDeferred = false;
+
+  static const _notice = [
+    'maintenance',
+    'maintenance_message',
+    'maintenance_url'
+  ];
 
   bool get unchanged =>
       current() && identical(session, store.getSession(session.filename));
@@ -57,9 +67,12 @@ class RecordingUpload {
     }
     final text = jsonEncode(body);
     if (utf8.encode(text).length > 2097152) throw const FormatException();
+    // The serialized text is what goes on the wire. Every attempt signs it
+    // anew, so an exact replay differs only in its request proof.
     final response = await mapping.post(
         route, authJsonObject(text).cast<String, dynamic>(),
         operationId: op,
+        text: text,
         acceptSession: _passive,
         stillCurrent: () => unchanged && auth.sameOwner(grant));
     if (!unchanged || !auth.sameOwner(grant)) {
@@ -70,7 +83,17 @@ class RecordingUpload {
     if (response.statusCode != 200) {
       return {'success': false, 'reason': reply['reason']};
     }
-    return reply;
+    // The notice is about the service, not this operation. Report it and
+    // keep it out of the receipt, whose counts stand on their own.
+    final message = reply['maintenance_message'];
+    final url = reply['maintenance_url'];
+    if (reply.containsKey('maintenance') && reply['maintenance'] is! bool ||
+        message is! String? ||
+        url is! String?) {
+      throw const FormatException();
+    }
+    if (reply['maintenance'] == true) maintenance?.call(message, url);
+    return reply..removeWhere((key, _) => _notice.contains(key));
   }
 
   static String _owner(Grant grant) => authDigest(utf8.encode(jsonEncode([
@@ -79,6 +102,11 @@ class RecordingUpload {
         grant.provider.wire,
         grant.credentials.approvalId
       ])));
+
+  /// The server refuses an admission whose coordinates are more than a
+  /// minute behind its clock, before it looks at the proof. Leave room for
+  /// the request itself.
+  static const _clockBudget = 45;
 
   /// A lost reply can be retried on the same installation. A new manual
   /// admission can carry the historic binding, including an expired nonce.
@@ -114,9 +142,14 @@ class RecordingUpload {
     // The server consumes a new statement only with its own operation.
     // A saved request can have stopped either side of the network write.
     // While its challenge is live, replay this exact first admission for
-    // this owner. A later admission presents the historic proof with fresh
-    // coordinates to look up the previously committed receipt.
+    // this owner with a new request proof. Once its coordinates are too old
+    // for the server's clock check, the same operation carries current ones
+    // instead: that is the first arrival if the original was lost, and a
+    // conflict if it committed. A later admission presents the historic
+    // proof with fresh coordinates to look up the committed receipt.
     String? retry;
+    var refreshed = false;
+    Map<String, Object?>? frozen;
     if (!register &&
         !rejected &&
         binding != null &&
@@ -124,13 +157,21 @@ class RecordingUpload {
         old?['owner'] == _owner(grant) &&
         old['op'] == binding['operation']['op_id'] &&
         binding['challenge']['expires_at'] > auth.nowSeconds) {
-      retry = old['body'] as String?;
-      if (retry == null || authDigest(utf8.encode(retry)) != old['digest']) {
+      final saved = old['body'] as String?;
+      if (saved == null || authDigest(utf8.encode(saved)) != old['digest']) {
         throw const FormatException();
       }
-      register = authJsonObject(retry)['reason'] == 'register';
+      frozen = authJsonObject(saved);
+      register = frozen['reason'] == 'register';
+      final sent = frozen['coords'];
+      final at = sent is Map ? sent['timestamp'] : null;
+      if (at is int && auth.nowSeconds - at <= _clockBudget) {
+        retry = saved;
+      } else {
+        refreshed = true;
+        op = binding['operation']['op_id'];
+      }
     }
-    final frozen = retry == null ? null : authJsonObject(retry);
     final opening = file.opening;
     final body = <String, dynamic>{
       'reason': register ? 'register' : 'connect',
@@ -144,7 +185,7 @@ class RecordingUpload {
       if (opening.containsKey('power_dbm'))
         'power_dbm': int.parse("${opening['power_dbm']}"),
       'offline_mode': true,
-      'coords': frozen?['coords'] ?? coords,
+      'coords': retry == null ? coords : frozen!['coords'],
       'uploader_ver': frozen?['uploader_ver'] ?? version,
       'recording_id': file.id,
       'manifest_hash': file.digest,
@@ -153,7 +194,10 @@ class RecordingUpload {
     final text = jsonEncode(body);
     if (retry != null && text != retry) throw const FormatException();
     final hash = authDigest(utf8.encode(text));
-    if (old != null && old['owner'] == _owner(grant) && old['digest'] == hash) {
+    if (!refreshed &&
+        old != null &&
+        old['owner'] == _owner(grant) &&
+        old['digest'] == hash) {
       op = old['op'];
       authDecodeBase64Url(op, length: 16);
     }
@@ -187,6 +231,17 @@ class RecordingUpload {
             state.containsKey('previousBinding')) {
           state['binding'] = state.remove('previousBinding');
           session = await store.checkpointDelivery(session, state);
+        } else if (failure.status == AuthStatus.operationConflict &&
+            refreshed) {
+          // The original first admission did commit. Its statement is now
+          // historic: look the receipt up under a new operation.
+          state['admission'] = {
+            'op': mappingOperationId(),
+            'owner': _owner(grant),
+            'digest': ''
+          };
+          await _save(state);
+          return _admission(file, grant, state);
         }
       }
       rethrow;

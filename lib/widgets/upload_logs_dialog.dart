@@ -183,7 +183,8 @@ class _UploadLogsSheetState extends State<UploadLogsSheet> {
         return;
       }
 
-      final service = DebugSubmitService();
+      final service = DebugSubmitService(
+          transport: widget.appState.signedTransport);
 
       final publicKey = widget.appState.devicePublicKey ??
           widget.appState.lastConnectedPublicKey ??

@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
@@ -16,6 +18,15 @@ typedef UnknownDeviceReporter = Future<DeviceReportAcknowledgement?> Function(
   String manufacturer,
   String appVersion,
   String? firmwareVersion,
+);
+
+/// A report signed by this installation. [operationId] belongs to the saved
+/// outbox entry and is the same on every retry of it.
+typedef SignedDeviceReporter = Future<DeviceReportAcknowledgement?> Function(
+  String manufacturer,
+  String appVersion,
+  String? firmwareVersion,
+  String operationId,
 );
 
 abstract interface class DeviceCatalogStorage {
@@ -77,6 +88,23 @@ class DeviceModelService {
 
   final DeviceCatalogFetcher _fetchCatalog;
   final UnknownDeviceReporter _reportUnknown;
+  final SignedDeviceReporter? _reportSigned;
+
+  /// Sixteen bytes fixed by the saved entry: its random generation token
+  /// and the exact fields that will be sent.
+  static String _operationId(Map<String, dynamic> entry) =>
+      base64Url
+          .encode(sha256
+              .convert(utf8.encode(jsonEncode([
+                'device.report',
+                '${entry['generation']}',
+                entry['manufacturer'],
+                entry['app_version'],
+                entry['firmware_version'],
+              ])))
+              .bytes
+              .sublist(0, 16))
+          .replaceAll('=', '');
   final Future<DeviceCatalogStorage> Function() _loadStorage;
   final Duration _launchTimeout;
   final DateTime Function() _now;
@@ -99,18 +127,23 @@ class DeviceModelService {
   DeviceModelService({
     DeviceCatalogFetcher? fetchCatalog,
     UnknownDeviceReporter? reportUnknown,
+    SignedDeviceReporter? reportSigned,
     Future<SharedPreferences> Function()? loadPreferences,
     Future<DeviceCatalogStorage> Function()? loadStorage,
     Duration launchTimeout = const Duration(seconds: 10),
     DateTime Function()? now,
   })  : _fetchCatalog = fetchCatalog ?? ApiService().fetchDeviceCatalog,
+        _reportSigned = reportSigned,
+        // Only a browser build has a key of its own to report with.
         _reportUnknown = reportUnknown ??
-            ((manufacturer, appVersion, firmwareVersion) =>
-                ApiService().reportUnknownDevice(
-                  manufacturer: manufacturer,
-                  appVersion: appVersion,
-                  firmwareVersion: firmwareVersion,
-                )),
+            (kIsWeb
+                ? ((manufacturer, appVersion, firmwareVersion) =>
+                    ApiService().reportUnknownDevice(
+                      manufacturer: manufacturer,
+                      appVersion: appVersion,
+                      firmwareVersion: firmwareVersion,
+                    ))
+                : ((_, __, ___) async => null)),
         _loadStorage = loadStorage ??
             (() async => SharedPreferencesDeviceCatalogStorage(
                   await (loadPreferences ?? SharedPreferences.getInstance)(),
@@ -400,11 +433,20 @@ class DeviceModelService {
     final revision = ServerConfig.revision.value;
     DeviceReportAcknowledgement? acknowledgement;
     try {
-      acknowledgement = await _reportUnknown(
-        submitted['manufacturer'] as String,
-        submitted['app_version'] as String,
-        submitted['firmware_version'] as String,
-      ).timeout(const Duration(seconds: 10));
+      final signed = _reportSigned;
+      acknowledgement = await (signed != null
+              ? signed(
+                  submitted['manufacturer'] as String,
+                  submitted['app_version'] as String,
+                  submitted['firmware_version'] as String,
+                  _operationId(submitted),
+                )
+              : _reportUnknown(
+                  submitted['manufacturer'] as String,
+                  submitted['app_version'] as String,
+                  submitted['firmware_version'] as String,
+                ))
+          .timeout(const Duration(seconds: 10));
     } catch (_) {
       return;
     }

@@ -216,4 +216,27 @@ void main() {
     expect(sent.single['altitude_ref'], 'msl');
     expect(sent.single['altitude_acc'], 6);
   });
+
+  test('credentials, proofs and server identifiers are never forwarded',
+      () async {
+    ServerConfig.useLive();
+    addTearDown(ServerConfig.resetForTest);
+    final forwarded = build();
+    forwarded.svc.forwardPings([
+      {
+        'type': 'RX',
+        'lat': 1.0,
+        'lon': 2.0,
+        'timestamp': 3,
+        for (final name in CustomApiService.privateFields) name: 'private',
+      }
+    ]);
+    final item = (await forwarded.sent.timeout(const Duration(seconds: 5)))
+        .single;
+    expect(item.keys.toSet().intersection(CustomApiService.privateFields),
+        isEmpty);
+    expect(json.encode(item), isNot(contains('private')));
+    expect(item['type'], 'RX');
+    expect(item['timestamp'], 3);
+  });
 }

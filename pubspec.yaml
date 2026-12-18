@@ -26,6 +26,8 @@ dependencies:
   pointycastle: ^4.0.0
   intl: ^0.19.0
   crypto: ^3.0.7
+  jose: 0.3.8
+  json_canonicalizer: 1.1.0
   wakelock_plus: ^1.4.0
   share_plus: ^12.0.1
   path_provider: ^2.1.0

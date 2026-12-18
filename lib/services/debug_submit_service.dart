@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -8,6 +9,9 @@ import 'package:http/http.dart' as http;
 
 import '../utils/debug_logger_io.dart';
 import 'api_service.dart';
+import 'app_auth/enrollment_client.dart';
+import 'app_auth/models.dart';
+import 'app_auth/signed_transport.dart';
 import 'debug_file_logger.dart';
 import 'server_config.dart';
 
@@ -64,20 +68,28 @@ class UploadSession {
   /// that does not hand one out. Never logged.
   final String? uploadToken;
 
+  /// The digest declared when this session was opened. The file is checked
+  /// against it again at the moment it is sent.
+  final String? fileHash;
+
   const UploadSession({
     required this.uploadUrl,
     required this.sessionId,
     required this.expiresAt,
     this.uploadToken,
+    this.fileHash,
   });
 
-  factory UploadSession.fromJson(Map<String, dynamic> json) => UploadSession(
+  factory UploadSession.fromJson(Map<String, dynamic> json,
+          {String? fileHash}) =>
+      UploadSession(
         uploadUrl: json['upload_url'] as String,
         sessionId: json['session_id'] as String,
         expiresAt: json['expires_at'] as int,
         uploadToken: json['upload_token'] is String
             ? json['upload_token'] as String
             : null,
+        fileHash: fileHash,
       );
 }
 
@@ -145,17 +157,106 @@ class DebugSubmitService {
   /// Base step for retry backoff. Tests shorten it; the app uses 1 s.
   final Duration _retryDelayUnit;
 
+  /// Signs every action for the mobile app, which sends no key. A browser
+  /// build has none and keeps the keyed requests.
+  final SignedTransport? _transport;
+
+  /// A report belongs to the server that was selected when it started,
+  /// through its last upload-complete: after a switch nothing more is sent,
+  /// neither a token nor a later file. A step called on its own uses the
+  /// server selected at that moment.
+  _Server? _report;
+  _Server get _server => _report ?? _Server.selected();
+  String get _origin => _server.origin;
+  String get _base => _server.base;
+
+  /// The server revision each upload session was opened under. Its token
+  /// and file go nowhere once that revision is no longer selected.
+  final _sessions = <String, int>{};
+
   DebugSubmitService({
     http.Client? client,
     Duration retryDelayUnit = const Duration(seconds: 1),
     String? apiKey,
+    SignedTransport? transport,
   })  : _client = client ?? http.Client(),
         _retryDelayUnit = retryDelayUnit,
-        _apiKeyOverride = apiKey;
+        _apiKeyOverride = apiKey,
+        _transport = transport;
+
+  static String _operation() {
+    final random = Random.secure();
+    return authBase64Url(List.generate(16, (_) => random.nextInt(256)));
+  }
+
+  Future<T> _during<T>(Future<T> Function() report) async {
+    final outer = _report;
+    _report = outer ?? _Server.selected();
+    try {
+      return await report();
+    } finally {
+      _report = outer;
+    }
+  }
+
+  void _pinned([String? sessionId]) {
+    final selected = ServerConfig.revision.value;
+    final report = _report;
+    final opened = sessionId == null ? null : _sessions[sessionId];
+    if (report != null && report.revision != selected ||
+        opened != null && opened != selected) {
+      throw const _ServerChanged();
+    }
+  }
+
+  /// One JSON action under [operationId], which stays the same when the
+  /// caller retries it.
+  Future<http.Response> _postJson(
+      String route, Map<String, dynamic> fields, String operationId,
+      {String? session}) async {
+    _pinned(session);
+    final revision = ServerConfig.revision.value;
+    final signed = _transport;
+    final http.Response response;
+    if (signed == null) {
+      response = await _client
+          .post(
+            Uri.parse('$_base/$route'),
+            headers: {'Content-Type': 'application/json'},
+            body: json.encode({'key': _apiKey, ...fields}),
+          )
+          .timeout(const Duration(seconds: 30));
+    } else {
+      response = (await signed.send(PreparedOperation.json(
+              audience: _origin,
+              path: '/debug/submitdebug.php/$route',
+              purpose: AuthScope.debugUpload,
+              operationId: operationId,
+              fields: fields)))
+          .toHttp();
+    }
+    // An answer from a server that is no longer selected opens nothing.
+    if (revision != ServerConfig.revision.value) throw const _ServerChanged();
+    return response;
+  }
 
   /// Records an HTTP 401 and returns the message to show: the server's
   /// `message` as it is. Returns null for any other status.
   String? _noteRefusal(http.Response response) {
+    if (_transport != null) {
+      // A signed request is refused with a typed reason and no prose.
+      final status = response.statusCode;
+      if (status != 401 && status != 403 && status != 409 && status != 429) {
+        return null;
+      }
+      final message = status == 429
+          ? 'Too many requests. Try again later.'
+          : 'App verification is needed before a report can be sent. '
+              'Reconnect to verify this app, then try again.';
+      _refusalMessage = message;
+      debugWarn('[BUG REPORT] Refused by the server ($status), not retrying');
+      return message;
+    }
     if (response.statusCode != 401) return null;
     var message = 'The server refused this request.';
     try {
@@ -189,11 +290,14 @@ class DebugSubmitService {
     required String tag,
   }) async {
     var sawTransportError = false;
+    final operation = _operation();
     for (int attempt = 1; attempt <= _uploadAttempts; attempt++) {
       final outcome = await uploadFileAttempt(
         uploadUrl: session.uploadUrl,
         file: file,
         uploadToken: session.uploadToken,
+        session: session,
+        operationId: operation,
       );
 
       if (outcome == UploadAttemptOutcome.refused) {
@@ -247,7 +351,8 @@ class DebugSubmitService {
     List<File>? debugFiles,
     String? userNotes,
     BugReportProgressCallback? onProgress,
-  }) async {
+  }) =>
+      _during(() async {
     final totalFiles = debugFiles?.length ?? 0;
     final hasFiles = totalFiles > 0;
 
@@ -392,7 +497,7 @@ class DebugSubmitService {
       uploadedFileCount: uploadedCount,
       failedFileCount: failedCount,
     );
-  }
+  });
 
   /// Upload a single file, splitting into chunks if it exceeds the size limit.
   ///
@@ -562,15 +667,14 @@ class DebugSubmitService {
     required String ticketType,
   }) async {
     try {
-      final payload = {
-        'key': _apiKey,
+      final payload = <String, dynamic>{
         'title': title,
         'body': body,
         'platform': platform,
         'ticket_type': ticketType,
       };
 
-      final url = '$baseUrl/create-ticket';
+      final url = '$_base/create-ticket';
       debugLog('[BUG REPORT] POST $url');
       debugLog('[BUG REPORT] Request payload:');
       debugLog('[BUG REPORT]   title: $title');
@@ -579,13 +683,7 @@ class DebugSubmitService {
       debugLog('[BUG REPORT]   body: ${body.length} chars');
 
       final stopwatch = Stopwatch()..start();
-      final response = await _client
-          .post(
-            Uri.parse(url),
-            headers: {'Content-Type': 'application/json'},
-            body: json.encode(payload),
-          )
-          .timeout(const Duration(seconds: 30));
+      final response = await _postJson('create-ticket', payload, _operation());
       stopwatch.stop();
 
       debugLog(
@@ -598,7 +696,8 @@ class DebugSubmitService {
       }
       if (response.statusCode != 200) {
         debugError('[BUG REPORT] HTTP error: ${response.statusCode}');
-        debugError('[BUG REPORT] Response body: ${response.body}');
+        debugError('[BUG REPORT] Server message: '
+            '${_serverMessage(response.body) ?? '(none)'}');
         // The server says why in `message` (a title that is too long, too
         // many reports); show that when it is there.
         return {
@@ -619,9 +718,9 @@ class DebugSubmitService {
 
       return data;
     } catch (e, stackTrace) {
-      debugError('[BUG REPORT] Create ticket exception: $e');
+      debugError('[BUG REPORT] Create ticket exception: ${_describe(e)}');
       debugError('[BUG REPORT] Stack trace: $stackTrace');
-      return {'success': false, 'message': 'Network error: $e'};
+      return {'success': false, 'message': 'Network error: ${_describe(e)}'};
     }
   }
 
@@ -636,8 +735,9 @@ class DebugSubmitService {
   }) async {
     try {
       final timestamp = DateTime.now().millisecondsSinceEpoch;
-      final payload = {
-        'key': _apiKey,
+      // One operation. Each retry sends the same bytes with a new proof.
+      final operation = _operation();
+      final payload = <String, dynamic>{
         'device_id': deviceId,
         'public_key': publicKey,
         'timestamp': timestamp,
@@ -647,7 +747,7 @@ class DebugSubmitService {
         'platform': platform,
       };
 
-      final url = '$baseUrl/request-upload';
+      final url = '$_base/request-upload';
       final fileSizeKb = (fileSizeBytes / 1024).toStringAsFixed(1);
       debugLog('[BUG REPORT] POST $url');
       debugLog('[BUG REPORT] Request payload:');
@@ -664,20 +764,15 @@ class DebugSubmitService {
       http.Response? response;
       for (int attempt = 1; response == null; attempt++) {
         try {
-          response = await _client
-              .post(
-                Uri.parse(url),
-                headers: {'Content-Type': 'application/json'},
-                body: json.encode(payload),
-              )
-              .timeout(const Duration(seconds: 30));
+          response = await _postJson('request-upload', payload, operation);
         } on Exception catch (e) {
           if (!_isTransportError(e) || attempt >= _requestUploadAttempts) {
             rethrow;
           }
           final delay = _retryDelayUnit * attempt; // 1s, 2s backoff
           debugWarn('[BUG REPORT] Request upload attempt '
-              '$attempt/$_requestUploadAttempts got no answer ($e), '
+              '$attempt/$_requestUploadAttempts got no answer '
+              '(${_describe(e)}), '
               'retrying in ${delay.inMilliseconds / 1000}s...');
           await Future.delayed(delay);
         }
@@ -691,13 +786,15 @@ class DebugSubmitService {
       if (_noteRefusal(response) != null) return null;
       if (response.statusCode != 200) {
         debugError('[BUG REPORT] HTTP error: ${response.statusCode}');
-        debugError('[BUG REPORT] Response body: ${response.body}');
+        debugError('[BUG REPORT] Server message: '
+            '${_serverMessage(response.body) ?? '(none)'}');
         return null;
       }
 
       final data = json.decode(response.body) as Map<String, dynamic>;
       debugLog('[BUG REPORT] Response JSON:');
-      debugLog('[BUG REPORT]   session_id: ${data['session_id']}');
+      debugLog('[BUG REPORT]   session_id: '
+          '${data['session_id'] != null ? '(present)' : '(missing)'}');
       debugLog(
           '[BUG REPORT]   upload_url: ${data['upload_url'] != null ? '(present)' : '(missing)'}');
       debugLog('[BUG REPORT]   expires_at: ${data['expires_at']}');
@@ -709,9 +806,19 @@ class DebugSubmitService {
         return null;
       }
 
-      return UploadSession.fromJson(data);
+      final session = UploadSession.fromJson(data, fileHash: fileHash);
+      if (_transport != null &&
+          (session.uploadToken == null ||
+              session.uploadUrl !=
+                  '$_base/upload/?session_id=${session.sessionId}')) {
+        // The file only ever goes to this server's own upload route.
+        debugError('[BUG REPORT] Upload session names another address');
+        return null;
+      }
+      _sessions[session.sessionId] = ServerConfig.revision.value;
+      return session;
     } catch (e, stackTrace) {
-      debugError('[BUG REPORT] Request upload exception: $e');
+      debugError('[BUG REPORT] Request upload exception: ${_describe(e)}');
       debugError('[BUG REPORT] Stack trace: $stackTrace');
       return null;
     }
@@ -722,7 +829,36 @@ class DebugSubmitService {
       e is http.ClientException ||
       e is TimeoutException ||
       e is SocketException ||
-      e is HttpException;
+      e is HttpException ||
+      // The signed transport reports a lost request without its details.
+      e is GrantFailure && e.status == AuthStatus.verificationUnavailable;
+
+  /// A log line for an error. A raw one can quote an address or a body.
+  String _describe(Object e) => _transport == null ? '$e' : '${e.runtimeType}';
+
+  /// The signed upload: the two parts are frozen in memory, the file must
+  /// still have the digest its session declared, and each attempt of one
+  /// [operationId] proves the same bytes again.
+  Future<http.Response> _signedUpload(
+      UploadSession session, File file, String operationId) async {
+    _pinned(session.sessionId);
+    final declared = session.fileHash;
+    final token = session.uploadToken;
+    if (declared == null ||
+        token == null ||
+        session.uploadUrl != '$_base/upload/?session_id=${session.sessionId}') {
+      throw invalidProof;
+    }
+    final operation = PreparedOperation.upload(
+        audience: _origin,
+        sessionId: session.sessionId,
+        uploadToken: token,
+        file: await file.readAsBytes(),
+        fileHash: declared,
+        operationId: operationId);
+    _pinned(session.sessionId);
+    return (await _transport!.send(operation)).toHttp();
+  }
 
   /// Step 3: Upload the file using multipart/form-data
   Future<bool> uploadFile({
@@ -743,30 +879,40 @@ class DebugSubmitService {
     required String uploadUrl,
     required File file,
     String? uploadToken,
+    UploadSession? session,
+    String? operationId,
   }) async {
     try {
+      _pinned(session?.sessionId);
       final filename = file.path.split('/').last;
       final fileSize = await file.length();
       final fileSizeKb = (fileSize / 1024).toStringAsFixed(1);
 
-      debugLog('[BUG REPORT] POST $uploadUrl');
+      debugLog('[BUG REPORT] POST $_base/upload/');
       debugLog('[BUG REPORT] Uploading: $filename ($fileSizeKb KB)');
       debugLog('[BUG REPORT] Content-Type: multipart/form-data');
 
-      final request = http.MultipartRequest('POST', Uri.parse(uploadUrl));
-      request.fields['key'] = _apiKey;
-      if (uploadToken != null) request.fields['upload_token'] = uploadToken;
-
-      request.files.add(await http.MultipartFile.fromPath(
-        'debug_file',
-        file.path,
-        filename: filename,
-      ));
-
       final stopwatch = Stopwatch()..start();
-      final streamedResponse =
-          await _client.send(request).timeout(const Duration(seconds: 120));
-      final response = await http.Response.fromStream(streamedResponse);
+      final http.Response response;
+      if (_transport != null) {
+        if (session == null) return UploadAttemptOutcome.failed;
+        response =
+            await _signedUpload(session, file, operationId ?? _operation());
+      } else {
+        final request = http.MultipartRequest('POST', Uri.parse(uploadUrl));
+        request.fields['key'] = _apiKey;
+        if (uploadToken != null) request.fields['upload_token'] = uploadToken;
+
+        request.files.add(await http.MultipartFile.fromPath(
+          'debug_file',
+          file.path,
+          filename: filename,
+        ));
+
+        final streamedResponse =
+            await _client.send(request).timeout(const Duration(seconds: 120));
+        response = await http.Response.fromStream(streamedResponse);
+      }
       stopwatch.stop();
 
       final durationSec =
@@ -786,7 +932,8 @@ class DebugSubmitService {
           return UploadAttemptOutcome.sessionClosed;
         }
         debugError('[BUG REPORT] HTTP error: ${response.statusCode}');
-        debugError('[BUG REPORT] Response body: ${response.body}');
+        debugError('[BUG REPORT] Server message: '
+            '${_serverMessage(response.body) ?? '(none)'}');
         return UploadAttemptOutcome.failed;
       }
 
@@ -806,10 +953,11 @@ class DebugSubmitService {
           : UploadAttemptOutcome.failed;
     } catch (e, stackTrace) {
       if (_isTransportError(e)) {
-        debugWarn('[BUG REPORT] Upload attempt got no answer: $e');
+        debugWarn(
+            '[BUG REPORT] Upload attempt got no answer: ${_describe(e)}');
         return UploadAttemptOutcome.transportError;
       }
-      debugError('[BUG REPORT] Upload file exception: $e');
+      debugError('[BUG REPORT] Upload file exception: ${_describe(e)}');
       debugError('[BUG REPORT] Stack trace: $stackTrace');
       return UploadAttemptOutcome.failed;
     }
@@ -853,8 +1001,8 @@ class DebugSubmitService {
   }) async {
     try {
       final timestamp = DateTime.now().millisecondsSinceEpoch;
-      final payload = {
-        'key': _apiKey,
+      final operation = _operation();
+      final payload = <String, dynamic>{
         if (uploadToken != null) 'upload_token': uploadToken,
         'device_id': deviceId,
         'public_key': publicKey,
@@ -864,11 +1012,10 @@ class DebugSubmitService {
         if (userNotes != null) 'user_notes': userNotes,
       };
 
-      final url = '$baseUrl/upload-complete';
+      final url = '$_base/upload-complete';
       debugLog('[BUG REPORT] POST $url');
       debugLog('[BUG REPORT] Request payload:');
       debugLog('[BUG REPORT]   device_id: $deviceId');
-      debugLog('[BUG REPORT]   session_id: $sessionId');
       debugLog('[BUG REPORT]   success: $success');
       if (userNotes != null) {
         debugLog('[BUG REPORT]   user_notes: $userNotes');
@@ -878,20 +1025,16 @@ class DebugSubmitService {
       http.Response? response;
       for (int attempt = 1; response == null; attempt++) {
         try {
-          response = await _client
-              .post(
-                Uri.parse(url),
-                headers: {'Content-Type': 'application/json'},
-                body: json.encode(payload),
-              )
-              .timeout(const Duration(seconds: 30));
+          response = await _postJson('upload-complete', payload, operation,
+              session: sessionId);
         } on Exception catch (e) {
           if (!_isTransportError(e) || attempt >= _completeAttempts) {
             rethrow;
           }
           final delay = _retryDelayUnit * attempt; // 1s, 2s backoff
           debugWarn('[BUG REPORT] Upload-complete attempt '
-              '$attempt/$_completeAttempts got no answer ($e), '
+              '$attempt/$_completeAttempts got no answer '
+              '(${_describe(e)}), '
               'retrying in ${delay.inMilliseconds / 1000}s...');
           await Future.delayed(delay);
         }
@@ -905,7 +1048,8 @@ class DebugSubmitService {
       if (_noteRefusal(response) != null) return false;
       if (response.statusCode != 200) {
         debugError('[BUG REPORT] HTTP error: ${response.statusCode}');
-        debugError('[BUG REPORT] Response body: ${response.body}');
+        debugError('[BUG REPORT] Server message: '
+            '${_serverMessage(response.body) ?? '(none)'}');
         return false;
       }
 
@@ -922,7 +1066,7 @@ class DebugSubmitService {
       final completed = data['success'] == true && data['hash_match'] != false;
       return completed;
     } catch (e, stackTrace) {
-      debugError('[BUG REPORT] Complete upload exception: $e');
+      debugError('[BUG REPORT] Complete upload exception: ${_describe(e)}');
       debugError('[BUG REPORT] Stack trace: $stackTrace');
       return false;
     }
@@ -938,7 +1082,8 @@ class DebugSubmitService {
     required String devicePlatform,
     String? userNotes,
     BugReportProgressCallback? onProgress,
-  }) async {
+  }) =>
+      _during(() async {
     final filename = file.path.split('/').last;
 
     _refusalMessage = null;
@@ -1019,7 +1164,7 @@ class DebugSubmitService {
             allSucceeded = false;
             break;
           }
-          debugLog('[DEBUG UPLOAD] Got upload session: ${session.sessionId}');
+          debugLog('[DEBUG UPLOAD] Got upload session');
 
           // Step 3: Upload file
           reportChunkProgress('Uploading $chunkName...', 0.4);
@@ -1091,7 +1236,7 @@ class DebugSubmitService {
       debugError('[DEBUG UPLOAD] Stack trace: $stackTrace');
       return false;
     }
-  }
+  });
 
   /// Compute SHA-256 hash of a file
   Future<String> computeFileHash(File file) async {
@@ -1114,4 +1259,23 @@ class DebugSubmitService {
   void dispose() {
     _client.close();
   }
+}
+
+/// The server a report is being sent to.
+class _Server {
+  _Server.selected()
+      : revision = ServerConfig.revision.value,
+        origin = ServerConfig.siteUrl,
+        base = ServerConfig.debugSubmitUrl;
+  final int revision;
+  final String origin;
+  final String base;
+}
+
+/// The server selection changed while a report was being sent.
+class _ServerChanged implements Exception {
+  const _ServerChanged();
+
+  @override
+  String toString() => 'Server changed during the report';
 }

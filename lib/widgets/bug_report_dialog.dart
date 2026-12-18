@@ -150,7 +150,8 @@ class _BugReportSheetState extends State<BugReportSheet> {
     });
 
     try {
-      final service = DebugSubmitService();
+      final service = DebugSubmitService(
+          transport: widget.appState.signedTransport);
 
       // Get selected files. The one rotation happens here: the live log is
       // closed in place (same path) so it is complete, and the selection,

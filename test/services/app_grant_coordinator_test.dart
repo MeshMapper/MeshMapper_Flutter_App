@@ -22,6 +22,8 @@ import 'package:mesh_mapper/services/app_auth/grant_coordinator.dart';
 import 'package:mesh_mapper/services/app_auth/mapping_authorization.dart';
 import 'package:mesh_mapper/services/app_auth/models.dart';
 import 'package:mesh_mapper/services/app_auth/native_keys.dart';
+import 'package:mesh_mapper/services/app_auth/signed_transport.dart';
+import 'package:mesh_mapper/services/repeater_admin/repeater_admin_api.dart';
 import 'package:mesh_mapper/services/app_auth/tag_reservations.dart';
 import 'package:mesh_mapper/services/bluetooth/bluetooth_service.dart';
 import 'package:mesh_mapper/services/external_commands/external_command_models.dart';
@@ -323,6 +325,14 @@ void main() {
           expect(keys.containsKey(alias), true);
           if (NativeKeyAlias.parse(alias).kind == NativeKeyKind.recording) {
             return FixtureSigner.sign(args['bytes']);
+          }
+          if (args['purpose'] == 'request_proof') {
+            return FixtureSigner.vector(
+                jsonEncode(keys[alias]) ==
+                        jsonEncode(contexts['android']['jwk'])
+                    ? 'android'
+                    : 'rotation',
+                args['bytes']);
           }
           return Uint8List(64);
         case 'createAppleKey':
@@ -733,6 +743,7 @@ void main() {
       bool releaseLost = false,
       OfflineSessionService? saved,
       void Function(Map, String)? observe,
+      Future<void> Function(ApiQueueService)? early,
       Future<http.Response> Function()? batch}) async {
     final dir = await Directory.systemTemp.createTemp('signed-queue-');
     Hive.init(dir.path);
@@ -780,6 +791,7 @@ void main() {
       api.dispose();
       queue.dispose();
     });
+    await early?.call(queue);
     await api.requestAuth(
         reason: 'connect', publicKey: 'aa' * 32, lat: 0, lon: 0);
     return (api, queue);
@@ -795,6 +807,155 @@ void main() {
         externalAntenna: false);
     await queue.disconnectSnapshot();
   }
+
+  test('live work leaves through the signed transport with the native key',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('signed-wire-');
+    Hive.init(dir.path);
+    addTearDown(() async {
+      await Hive.close();
+      await dir.delete(recursive: true);
+    });
+    final wire = <http.Request>[];
+    var dropped = false;
+    final signed = SignedTransport(
+        installation: InstallationAuthority(() => coordinator),
+        now: () => time,
+        client: MockClient((request) async {
+          wire.add(request);
+          final route = request.url.pathSegments.last;
+          if (route == 'wardrive' && !dropped) {
+            dropped = true;
+            throw http.ClientException(
+                'Connection closed before full header was received');
+          }
+          return http.Response(
+              jsonEncode({
+                'success': true,
+                'tx_allowed': true,
+                'expires_at': time + 300,
+                'rejected': 0,
+                if (route == 'auth') ...{
+                  'session_id': 'ZZZ-20261217-0005',
+                  'zone': {'code': 'ZZZ'},
+                  'rx_allowed': true,
+                  ...block(1)
+                },
+                if (route == 'repeater') 'repeaters': const [],
+              }),
+              200,
+              headers: {
+                'date': HttpDate.format(DateTime.fromMillisecondsSinceEpoch(
+                    time * 1000,
+                    isUtc: true))
+              });
+        }));
+    final gateway = MappingAuthorization(() => coordinator, transport: signed);
+    final api = ApiService(installation: gateway, elapsed: () => 10);
+    final queue = ApiQueueService(apiService: api);
+    await queue.init();
+    addTearDown(() {
+      api.dispose();
+      queue.dispose();
+    });
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'aa' * 32, lat: 0, lon: 0);
+    expect(api.sessionId, 'ZZZ-20261217-0005');
+    await fixtureRx(queue, 71);
+    await queue.forceUpload();
+    expect(queue.queueSize, 0);
+    final admin = RepeaterAdminApi(
+        client: MockClient((_) async => fail('no keyed request')),
+        sessionId: () => api.sessionId,
+        appVersion: () => '1.0.0',
+        radioConfig: () => null,
+        installation: gateway);
+    expect((await admin.mine()).ok, true);
+    await api.reportUnknownDevice(
+        manufacturer: 'Fixture board',
+        appVersion: '1.0.0',
+        firmwareVersion: 'v1',
+        operationId: mappingOperationId());
+
+    final origin = ServerConfig.siteUrl;
+    Map<String, Object?> claims(http.Request request) => authJsonObject(
+        utf8.decode(authDecodeBase64Url(request.headers['dpop']!.split('.')[1])));
+    final grant = await require();
+    for (final request in wire) {
+      final proof = request.headers['dpop']!.split('.');
+      final header =
+          authJsonObject(utf8.decode(authDecodeBase64Url(proof[0])));
+      expect(request.url.origin, origin);
+      expect(request.followRedirects, false);
+      expect(request.headers['authorization'], 'DPoP ${grant.accessToken}');
+      expect(header['jwk'], contexts['android']['jwk']);
+      expect(
+          FixtureSigner.valid(
+              header['jwk'] as Map,
+              Uint8List.fromList(ascii.encode('${proof[0]}.${proof[1]}')),
+              proof[2]),
+          true);
+      expect(claims(request)['body_hash'], authDigest(request.bodyBytes));
+      expect(claims(request)['htu'], '$origin${request.url.path}');
+      expect(jsonDecode(request.body) as Map, isNot(contains('key')));
+    }
+    expect(wire.map((request) => request.url.pathSegments.last),
+        ['auth', 'wardrive', 'wardrive', 'repeater', 'devices']);
+    // The stale socket replay: the same bytes and operation, a new proof.
+    expect(wire[2].bodyBytes, wire[1].bodyBytes);
+    expect(claims(wire[2])['op_id'], claims(wire[1])['op_id']);
+    expect(claims(wire[2])['op_id'], jsonDecode(wire[1].body)['batch_id']);
+    expect(claims(wire[2])['jti'], isNot(claims(wire[1])['jti']));
+    expect(wire.map((request) => claims(request)['jti']).toSet().length, 5);
+    expect(jsonDecode(wire[3].body)['action'], 'mine');
+  });
+
+  test('repeater actions are signed per permission and keep typed refusals',
+      () async {
+    final seen = <(Map, List<AuthScope>)>[];
+    http.Response? next;
+    final gateway = MappingAuthorization(() => coordinator,
+        send: (grant, leg, body, op) async {
+      if (leg == 'auth') {
+        return reply({
+          'success': true,
+          'tx_allowed': true,
+          'rx_allowed': true,
+          'expires_at': time + 300,
+          'session_id': 'ZZZ-20261217-0005',
+          'zone': {'code': 'ZZZ'},
+          ...block(1)
+        });
+      }
+      expect(leg, 'repeater');
+      seen.add((body, grant.scopes));
+      return next ?? reply({'success': true, 'repeaters': const []});
+    });
+    final api = ApiService(installation: gateway, elapsed: () => 10);
+    addTearDown(api.dispose);
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'aa' * 32, lat: 0, lon: 0);
+    final admin = RepeaterAdminApi(
+        client: MockClient((_) async => fail('no keyed request')),
+        sessionId: () => api.sessionId,
+        appVersion: () => '1.0.0',
+        radioConfig: () => null,
+        installation: gateway);
+    expect((await admin.mine()).ok, true);
+    expect((await admin.unclaim('ab' * 32)).ok, true);
+    expect(seen.map((entry) => entry.$1['action']), ['mine', 'unclaim']);
+    expect(seen[0].$2, contains(AuthScope.repeaterMine));
+    expect(seen[1].$2, contains(AuthScope.repeaterUnclaim));
+    for (final entry in seen) {
+      expect(entry.$1, isNot(contains('key')));
+    }
+    next = http.Response(
+        jsonEncode({'success': false, 'reason': 'rate_limited'}), 429,
+        headers: {'retry-after': '40'});
+    final limited = await admin.mine();
+    expect(limited.failure, RepeaterAdminFailureKind.rateLimited);
+    expect(limited.retryAfter!.inSeconds, inInclusiveRange(39, 41));
+  });
 
   test('a bare transport success retains signed live work', () async {
     final (_, queue) =
@@ -994,35 +1155,220 @@ void main() {
     expect(box.values.single.toApiJson()['timestamp'], 23);
   });
 
-  test('live operation conflict cannot retry or enter manual storage',
+  Map<String, dynamic> accepted([int rejected = 0]) => {
+        'success': true,
+        'rejected': rejected,
+        if (rejected > 0) 'rejected_reason': 'wire_tag_mismatch',
+        'expires_at': time + 300,
+        'tx_allowed': true
+      };
+
+  test('a held operation conflict is settled by the server record', () async {
+    final sent = <(String, String)>[];
+    final (api, queue) = await queueFixture(
+        observe: (body, id) => sent.add((id, jsonEncode(body))),
+        batch: () async => sent.length < 5
+            ? denial(AuthStatus.operationConflict)
+            : reply(accepted()));
+    final notices = <String>[];
+    queue.onPersistenceError = notices.add;
+    var credited = 0;
+    queue.onUploadSuccess = (count, _) => credited += count;
+    await fixtureRx(queue, 7);
+    await queue.forceUpload();
+    expect(sent.length, 1);
+    expect(queue.queueSize, 1);
+    expect(
+        jsonDecode(Hive.box<String>('drive_batches_v1')
+            .get(api.driveOwner)!)['conflict'],
+        true);
+    // The exact bytes go out again under the same operation. A second
+    // refusal means nothing was written for them, so the rows are freed.
+    await queue.forceUpload();
+    expect(sent.length, 2);
+    expect(sent[1], sent[0]);
+    expect(queue.queueSize, 1);
+    expect(Hive.box<String>('drive_batches_v1').get(api.driveOwner), isNull);
+    // The rows travel as a new operation with no embedded refill.
+    await queue.forceUpload();
+    expect(sent.length, 3);
+    final first = jsonDecode(sent[0].$2) as Map;
+    final next = jsonDecode(sent[2].$2) as Map;
+    expect(sent[2].$1, isNot(sent[0].$1));
+    expect(next['data'], first['data']);
+    expect(next.containsKey('refill'), false);
+    expect(queue.queueSize, 1);
+    await queue.forceUpload();
+    await queue.forceUpload();
+    expect(sent.length, 5);
+    expect(sent[4].$1, isNot(sent[2].$1));
+    expect(queue.queueSize, 0);
+    expect(credited, 1);
+    expect(notices, isEmpty);
+  });
+
+  test('a recorded result settles a held conflict without a second credit',
+      () async {
+    final sent = <(String, String)>[];
+    final (_, queue) = await queueFixture(
+        observe: (body, id) => sent.add((id, jsonEncode(body))),
+        batch: () async => sent.length == 1
+            ? denial(AuthStatus.operationConflict)
+            : reply(accepted()));
+    var credited = 0;
+    queue.onUploadSuccess = (count, _) => credited += count;
+    await fixtureRx(queue, 8);
+    await queue.forceUpload();
+    expect(queue.queueSize, 1);
+    await queue.forceUpload();
+    expect(sent.length, 2);
+    expect(sent[1], sent[0]);
+    expect(queue.queueSize, 0);
+    expect(credited, 1);
+    await queue.forceUpload();
+    expect(sent.length, 2);
+  });
+
+  test('a conflict that survives two new operations stays held, not sent',
       () async {
     var calls = 0;
     final (api, queue) = await queueFixture(batch: () async {
       calls++;
       return denial(AuthStatus.operationConflict);
     });
+    final notices = <String>[];
+    queue.onPersistenceError = notices.add;
     await fixtureRx(queue, 7);
-    await queue.forceUpload();
-    await queue.forceUpload();
-    expect(calls, 1);
+    for (var pass = 0; pass < 8; pass++) {
+      await queue.forceUpload();
+    }
+    // First send, replay, new operation, replay, new operation, then held.
+    expect(calls, 5);
+    expect(notices.single, contains('held for reconciliation'));
+    expect(queue.queueSize, 1);
+    final files = OfflineSessionService();
+    SharedPreferences.setMockInitialValues({});
+    await files.init();
+    await expectLater(
+        queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
+        throwsA(isA<OfflineSaveException>()));
+    expect(files.sessions, isEmpty);
+    expect(calls, 5);
+    // A restart on the same drive keeps the hold.
     await Hive.close();
     final next = ApiQueueService(apiService: api);
     await next.init();
     addTearDown(next.dispose);
     await api.requestAuth(
         reason: 'connect', publicKey: 'aa' * 32, lat: 0, lon: 0);
-    await next.forceUpload();
-    expect(calls, 1);
     expect(next.queueSize, 1);
-    final files = OfflineSessionService();
-    SharedPreferences.setMockInitialValues({});
-    await files.init();
-    await expectLater(
-        next.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
-        throwsA(isA<OfflineSaveException>()));
-    expect(files.sessions, isEmpty);
     await next.clear();
     expect(next.queueSize, 0);
+  });
+
+  test('an unanswered batch is settled by its operation before any manual copy',
+      () async {
+    final sent = <(String, String)>[];
+    final (_, queue) = await queueFixture(
+        observe: (body, id) => sent.add((id, jsonEncode(body))),
+        batch: () async {
+          if (sent.length == 1) throw TimeoutException('lost');
+          return reply(accepted());
+        });
+    var credited = 0;
+    queue.onUploadSuccess = (count, _) => credited += count;
+    SharedPreferences.setMockInitialValues({});
+    final files = OfflineSessionService();
+    await files.init();
+    await fixtureRx(queue, 31);
+    await queue.forceUpload();
+    expect(queue.queueSize, 1);
+    // The server had accepted it. The replay returns that record, so the
+    // rows are credited once and never reach a manual recording.
+    expect(await queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
+        0);
+    expect(sent.length, 2);
+    expect(sent[1], sent[0]);
+    expect(files.sessions, isEmpty);
+    expect(queue.queueSize, 0);
+    expect(credited, 1);
+  });
+
+  test('an unanswered batch is withheld from manual upload until answered',
+      () async {
+    final sent = <(String, String)>[];
+    var reachable = false;
+    final (_, queue) = await queueFixture(
+        observe: (body, id) => sent.add((id, jsonEncode(body))),
+        batch: () async {
+          if (!reachable) throw TimeoutException('lost');
+          return reply(accepted());
+        });
+    SharedPreferences.setMockInitialValues({});
+    final files = OfflineSessionService();
+    await files.init();
+    await fixtureRx(queue, 32);
+    await queue.forceUpload();
+    await fixtureRx(queue, 33);
+    await expectLater(
+        queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
+        throwsA(isA<UnconfirmedUpload>()));
+    expect(files.sessions, isEmpty);
+    expect(queue.queueSize, 2);
+    reachable = true;
+    await queue.forceUpload();
+    expect(sent.length, 3);
+    expect(sent.map((request) => request.$1).toSet().length, 1);
+    expect(sent.map((request) => request.$2).toSet().length, 1);
+    expect(queue.queueSize, 1);
+    expect(await queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
+        1);
+    expect(files.sessions.single.data['pings'].single['timestamp'], 33);
+  });
+
+  test('a batch still on the wire is never copied for manual upload',
+      () async {
+    final response = Completer<http.Response>();
+    final posted = Completer<void>();
+    var calls = 0;
+    final (_, queue) = await queueFixture(batch: () {
+      calls++;
+      posted.complete();
+      return response.future;
+    });
+    SharedPreferences.setMockInitialValues({});
+    final files = OfflineSessionService();
+    await files.init();
+    await fixtureRx(queue, 34);
+    final upload = queue.forceUpload();
+    await posted.future;
+    await expectLater(
+        queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
+        throwsA(isA<UnconfirmedUpload>()));
+    expect(files.sessions, isEmpty);
+    response.complete(reply(accepted()));
+    await upload;
+    expect(calls, 1);
+    expect(queue.queueSize, 0);
+  });
+
+  test('clear empties captures still waiting in the batching buffer', () async {
+    // A capture heard before the owner was known waits in the buffer.
+    final (_, queue) = await queueFixture(
+        early: (queue) => queue.enqueueRx(
+            latitude: 0,
+            longitude: 0,
+            heardRepeats: 'FF(5.25)',
+            timestamp: 51,
+            repeaterId: 'FF',
+            externalAntenna: false));
+    expect(queue.pendingLiveRecordCount, 1);
+    expect(queue.testBox!.isEmpty, true);
+    await queue.clear();
+    expect(queue.hasLiveRecords, false);
+    await queue.disconnectSnapshot();
+    expect(queue.testBox!.isEmpty, true);
+    expect(queue.pendingLiveRecordCount, 0);
   });
 
   test('verified older transfer before the first copy migrates once', () async {
@@ -1325,6 +1671,8 @@ void main() {
         () async {
       final response = Completer<http.Response>();
       final posted = Completer<void>();
+      // The late refusal rides a heartbeat. A frozen batch still on the
+      // wire would keep its rows out of the transfer altogether.
       final (api, queue) = await queueFixture(batch: () {
         posted.complete();
         return response.future;
@@ -1345,7 +1693,7 @@ void main() {
       final kept = dest.sessions.single.filename;
       final owner = api.driveOwner!;
       await fixtureRx(queue, 1);
-      final upload = queue.forceUpload();
+      final upload = api.sendHeartbeat(lat: 0, lon: 0);
       await posted.future;
       final parked = Completer<void>();
       final resume = Completer<void>();
@@ -2922,6 +3270,40 @@ void main() {
     });
   }
 
+  test('provider reports a refused Clear Queue instead of dropping it',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('signed-clear-');
+    Hive.init(dir.path);
+    addTearDown(() async {
+      await Hive.close();
+      await dir.delete(recursive: true);
+    });
+    await personal();
+    final app = await provider((_, __, ___, ____) async => reply({
+          'success': true,
+          'session_id': 'ZZZ-20261217-0001',
+          'zone': {'code': 'ZZZ'},
+          'tx_allowed': true,
+          'rx_allowed': true,
+          'expires_at': time + 300,
+          ...block(1)
+        }));
+    final queue = app.recordingQueue;
+    await queue.init();
+    expect(await app.authorizeConnection(ServerConfig.revision.value), true);
+    expect((await app.createAuthCallback()())?['success'], true);
+    await fixtureRx(queue, 61);
+    expect(queue.queueSize, 1);
+    queue.onBatchClear = (_) async => throw const OfflineSaveException();
+    expect(await app.clearQueue(), false);
+    expect(queue.queueSize, 1);
+    expect(app.errorLogEntries.last.message,
+        'The queue is busy. Nothing was cleared. Try again shortly.');
+    queue.onBatchClear = null;
+    expect(await app.clearQueue(), true);
+    expect(queue.queueSize, 0);
+  });
+
   test('provider logout after admission prevents connection completion',
       () async {
     await personal();
@@ -2975,7 +3357,8 @@ void main() {
               result,
               status == AuthStatus.updateRequired
                   ? OfflineUploadResult.updateRequired
-                  : OfflineUploadResult.authFailed);
+                  // The prompt gave the reason. No advert advice follows.
+                  : OfflineUploadResult.verificationRefused);
           expect(offline.sessions.single.source, original.source);
         } else {
           expect(
@@ -3802,6 +4185,191 @@ void main() {
     retry.verificationPrompt = (_, __, ___) async => null;
     expect(await retry.uploadOfflineSession(name), true);
     expect(sent[0], sent[1]);
+  });
+
+  // The server refuses an admission whose coordinates are more than a
+  // minute behind its clock, before the signed handler sees the request.
+  http.Response? clockGate(Map body) =>
+      time - (body['coords']['timestamp'] as int) > 60
+          ? reply({'success': false, 'reason': 'clock_skew'}, 403)
+          : null;
+
+  for (final committed in [false, true]) {
+    test(
+        'a first admission replayed past the clock gate keeps its operation committed=$committed',
+        () async {
+      final sent = <(String, Map)>[];
+      var refused = 0;
+      Future<http.Response> peer(
+          Grant grant, String leg, Map body, String op) async {
+        final gate = clockGate(body);
+        if (gate != null) {
+          refused++;
+          return gate;
+        }
+        sent.add((op, jsonDecode(jsonEncode(body)) as Map));
+        if (sent.length == 1) throw TimeoutException('unanswered');
+        final statement = body['recording']['binding']['operation']['op_id'];
+        if (committed) {
+          // The first arrival was recorded. Its operation accepts only the
+          // same bytes. Another operation finds the receipt by statement.
+          if (op == sent[0].$1) {
+            return jsonEncode(body) == jsonEncode(sent[0].$2)
+                ? reply({'success': false, 'reason': 'unexpected'}, 500)
+                : denial(AuthStatus.operationConflict);
+          }
+          if (statement != sent[0].$1) return denial(AuthStatus.proofInvalid);
+        } else if (statement != op) {
+          return denial(AuthStatus.proofInvalid);
+        }
+        return reply({
+          'success': true,
+          'offline_mode': true,
+          'complete': true,
+          'placement_counts': {'ZZZ': 1},
+          'too_far_region': 0,
+          'rejected': 0
+        });
+      }
+
+      final app = await provider(peer);
+      app.verificationPrompt = (_, __, ___) async => null;
+      await offline.saveSession([
+        {'type': 'RX'}
+      ], devicePublicKey: 'ab' * 32);
+      final name = offline.sessions.single.filename;
+      expect(await app.uploadOfflineSession(name), false);
+      time += 70;
+      await restart();
+      final retry = await provider(peer, restore: true);
+      retry.verificationPrompt = (_, __, ___) async => null;
+      expect(await retry.uploadOfflineSession(name), true);
+      // The stale coordinates never go out again, so the gate never trips.
+      expect(refused, 0);
+      expect(sent.length, committed ? 3 : 2);
+      expect(sent[1].$1, sent[0].$1);
+      expect(sent[1].$2['coords']['timestamp'], time);
+      expect({...sent[1].$2}..remove('coords'), {...sent[0].$2}..remove('coords'));
+      if (committed) {
+        expect(sent[2].$1, isNot(sent[0].$1));
+        expect(sent[2].$2['recording'], sent[0].$2['recording']);
+        expect(sent[2].$2['coords']['timestamp'], time);
+      }
+    });
+  }
+
+  test('a first admission replayed inside the clock gate is byte identical',
+      () async {
+    final sent = <String>[];
+    var refused = 0;
+    Future<http.Response> peer(
+        Grant grant, String leg, Map body, String op) async {
+      if (clockGate(body) case final gate?) {
+        refused++;
+        return gate;
+      }
+      sent.add(jsonEncode([op, body]));
+      if (sent.length == 1) throw TimeoutException('unanswered');
+      return reply({
+        'success': true,
+        'offline_mode': true,
+        'complete': true,
+        'placement_counts': {'ZZZ': 1},
+        'too_far_region': 0,
+        'rejected': 0
+      });
+    }
+
+    final app = await provider(peer);
+    app.verificationPrompt = (_, __, ___) async => null;
+    await offline.saveSession([
+      {'type': 'RX'}
+    ], devicePublicKey: 'ab' * 32);
+    final name = offline.sessions.single.filename;
+    expect(await app.uploadOfflineSession(name), false);
+    time += 40;
+    await restart();
+    final retry = await provider(peer, restore: true);
+    retry.verificationPrompt = (_, __, ___) async => null;
+    expect(await retry.uploadOfflineSession(name), true);
+    expect(refused, 0);
+    expect(sent[1], sent[0]);
+  });
+
+  for (final terminal in [true, false]) {
+    test(
+        'a maintenance notice on a ${terminal ? "terminal" : "chunk"} reply keeps the receipt',
+        () async {
+      const notice = {
+        'maintenance': true,
+        'maintenance_message': 'Back soon',
+        'maintenance_url': 'https://status.example.invalid/'
+      };
+      Future<http.Response> peer(
+          Grant grant, String leg, Map body, String op) async {
+        if (body['reason'] == 'disconnect') return reply({'success': true});
+        if (leg == 'auth') {
+          return reply(terminal
+              ? {
+                  'success': true,
+                  'offline_mode': true,
+                  'complete': true,
+                  'placement_counts': {'ZZZ': 1},
+                  'too_far_region': 0,
+                  'rejected': 0,
+                  ...notice
+                }
+              : {
+                  'success': true,
+                  'offline_mode': true,
+                  'session_id': 'offline-20261217-0001',
+                  'tx_allowed': false,
+                  'rx_allowed': true,
+                  'expires_at': time + 300
+                });
+        }
+        return reply({
+          'success': true,
+          'expires_at': time + 300,
+          'complete': true,
+          'placement_counts': {'ZZZ': 1},
+          'too_far_region': 0,
+          'rejected': 0,
+          ...notice
+        });
+      }
+
+      final app = await provider(peer);
+      app.verificationPrompt = (_, __, ___) async => null;
+      await offline.saveSession([
+        {'type': 'RX'}
+      ], devicePublicKey: 'ab' * 32);
+      final name = offline.sessions.single.filename;
+      expect(await app.uploadOfflineSession(name), true);
+      expect(offline.sessions.single.placementCounts, {'ZZZ': 1});
+      expect(app.maintenanceMode, true);
+      expect(app.maintenanceMessage, 'Back soon');
+    });
+  }
+
+  test('a malformed maintenance notice is not taken as a receipt', () async {
+    final app = await provider((_, __, ___, ____) async => reply({
+          'success': true,
+          'offline_mode': true,
+          'complete': true,
+          'placement_counts': {'ZZZ': 1},
+          'too_far_region': 0,
+          'rejected': 0,
+          'maintenance': 'yes'
+        }));
+    app.verificationPrompt = (_, __, ___) async => null;
+    await offline.saveSession([
+      {'type': 'RX'}
+    ], devicePublicKey: 'ab' * 32);
+    expect(await app.uploadOfflineSession(offline.sessions.single.filename),
+        false);
+    expect(offline.sessions.single.placementCounts, isNot({'ZZZ': 1}));
+    expect(app.maintenanceMode, false);
   });
 
   test('failed binding checkpoint sends nothing until Retry save and Upload',

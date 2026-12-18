@@ -37,6 +37,7 @@ import '../services/app_auth/drive_deadline.dart';
 import '../services/app_auth/models.dart';
 import '../services/app_auth/recording_manifest.dart';
 import '../services/app_auth/recording_upload.dart';
+import '../services/app_auth/signed_transport.dart';
 import '../services/airborne_release.dart';
 import '../services/api_queue_service.dart';
 import '../utils/coverage_refresh.dart';
@@ -198,6 +199,10 @@ enum OfflineUploadResult {
 
   /// API authentication failed (device not registered / genuine rejection)
   authFailed,
+
+  /// App verification or upload access refused the attempt. The driver has
+  /// already been given the reason. The radio has nothing to do with it.
+  verificationRefused,
 
   /// The server requires a newer uploader. The drive is still saved.
   updateRequired,
@@ -1037,6 +1042,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   bool get _hasUploadAccess => kIsWeb || grants != null &&
       identical(grants, _authorizedBy) && grants!.authorityEpoch == _authorizedEpoch;
   final SignedMappingPost? signedMappingPost;
+
+  /// Every protected mobile request leaves through this transport. A browser
+  /// build has no installation and keeps its own key.
+  SignedTransport? get signedTransport => _apiService.installation?.transport;
   int _verificationAttempt = 0;
   int? _authorizedEpoch;
   GrantCoordinator? _authorizedBy;
@@ -4517,8 +4526,16 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     // Initialize services
     _apiService = ApiService(
-      installation: kIsWeb ? null : MappingAuthorization(
-          () => grants, send: signedMappingPost),
+      installation: kIsWeb
+          ? null
+          : MappingAuthorization(() => grants,
+              send: signedMappingPost,
+              transport: SignedTransport(
+                  installation: InstallationAuthority(() => grants),
+                  regional: ReadGrants(
+                      platform: defaultTargetPlatform == TargetPlatform.iOS
+                          ? AuthPlatform.ios
+                          : AuthPlatform.android))),
     );
     _apiQueueService = ApiQueueService(apiService: _apiService);
     _apiQueueService.stopTerminalWriters = () async {
@@ -4590,6 +4607,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       sessionId: () => _apiService.sessionId,
       appVersion: () => _appVersion,
       radioConfig: () => liveRadioConfig,
+      installation: _apiService.installation,
     );
     // The two stores share two interfaces, so an unannotated conditional
     // infers Object: name the type the branches are read as.
@@ -4664,7 +4682,18 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         ? OfflineSessionService()
         : OfflineSessionService.mobile(() => grants);
     _attachRecording();
-    _deviceModelService = DeviceModelService();
+    // The catalog is public. A report is signed by this installation and
+    // keeps its operation ID across retries.
+    _deviceModelService = kIsWeb
+        ? DeviceModelService()
+        : DeviceModelService(
+            fetchCatalog: _apiService.fetchDeviceCatalog,
+            reportSigned: (manufacturer, appVersion, firmwareVersion, op) =>
+                _apiService.reportUnknownDevice(
+                    manufacturer: manufacturer,
+                    appVersion: appVersion,
+                    firmwareVersion: firmwareVersion,
+                    operationId: op));
 
     // Initialize countdown timers. They self-notify via ChangeNotifier so only
     // widgets listening to the timers directly rebuild on each 500ms tick.
@@ -10852,10 +10881,19 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     await _apiQueueService.forceUpload();
   }
 
-  /// Clear the queue
-  Future<void> clearQueue() async {
-    await _apiQueueService.clear();
-    notifyListeners();
+  /// Clear the queue. False when a save, a connection or a final discard
+  /// still owns it: nothing was removed and the driver is told to retry.
+  Future<bool> clearQueue() async {
+    try {
+      await _apiQueueService.clear();
+      return true;
+    } on OfflineSaveException {
+      logError('The queue is busy. Nothing was cleared. Try again shortly.',
+          severity: ErrorSeverity.warning, autoSwitch: false);
+      return false;
+    } finally {
+      notifyListeners();
+    }
   }
 
   // ============================================
@@ -11514,6 +11552,15 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         autoSwitch: false,
       );
       return true;
+    } on UnconfirmedUpload {
+      // The server has not answered for a batch it may have accepted. Its
+      // rows are not offered for a manual upload: they stay queued and the
+      // same operation is checked again on the next connection.
+      logError(
+          'An upload was sent but not confirmed. Its records stay queued '
+          'and are checked again when this radio reconnects.',
+          severity: ErrorSeverity.warning, autoSwitch: false);
+      return false;
     } catch (e) {
       debugError('[APP] Failed to preserve pending uploads: $e');
       if (!switching) {
@@ -11720,7 +11767,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       final auth = grants;
       if (!valid()) throw const OfflineSessionChanged();
       if (access != StartChoice.online || auth == null) {
-        return OfflineUploadResult.authFailed;
+        // The verification prompt already gave the reason.
+        return OfflineUploadResult.verificationRefused;
       }
       final epoch = auth.authorityEpoch;
       final upload = RecordingUpload(
@@ -11739,6 +11787,14 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           },
           current: () =>
               active() && grants == auth && epoch == auth.authorityEpoch,
+          maintenance: (message, url) {
+            if (!active()) return;
+            _maintenanceMode = true;
+            _maintenanceMessage = message;
+            _maintenanceUrl = url;
+            _startMaintenancePolling();
+            notifyListeners();
+          },
           forward: (data, n, radio, admission) =>
               _forwardOfflineBatchToCustomApi(data,
                   batchNum: n, publicKey: radio, auth: admission));
@@ -11763,6 +11819,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         return OfflineUploadResult.updateRequired;
       }
       if (response?['success'] == true) return OfflineUploadResult.success;
+      if (response?['reason'] == 'upload_paused') {
+        // A verification refusal has its own explanation. The radio does
+        // not need to advertise.
+        return OfflineUploadResult.verificationRefused;
+      }
       if (upload.advertsDeferred) return OfflineUploadResult.advertsDeferred;
       if (response?['result'] == UploadResult.retryable) {
         return OfflineUploadResult.partialFailure;

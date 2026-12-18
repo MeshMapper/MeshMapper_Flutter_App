@@ -523,11 +523,27 @@ class ApiQueueService {
       throw const OfflineSaveException();
     }
     _transferring = true;
-    _uploadRevision++;
     try {
       await _transfers.checkAvailable(owner);
+      // A frozen batch still on the wire is answered by its own request.
+      // Its rows stay queued, and that answer still applies to them.
+      if (_isUploading && _batch?.unsettled == true) {
+        throw const UnconfirmedUpload();
+      }
+      _uploadRevision++;
       await _batch?.settle(source);
-      if (_batch?.conflicted == true) throw const OfflineSaveException();
+      final batch = _batch;
+      if (batch != null && batch.unsettled) {
+        // A batch that was sent and never settled is reconciled under its
+        // original operation ID first. Until the server answers for it,
+        // none of this queue is offered for a manual upload.
+        await _reconcile(batch).timeout(const Duration(seconds: 10),
+            onTimeout: () {});
+        if (_owner != owner || _session != id || _terminal) {
+          throw const OfflineSaveException();
+        }
+        if (batch.unsettled) throw const UnconfirmedUpload();
+      }
       await _retryTagTransfer();
       await _flushRxBuffer();
       // A fallback row needs an address before the marker can refer to it.
@@ -538,6 +554,12 @@ class ApiQueueService {
       await source.flush();
       if (_owner != owner || _session != id || _terminal) {
         throw const OfflineSaveException();
+      }
+      if (source.isEmpty) {
+        // The server's record settled everything. Nothing is left to save.
+        onQueueUpdated?.call(queueSize);
+        _batch = null;
+        return 0;
       }
       final rows = [
         for (final item in source.values)
@@ -614,6 +636,78 @@ class ApiQueueService {
   @visibleForTesting
   Future<void> Function(bool deleted)? onBatchClear;
 
+  int _reissues = 0;
+  Future<void>? _reconciling;
+
+  /// Settles a frozen batch by the server's own record. The exact saved
+  /// bytes go out again under the original operation ID with a new proof.
+  /// A recorded success is acknowledged once. A repeated conflict means
+  /// the server wrote nothing for these bytes, so their rows are released
+  /// to a new operation that embeds no refill. Anything else leaves the
+  /// batch held. Nothing here discards a row.
+  Future<void> _reconcile(LiveBatchJournal batch) {
+    final running = _reconciling;
+    if (running != null) return running;
+    final work = _settle(batch).whenComplete(() {
+      _reconciling = null;
+    });
+    return _reconciling = work;
+  }
+
+  Future<void> _settle(LiveBatchJournal batch) async {
+    if (batch != _batch || !batch.unsettled) return;
+    if (batch.session != _session || batch.session != _apiService.sessionId) {
+      return;
+    }
+    // Two new operations already met the same refusal on this drive. The
+    // rows stay held until the drive changes or the driver clears them.
+    if (batch.conflicted && _reissues >= 2) return;
+    final saved = batch.saved();
+    final rows = [
+      for (final row in saved['data'] as List)
+        Map<String, dynamic>.from(row as Map)
+    ];
+    _apiService.freezeBatch = (_) async => saved;
+    _apiService.frozenBatchText = () => batch.text;
+    final UploadResult result;
+    try {
+      result = await _apiService.uploadBatch(rows);
+    } finally {
+      _apiService.freezeBatch = null;
+      _apiService.frozenBatchText = null;
+    }
+    if (batch != _batch || !batch.unsettled) return;
+    if (result == UploadResult.success) {
+      // The recorded result carries the same counts as the first answer
+      // would have. Credit them once, exactly as that answer would.
+      final sent = [
+        for (final item in batch.items ?? const <ApiQueueItem>[])
+          if (item.type != 'ADVERT') item
+      ];
+      final rejected = _apiService.lastUploadRejected;
+      final credit = sent.length - rejected;
+      if (rejected > 0) sent.removeWhere((item) => item.hasWireTag);
+      await batch.acknowledge();
+      _reissues = 0;
+      _reviveFailedItems();
+      if (credit > 0) onUploadSuccess?.call(credit, sent);
+      if (sent.isNotEmpty) {
+        final forwardable = withoutAdvertItems(rejected > 0
+            ? rows.where((row) => row['wire_tag'] == null).toList()
+            : rows);
+        customApiService?.forwardPings(scopesAllowedGetter?.call() == false
+            ? withoutScopesItems(forwardable)
+            : forwardable);
+      }
+      onQueueUpdated?.call(queueSize);
+    } else if (result == UploadResult.operationConflict) {
+      if (!batch.conflicted) await batch.quarantine();
+      _reissues++;
+      _apiService.omitEmbeddedRefill();
+      await batch.release();
+    }
+  }
+
   // A user clear owns every queue write that started before it. Later
   // writes wait for the clear, so they never enter its removal snapshot.
   final _writers = <Future<void>>{};
@@ -675,6 +769,7 @@ class ApiQueueService {
     }
     if (_session != id || _owner != owner) {
       _deferredTag = null;
+      _reissues = 0;
       _bumpGeneration();
     }
     if (recordings?.signed == true) {
@@ -1555,9 +1650,10 @@ class ApiQueueService {
     try {
       if (_batch != null) {
         await _batch!.settle(_box!);
-        if (_batch?.conflicted == true ||
-            generation != _generation ||
-            revision != _uploadRevision) {
+        if (generation != _generation || revision != _uploadRevision) return;
+        final held = _batch!;
+        if (held.conflicted || _reconciling != null) {
+          await _reconcile(held);
           return;
         }
       }
@@ -1696,12 +1792,15 @@ class ApiQueueService {
           }
           return frozen;
         };
+        // The journal's own text goes on the wire, never a second encoding.
+        _apiService.frozenBatchText = () => batch.text;
       }
       final UploadResult result;
       try {
         result = await _apiService.uploadBatch(pings);
       } finally {
         _apiService.freezeBatch = null;
+        _apiService.frozenBatchText = null;
       }
       if (revision != _uploadRevision) return;
       // Disconnect or Offline Mode may have saved and cleared this queue
@@ -1709,9 +1808,13 @@ class ApiQueueService {
       if (generation != _generation) return;
 
       if (result == UploadResult.operationConflict && batch != null) {
+        // Hold the rows under their operation. The next pass replays the
+        // exact bytes and lets the server's record decide.
         await batch.quarantine();
-        onPersistenceError?.call(
-            'Upload receipt conflict. The queue is held for reconciliation.');
+        if (_reissues >= 2) {
+          onPersistenceError?.call(
+              'Upload receipt conflict. The queue is held for reconciliation.');
+        }
         return;
       }
       if (result == UploadResult.success) {
@@ -1907,6 +2010,8 @@ class ApiQueueService {
       _transferring = true;
       _uploadRevision++;
       _bumpGeneration();
+      // Captures still waiting in the batching buffer belong to this clear.
+      _rxBuffer.clear();
       final earlier = _writers.toList();
       final gate = Completer<void>();
       _clearing = gate.future;

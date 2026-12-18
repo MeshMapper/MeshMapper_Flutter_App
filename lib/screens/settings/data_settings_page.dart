@@ -157,9 +157,16 @@ class DataSettingsPage extends StatelessWidget {
             child: const Text('Cancel'),
           ),
           TextButton(
-            onPressed: () {
-              appState.clearQueue();
+            onPressed: () async {
+              final messenger = ScaffoldMessenger.of(context);
               Navigator.pop(context);
+              if (!await appState.clearQueue()) {
+                messenger.showSnackBar(const SnackBar(
+                  content: Text(
+                      'The queue is busy. Nothing was cleared. Try again shortly.'),
+                  backgroundColor: Colors.orange,
+                ));
+              }
             },
             child: const Text('Clear'),
           ),
@@ -312,6 +319,10 @@ class DataSettingsPage extends StatelessWidget {
         case OfflineUploadResult.authFailed:
           message = 'Authentication failed - Advert your device on the mesh';
           backgroundColor = Colors.red;
+          break;
+        case OfflineUploadResult.verificationRefused:
+          message = 'Uploads paused. Check upload access in Account settings.';
+          backgroundColor = Colors.orange;
           break;
         case OfflineUploadResult.networkError:
           message = 'Network error - tap again to retry';

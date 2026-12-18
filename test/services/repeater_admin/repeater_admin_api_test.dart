@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:mesh_mapper/services/app_auth/mapping_authorization.dart';
 import 'package:mesh_mapper/services/repeater_admin/repeater_admin_api.dart';
 
 /// Request shapes pinned by MeshMapper_Server/docs/APP_API.md.
@@ -222,5 +223,36 @@ void main() {
     radioConfig = null;
     await api((_) => ok({'claims': []})).mine();
     expect(body().containsKey('radio_freq'), isFalse);
+  });
+
+  test('a signed build that cannot sign sends nothing and never uses a key',
+      () async {
+    var keyed = 0;
+    var signed = 0;
+    final admin = RepeaterAdminApi(
+      client: MockClient((request) async {
+        keyed++;
+        return ok({});
+      }),
+      sessionId: () => sessionId,
+      appVersion: () => '1.4.0',
+      radioConfig: () => radioConfig,
+      // No verified installation is available to sign with.
+      installation: MappingAuthorization(() => null,
+          send: (_, __, body, ___) async {
+        signed++;
+        return ok({});
+      }),
+    );
+    for (final result in [
+      await admin.mine(),
+      await admin.claim('ab' * 32, {'login': 'admin'}),
+      await admin.unclaim('ab' * 32),
+    ]) {
+      expect(result.ok, isFalse);
+      expect(result.failure, RepeaterAdminFailureKind.network);
+    }
+    expect(keyed, 0);
+    expect(signed, 0);
   });
 }

@@ -215,6 +215,12 @@ class OfflineSaveException implements Exception {
   final bool retained;
 }
 
+/// A live batch was sent and the server has not answered for it. Its queue
+/// stays where it is until that operation is settled.
+class UnconfirmedUpload extends OfflineSaveException {
+  const UnconfirmedUpload();
+}
+
 /// Service for managing offline wardriving sessions
 /// Mobile uses a flushed recording journal. The browser retains preferences.
 class OfflineSessionService {

@@ -6,21 +6,26 @@ import 'package:http/http.dart' as http;
 import 'enrollment_client.dart';
 import 'grant_coordinator.dart';
 import 'models.dart';
+import 'signed_transport.dart';
 import 'tag_reservations.dart';
 
-/// A transport signs the exact operation anew for each HTTP attempt.
-/// It must never put the grant, signature or receipts in a forwarding body.
+/// A stand-in for the signed transport in tests of the layers above it.
 typedef SignedMappingPost = Future<http.Response> Function(
     Grant grant, String route, Map<String, dynamic> body, String operationId);
 
 typedef _Owner = (GrantCoordinator, String, AuthProvider, String?, int);
 
 /// The authorization boundary for both live and isolated upload sessions.
+/// The body is serialized once. The transport signs it anew for each HTTP
+/// attempt and never puts the grant, proof or receipts in a forwarding body.
 /// Mobile requests stay local while a signed transport is unavailable.
 class MappingAuthorization {
-  MappingAuthorization(this._current, {SignedMappingPost? send}) : _send = send;
+  MappingAuthorization(this._current,
+      {this.transport, SignedMappingPost? send})
+      : _send = send;
 
   final GrantCoordinator? Function() _current;
+  final SignedTransport? transport;
   final SignedMappingPost? _send;
   final _sessions = <String, _Owner>{};
 
@@ -57,9 +62,12 @@ class MappingAuthorization {
   Future<http.Response> post(String route, Map<String, dynamic> body,
       {bool Function()? stillCurrent,
       String? operationId,
-      bool Function(Map<String, Object?>)? acceptSession}) async {
+      bool Function(Map<String, Object?>)? acceptSession,
+      AuthScope scope = AuthScope.mapping,
+      String? text}) async {
     try {
-      return await _post(route, body, stillCurrent, operationId, acceptSession);
+      return await _post(
+          route, body, stillCurrent, operationId, acceptSession, scope, text);
     } on GrantFailure {
       rethrow;
     } catch (_) {
@@ -70,14 +78,31 @@ class MappingAuthorization {
 
   Future<http.Response> _post(String route, Map<String, dynamic> body,
       bool Function()? stillCurrent, String? operationId,
-      bool Function(Map<String, Object?>)? acceptSession) async {
+      bool Function(Map<String, Object?>)? acceptSession, AuthScope scope,
+      String? text) async {
     final auth = _current();
     final send = _send;
-    if (auth == null || send == null || body.containsKey('key')) {
+    final signed = transport;
+    if (auth == null ||
+        send == null && signed == null ||
+        body.containsKey('key')) {
+      throw unavailable;
+    }
+    if (text != null && jsonEncode(authJsonObject(text)) != jsonEncode(body)) {
       throw unavailable;
     }
     final epoch = auth.authorityEpoch;
     final op = operationId ?? mappingOperationId();
+    // Saved text is sent as written. Anything else is serialized once, here,
+    // and every later attempt reuses these bytes and this operation ID.
+    final operation = send != null
+        ? null
+        : PreparedOperation.text(
+            audience: auth.store.server.audience,
+            path: '/wardrive-api.php/$route',
+            purpose: scope,
+            operationId: op,
+            body: text ?? jsonEncode(body));
     final session = body['session_id'] as String?;
     bool current() =>
         auth.current &&
@@ -86,7 +111,7 @@ class MappingAuthorization {
         stillCurrent?.call() != false;
     for (var attempt = 0; attempt < 2; attempt++) {
       if (!current()) throw unavailable;
-      final grant = await auth.requireGrant(AuthScope.mapping);
+      final grant = await auth.requireGrant(scope);
       final owner = (
         auth,
         grant.installId,
@@ -99,7 +124,9 @@ class MappingAuthorization {
           session != null && _sessions[session] != owner) {
         throw unavailable;
       }
-      final response = await send(grant, route, body, op);
+      final response = send != null
+          ? await send(grant, route, body, op)
+          : (await signed!.sendWith(grant, operation!)).toHttp();
       if (!current() || !auth.sameOwner(grant)) throw unavailable;
       final result = response.statusCode == 429 || response.statusCode == 503
           ? const <String, Object?>{}

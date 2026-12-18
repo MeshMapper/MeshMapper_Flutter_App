@@ -174,4 +174,51 @@ void main() {
 
     expect(calls, ['Valid']);
   });
+
+  test('a signed report keeps one operation ID for each saved entry',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final operations = <(String, String)>[];
+    var keyed = 0;
+    DeviceModelService launch() => DeviceModelService(
+          fetchCatalog: () async => catalog(),
+          reportUnknown: (_, __, ___) async {
+            keyed++;
+            return null;
+          },
+          reportSigned: (name, version, _, operation) async {
+            operations.add((version, operation));
+            return null;
+          },
+        );
+    Future<void> settle() async {
+      for (var turn = 0; turn < 4; turn++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+    }
+
+    final first = launch();
+    await first.initialize();
+    await first.refreshFuture;
+    first.observeUnknownDevice(manufacturer: 'Unknown radio', appVersion: 'one');
+    await settle();
+    // The unanswered report is retried on a later launch as the same
+    // operation, so the server can answer it from its own record.
+    final second = launch();
+    await second.initialize();
+    await second.refreshFuture;
+    await settle();
+    second.observeUnknownDevice(
+        manufacturer: 'Unknown radio', appVersion: 'one');
+    await settle();
+    expect(operations.length, greaterThanOrEqualTo(2));
+    expect(operations.map((entry) => entry.$2).toSet().length, 1);
+    expect(base64Url.decode('${operations.first.$2}==').length, 16);
+    // Another saved entry is another operation.
+    second.observeUnknownDevice(manufacturer: 'Other radio', appVersion: 'two');
+    await settle();
+    expect(operations.last.$1, 'two');
+    expect(operations.last.$2, isNot(operations.first.$2));
+    expect(keyed, 0);
+  });
 }

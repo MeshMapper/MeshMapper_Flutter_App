@@ -1235,10 +1235,30 @@ A successful batch records `accepted` and the exact keys and row digests
 to remove, in memory and in the flushed journal, before deleting them. A
 failed deletion keeps that decision. The next upload, disconnect snapshot
 and transfer finish the removal first. Those rows are never sent again and
-never enter a saved recording. A signed `409 operation_conflict` marks the
-batch `conflict`. That queue stops uploading and cannot move into Offline
-Sessions, across restarts and new sessions, until the driver clears it or
-a terminal discard removes the drive.
+never enter a saved recording.
+
+A signed `409 operation_conflict` marks the batch `conflict` and holds its
+rows. The next pass reconciles it with the server's own record: the exact
+saved text goes out again under the original operation ID with a new
+request proof. A recorded success is acknowledged and credited once, with
+the same `rejected` count the first answer would have carried. A second
+conflict means the server wrote nothing for those bytes, so the journal
+entry is released and the rows travel as a new operation that embeds no tag
+refill (`ApiService.omitEmbeddedRefill`). After two such releases on one
+drive the batch stays held and the driver is told. A held batch never
+enters Offline Sessions. It ends with a recorded success, a release, a new
+drive (the conflict wrote nothing, so the rows start over), Clear Queue or
+a terminal discard. Nothing in this path deletes a row.
+
+A batch that was sent and never answered is treated the same way before a
+disconnect or an offline switch. `transferForDisconnect` replays it once
+under its operation ID. A recorded success removes the rows, a conflict
+frees them for the transfer, and no answer withholds the whole transfer
+(`UnconfirmedUpload`): the rows stay in the owner queue and the driver sees
+that an upload was not confirmed. A batch still on the wire also withholds
+the transfer, and its own answer still applies. Resuming the same drive
+replays the same operation. The server cannot answer for a batch once its
+drive has closed, so a new drive sends those rows as a new operation.
 
 Clear Queue on a signed queue first waits for writes that began before the
 tap, including a tag row still being written and a memory fallback.
@@ -1247,8 +1267,11 @@ flushes a `cancelled` decision that lists each key and row digest, deletes
 those rows, then retires the journal entry. A restart between those steps
 replays the decision at the next bind. It replaces a frozen or conflicting
 batch, so no deleted row can be selected again. A transmitted tag still
-waiting for its row is settled without one. Clear refuses during a bind, a
-transfer or a terminal discard.
+waiting for its row is settled without one. Captures waiting in the RX
+batching buffer are dropped with the rest. Clear refuses during a bind, a
+transfer or a terminal discard. `AppStateProvider.clearQueue` returns false
+for a refusal, logs it and the Data page tells the driver that nothing was
+cleared.
 
 For a signed disconnect or offline switch, `LiveQueueTransfers` flushes an
 owner-scoped marker in `drive_transfers_v1` before saving a recording. It
@@ -1282,6 +1305,15 @@ invalid tags. Subtract that count from upload credit. With no per-row
 verdict, omit tagged rows from forwarding and local map refresh for that
 batch. Keep skipped counts in diagnostics only.
 
+Forwarding to a custom third-party endpoint removes every credential, proof
+and server side identifier from each item (`CustomApiService.privateFields`:
+keys, tokens, grants, proofs, signatures, session, operation, transfer,
+recording and installation identifiers, key aliases and scope tokens),
+whatever a queue row or a saved recording carries. Its logs name an error
+type only, never a reply body or a URL. The Dev server still forwards
+nothing. A success that arrives through reconciliation is credited and
+forwarded once, like the answer it replaces.
+
 - **Storage**: Hive-based persistent queue survives app restarts
 - **Batch Size**: Max 50 messages per batch. A periodic batch timer uploads every 15 seconds (60 seconds on a constrained link), and a ping flush runs 5 seconds after a ping is enqueued (60 seconds constrained)
 - **Payload Format** uses `[{type:"TX"|"RX"|"DISC"|"TRACE"|"SCOPES"|"DEFER"|"ADVERT", ...}]`. TX/RX include `heard_repeats`. DISC includes `repeater_id`, `node_type`, `local_snr`, `local_rssi`, `remote_snr`, `public_key`. TRACE includes `repeater_id`, `local_snr`, `local_rssi`, `remote_snr`. SCOPES carries only `public_key` and `scopes` (see Scope Discovery), none of `external_antenna`, `noisefloor`, `altitude` or `power`. DEFER carries the held ping type and ADVERT carries the raw packet. TX, RX, DISC and TRACE also carry `altitude` (whole meters) together with `altitude_ref` (`msl` above mean sea level, or `ellipsoid` above the WGS84 ellipsoid) and `altitude_acc` (vertical accuracy in whole meters, about one sigma, omitted when unknown). The altitude and its reference travel together or not at all, with accuracy only beside them. New capture omits altitudes without a proven reference. Browser uploads strip bare altitudes (`withoutUnlabelledAltitude`). Signed offline chunks retain the original bytes for server validation. iOS is always `msl`. Android below 14 is always `ellipsoid` (the app never enables the plugin's NMEA sea level option). On Android 14 and later the plugin swaps in a sea level value whenever the fix object carries one, so `GpsService` asks a native handler (`MeshMapperAltitudeService.kt`, channel `meshmapper/altitude`) to describe the provider's last fix and `resolveFixAltitude` (`lib/services/fix_altitude.dart`) proves identity by exact timestamp, coordinates and altitude value before labelling. Nearness is never accepted. The GPS simulator and mocked fixes resolve unknown. Resolution runs in the background per fix (`FixAltitudeResolver`, keyed by exact fix plus a source generation, 128 entries) so no send path waits. It never notifies or bumps `mapRevision`. Logged under `[GPS]`, one line on first resolution, a once-a-minute warning when an Android fix cannot be proved, and one summary line per 50 Android resolutions (`AltitudeResolutionStats`). See `MeshMapper_Server/docs/APP_API.md`.
@@ -1294,14 +1326,15 @@ batch. Keep skipped counts in diagnostics only.
   The third-party endpoint keeps it. Contract:
   `MeshMapper_Server/docs/APP_API.md`.
 - **Authentication**: The released JSON request format carries the App key in `key`.
-  Mobile builds exclude that credential. Installation grants and signed request
-  headers are required before the mobile transport can be released.
+  Mobile builds exclude that credential and sign every protected request
+  with the installation instead. See Signed request transport.
 - **Retry Logic**: Exponential backoff on failures. A 429 storm-brake answer holds the whole queue for the server's `Retry-After` without spending a retry (see Session Heartbeat)
 - **Scheduled uploads can be paused**: `ApiQueueService.pauseScheduledUploads()` cancels the periodic batch timer and the post-enqueue ping flush without touching the queue, remembering which of the two was running (or asked for while the pause held), and `resumeScheduledUploads()` puts back exactly that, plus a flush when anything was enqueued meanwhile. Explicit uploads (`forceUploadWithHoldWait`, `flushQueue`) still run while paused, which is how a group handoff drains the queue under a session it is about to release without a timer starting a batch that would land after the close and answer `bad_session`. `clearOnDisconnect` drops the pause with the timers, so a resume from a handoff that a disconnect superseded restarts nothing. `waitForUploadToFinish()` awaits an upload already on the wire (a `Completer` claimed with `_isUploading`) for at most 15 s: true when idle or once it lands, false at the bound. Both calls are idempotent; logged under `[API QUEUE]`. See Multi-region groups.
 - **Closed keep-alive sockets**. Browser requests using `_send` retry once when
   a pooled socket closes before the full response header arrives. Each attempt
-  gets the timeout at its call site. Signed requests need fresh proofs even
-  when the request bytes and operation ID are unchanged.
+  gets the timeout at its call site. A signed request gets the same single
+  replay inside `SignedTransport.deliver`: the body bytes and operation ID
+  are unchanged and the request proof is new.
 
 ### Switching between Live and Dev
 
@@ -1341,8 +1374,7 @@ existing account and companion-linking scope.
 Native keys use separate namespaces per environment and purpose for request
 signing, Apple App Attest and local recording. The channel exchanges public
 JWKs, evidence and signatures. It sends the protocol's exact bytes for each
-declared signature purpose. Private keys stay with the platform. Both native
-platforms and the signed upload transport must be ready before shipping.
+declared signature purpose. Private keys stay with the platform.
 
 #### Online verification and personal uploads
 
@@ -1423,12 +1455,58 @@ Hard denials invalidate the authority epoch immediately. A radio refusal
 carries only the affected session for the duration of its notification. A
 separate saved upload cannot stop the live heartbeat.
 
-`MappingAuthorization` receives the mobile signed POST transport separately.
-It checks session ownership and retries an expired grant once with the same
-operation ID. Without the signer it holds protected sends locally. Device
-reports are also held. Mobile release requires the signed transport on all
-protected routes, durable recording and receipt handling, and radio deadline
-and tag enforcement. The browser continues on its released transport.
+`MappingAuthorization` checks session ownership and retries an expired
+grant once with the same operation ID. It serializes a body once, or takes
+the saved text of a frozen batch or recording request as written, and hands
+that operation to the signed transport. Without a transport it holds
+protected sends locally. The browser continues on its released transport.
+
+#### Signed request transport
+
+`SignedTransport` (`lib/services/app_auth/signed_transport.dart`) is the one
+way a protected mobile request leaves the app. A caller builds a
+`PreparedOperation`, which fixes the method, audience, path, raw query, body
+bytes, permission and operation ID before any attempt. Every HTTP attempt
+then gets its own request proof: `Authorization: DPoP <grant>` and a `DPoP`
+header holding a compact ES256 signature over the canonical protected
+header and claims (`htm`, `htu`, `iat`, `jti`, `ath`, `body_hash`,
+`query_hash`, `op_id`). The `jti` and `iat` are new per attempt. The
+operation ID and the bytes are not. `RequestProof.build` writes the header
+and claims with `json_canonicalizer`, has the native request key sign the
+exact input, assembles the compact form with `jose` and refuses to send
+unless that form equals what was signed and verifies under the published
+key with ES256. Dart never holds an installation private key and never
+loads an external key. Protocol: `docs/APP_AUTH_PROTOCOL.md` in the Server
+repository. The shared vectors in `test/fixtures/app_auth/v1.json` are
+reproduced byte for byte by `test/services/app_signed_transport_test.dart`.
+
+The transport signs only for a fixed route table on the selected server:
+`/wardrive-api.php/{devices,auth,wardrive,repeater}` and the four
+`/debug/submitdebug.php` actions on the main site, each under its own
+permission, and `/app_coverage.php` (POST) and `/get_repeaters.php` (GET) on
+a region site. Anything else, another origin, a changed server revision, a
+body with a `key` member or body bytes that no longer match their digest is
+refused before signing. Redirects are never followed and a 3xx reply is an
+error. The catalog refresh, zone status and border requests stay public, and
+map tiles keep their own public route.
+
+`send` renews an expired grant at most once. A 429 or 503 delay, a typed
+denial and a 409 are returned to the caller, which keeps its work, and the
+delay or denial is reported to the grant coordinator. There is no fallback
+to a key anywhere on the mobile path. `SignedResponse`, `PreparedOperation`
+and `ProofCredential` print no contents, and library or socket errors are
+replaced by a plain unavailable failure so request bytes cannot reach a log.
+
+Regional reads use `ReadGrants`: a short lived read grant per region site,
+requested from the main site's public `/app-auth/read` with a new P-256 key
+that exists only in memory for that grant. The server refuses an
+installation key there, so the write grant and the installation key never
+reach a region site. A read grant is reused until it nears expiry or is
+refused, and a 429 or 503 on the grant request is respected.
+
+`InstallationAuthority` connects the transport to the grant coordinator and
+the native request key. Tests inject a `ProofAuthority`, a clock, a client
+and a random source, with keys derived the way the shared vectors are.
 
 #### Android installation keys
 
@@ -1599,11 +1677,17 @@ The JSON export contains observation data only and cannot restore proofs.
 
 The server accepts a new statement only with its own operation. `deliveryV1`
 therefore keeps the exact body of a first admission that carries one. Until
-that challenge expires, another Upload from the same installation replays
-those bytes under the same operation, whatever the new time or position,
-including after a stop just before dispatch. After expiry the saved
-statement goes out with fresh coordinates to find a committed receipt, and
-a refusal allows a new signature on a later manual attempt. A 429 or 503
+that challenge expires, another Upload from the same installation uses the
+same operation, including after a stop just before dispatch. The server
+refuses coordinates more than 60 seconds behind its clock before it reads
+the request, so the exact bytes are replayed, with a new request proof,
+only while their coordinates are at most 45 seconds old. After that the
+same operation carries current coordinates: the first arrival if the
+original was lost, and a 409 if it had committed, in which case the saved
+statement goes out under a new operation to find the committed receipt.
+After expiry the saved statement goes out with fresh coordinates to find a
+committed receipt, and a refusal allows a new signature on a later manual
+attempt. A 429 or 503
 on the binding challenge stores the server delay with the installation, so
 neither a second tap nor a restart can ask again early.
 
@@ -1623,6 +1707,15 @@ chunk results outside the signed source. Skip acknowledged chunks and keep
 the entire drive until an authorized completion. Neither a count nor HTTP
 success alone is a receipt. The browser keeps its own prefix-based retry
 path. See `docs/APP_API.md` in the Server repository.
+
+An accepted chunk or terminal reply can also carry the maintenance notice
+(`maintenance`, `maintenance_message`, `maintenance_url`). `RecordingUpload`
+checks its types, reports it through the `maintenance` callback, which sets
+the same maintenance state as any other reply, and removes it before the
+receipt counts are checked. A verification refusal during a saved upload
+returns `OfflineUploadResult.verificationRefused`: the verification prompt
+has already given the reason, and the Data page does not follow it with the
+advert advice that belongs to an unknown radio.
 
 `OfflineSessionService` enables wardriving when the API is unavailable (no network, maintenance mode, etc.). Data accumulates locally and can be uploaded later.
 
@@ -1721,7 +1814,18 @@ Two-service system for capturing debug logs and submitting bug reports.
 3. **Upload File**: POST multipart to `upload_url`. Splits large files at newline boundaries, uploads chunks sequentially with retry (3 attempts, exponential backoff). An HTTP 400 `Session Closed` after an earlier attempt lost its answer means the file most likely landed, so the upload goes on to step 4 and lets the server's hash check decide; if upload-complete then does not confirm, the upload is reported as failed. A `Session Closed` with no earlier lost answer fails at once, without the retries, since the closed session takes no more uploads.
 4. **Complete Upload** (90-100%): POST `/upload-complete` with issue reference or user notes. A dropped connection or timeout is retried twice (1 s, 2 s backoff); the server gives the same answer when asked again. The upload counts as done only when the server confirms it and its hash matches (`hash_match` not false): without that the file was never hash-checked and its notes were not stored, so it is reported as failed.
 
-Every one of the four calls carries the app's API key as `key` (a JSON body field, a form field on
+On mobile all four calls are signed by the installation under the `debug.upload` permission and
+carry no key. One operation ID covers each logical action and its retries. The file upload is a
+frozen two part body (`upload_token`, then `debug_file`): the file is read into memory, must
+still have the SHA-256 that was declared at `request-upload`, and is otherwise not sent. The
+proof covers a manifest of the route, session, token, field name, size and file digest. The
+upload address must be this server's own `/upload/?session_id=` route. A report belongs to
+the server revision that was selected when it started, and every upload session to the revision
+it was opened under: after a server change nothing more is sent for them, neither a token nor a
+later file nor an upload-complete. A signed refusal
+(401, 403, 409 or 429) is final and shows a fixed sentence, because a typed refusal has no prose.
+
+In the browser build every one of the four calls carries the app's API key as `key` (a JSON body field, a form field on
 the multipart upload), the same key the wardrive API takes. `request-upload` answers with an
 `upload_token` for that session; the app sends it back as a form field with the file and in the
 `upload-complete` body. Each piece of a split file opens its own session, so each has its own
@@ -1794,9 +1898,14 @@ older expiry cannot move the deadline.
   restore, while a submitted command can finish listening. Contact
   restoration and reception remain available.
 
-The signed transport is still injected. Mobile network operations remain
-closed without it. Deployment requires both radio readers, durable request
-receipts and proof handling. Exercise the independent timers and queue with
+A stream transport that is no longer connected refuses a mapping command
+under a permit with `TransmissionPaused` before `writeRawBytes`: nothing was
+handed to the link, so the ping is certainly not sent and no `None`
+observation is recorded. Only a write that started can leave its outcome
+open.
+
+Live sends go through the signed transport. Mobile network operations
+remain closed without it. Exercise the independent timers and queue with
 `app_transmit_deadline_test.dart`, `app_grant_coordinator_test.dart`,
 `api_service_heartbeat_test.dart`, `api_service_session_recovery_test.dart`
 and `api_service_rate_limit_test.dart`.
@@ -2087,8 +2196,10 @@ the app shows as "This region does not support claiming yet."
   the repeater's own count so the server knows the table may be partial. A later module is one class here and one
   server action.
 - **API** (`repeater_admin_api.dart`, `RepeaterAdminApi`): `claim`, `unclaim`, `mine`,
-  `neighbours`, all `POST /wardrive-api.php/repeater` with `key`, `session_id`, `action`,
-  `app_ver`. **The body never carries a top-level `data`, `public_key`, `heartbeat`, `lat`,
+  `neighbours`, all `POST /wardrive-api.php/repeater` with `session_id`, `action`,
+  `app_ver`. The mobile app signs each action under its own permission
+  (`repeater.mine`, `repeater.neighbours`, `repeater.claim`, `repeater.unclaim`) and sends no
+  key; a typed refusal maps to `verification`, a delay to `rateLimited`. The browser build adds `key`. **The body never carries a top-level `data`, `public_key`, `heartbeat`, `lat`,
   `lng` or `lon`** (the old router keys on them; asserted in `_post`). Every body carries a top-level `radio_freq` (the full configuration tag) when the radio reported
   one, so a claim and a neighbour table are tied to the preset they were made on. Refusals map to
   `RepeaterAdminFailureKind` with one sentence each (`userMessage`); a 429 carries
@@ -3319,7 +3430,9 @@ Key packages used in this project:
 - `hive`: Local storage
 - `provider`: State management
 - `http`: API requests
-- `pointycastle`: Encryption (AES-ECB, SHA-256)
+- `pointycastle`: Encryption (AES-ECB, SHA-256) and the in-memory P-256 key of a regional read grant
+- `jose` (pinned 0.3.8): assembles and verifies the compact ES256 request proof. Used with public keys only
+- `json_canonicalizer` (pinned 1.1.0): canonical JSON for the proof header, claims and upload manifest. Never applied to a request body
 - `app_links`: Custom-scheme deep links (`meshmapper-auth://callback`) for the portal sign-in return
 - `flutter_secure_storage`: Keychain / Android Keystore storage for the portal app token
 
@@ -3552,11 +3665,15 @@ The endpoints below describe the released API.
 
 - **POST /wardrive-api.php/status**: Check zone status (geo-auth)
 - **POST /wardrive-api.php/auth**: Acquire/release session (geo-auth)
-- **POST /wardrive-api.php/devices**: Refresh supported devices or report an unknown identity (App key)
+- **POST /wardrive-api.php/devices**: Refresh supported devices (public) or report an unknown
+  identity. The mobile report is signed under `device.report` with an operation ID derived from
+  the saved outbox entry, so a retry is the same operation. The browser report uses the App key
 - **POST /wardrive-api.php/wardrive**: Submit wardrive data + heartbeat
 - Wardrive auth: API key in JSON body (`key` field), NOT query string
 - **GET https://<iata>.meshmapper.net/get_repeaters.php**: Region or group repeater list.
-  Starting with app 1.4.1, every request sends the existing App key in `X-API-Key`,
+  The mobile app presents a regional read grant with a request proof and sends no key
+  (see Signed request transport); `app_coverage.php` reads work the same way.
+  The browser build sends the existing App key in `X-API-Key` on every request,
   including the first GPS zone check before connection. No portal login, session,
   regional Coverage key or enforcement-switch query is involved. The URL,
   `f_freq`/`f_bw`/`f_sf` filters, 15 second timeout and enabled-row parsing remain.
@@ -3626,6 +3743,7 @@ All API endpoints may return maintenance mode:
 - `lib/services/meshcore/tx_tracker.dart` - Repeater echo detection (5s window)
 - `lib/services/meshcore/disc_tracker.dart` - Discovery response tracking (7s window)
 - `lib/services/app_auth/tag_reservations.dart` and `drive_deadline.dart` manage issued tags, pending TX and transmit permits.
+- `lib/services/app_auth/signed_transport.dart` - `SignedTransport`, `PreparedOperation`, `RequestProof`, `ReadGrants`: the signed path for every protected mobile request
 - `lib/services/scope_discovery/scope_regions_codec.dart` - Repeater scope reply codec: builds the regions request, parses the byte-faithful reply, the server's token rule
 - `lib/services/meshcore/scope_lease.dart` - The short radio lease a scope request borrows: admission, the write gate, the hold cap, the request/restore frames
 - `lib/services/scope_discovery/scope_discovery_rules.dart` - The due rule, the phone-side answer cache (including the no-answer hold), the per-device-hour upload budget

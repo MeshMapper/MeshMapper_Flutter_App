@@ -30,6 +30,29 @@ class LiveBatchJournal {
   Future<void> _tail = Future.value();
   bool get conflicted => _entry?['conflict'] == true;
 
+  /// The exact logical bytes of the frozen batch, as first written.
+  String? get text => _entry?['body'] as String?;
+
+  /// A frozen batch the server has not settled: sent and never answered, or
+  /// answered with a conflict. Its rows belong to that operation until the
+  /// server's own record says otherwise.
+  bool get unsettled =>
+      text != null && _entry?.containsKey('remove') != true;
+
+  /// The saved request, decoded, for an exact replay under its original
+  /// operation ID.
+  Map<String, dynamic> saved() =>
+      authJsonObject(text!).cast<String, dynamic>();
+
+  /// The server holds no result for these bytes under this operation and
+  /// wrote nothing for them. Their rows stay in place for a new operation.
+  Future<void> release() => _serial(() async {
+        if (!unsettled) throw const OfflineSaveException();
+        await clear(owner);
+        _entry = null;
+        items = null;
+      });
+
   Future<T> _serial<T>(Future<T> Function() action) {
     final result = _tail.then((_) => action());
     _tail = result.then<void>((_) {}, onError: (Object _) {});
@@ -40,7 +63,8 @@ class LiveBatchJournal {
   // deletion must never put an acknowledged operation back on the wire.
   Future<void> _decide(Map<String, dynamic> entry) async {
     _entry = entry;
-    items = null;
+    // A held conflict keeps its rows in view for the eventual credit.
+    if (entry.containsKey('remove')) items = null;
     final box = await _open();
     await box.put(owner, jsonEncode(entry));
     await box.flush();
@@ -127,7 +151,18 @@ class LiveBatchJournal {
     }
     authDecodeBase64Url(entry['op'], length: 16);
     if (entry['conflict'] == true) {
+      if (entry['session'] != session) {
+        // A conflict wrote nothing, and a closed drive cannot answer a
+        // replay. The rows start over as a new operation of this drive.
+        await clear(owner);
+        return;
+      }
       _entry = entry;
+      final held = [
+        for (final key in keys)
+          if (source.get(key) case final item?) item
+      ];
+      if (held.length == keys.length) items = held;
       return;
     }
     final found = <ApiQueueItem>[];
@@ -188,7 +223,7 @@ class LiveBatchJournal {
       });
 
   Future<void> acknowledge() => _serial(() async {
-        final entry = _entry!;
+        final entry = {..._entry!};
         final box = await _open();
         if (box.get(owner) != jsonEncode(entry)) {
           throw const OfflineSaveException();
@@ -196,7 +231,7 @@ class LiveBatchJournal {
         final data = authJsonObject(entry['body'])['data'] as List;
         final keys = entry['keys'] as List;
         final accepted = {
-          ...entry,
+          ...entry..remove('conflict'),
           'accepted': true,
           'remove': [
             for (var i = 0; i < keys.length; i++)

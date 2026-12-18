@@ -16,7 +16,8 @@ import 'app_auth/enrollment_client.dart';
 import 'app_auth/drive_deadline.dart';
 import 'app_auth/tag_reservations.dart';
 import 'app_auth/mapping_authorization.dart';
-import 'app_auth/models.dart' show AuthStatus;
+import 'app_auth/models.dart' show AuthScope, AuthStatus;
+import 'app_auth/signed_transport.dart';
 import 'api_queue_service.dart' show altitudeLabelSummary;
 import 'border_loader.dart' show BorderAnswer;
 import 'meshcore/regional_carpeater_filter.dart';
@@ -93,8 +94,7 @@ bool _requestNeverReachedServer(Object error) {
 /// frozen. A request written into that gap goes out on a dead socket and never
 /// reaches the server at all.
 bool _connectionWasAlreadyClosed(Object error) =>
-    error is http.ClientException &&
-    error.message.contains('Connection closed before full header was received');
+    connectionWasAlreadyClosed(error);
 
 /// A failed repeater read, distinct from a successful empty list.
 /// Contains no response body, request headers or credentials.
@@ -352,10 +352,10 @@ class ApiService {
     required String manufacturer,
     required String appVersion,
     String? firmwareVersion,
+    String? operationId,
   }) async {
-    if (installation != null) return null;
     final payload = <String, dynamic>{
-      'key': apiKey,
+      if (installation == null) 'key': apiKey,
       'action': 'report_unknown',
       'manufacturer': manufacturer,
       'app_version': appVersion,
@@ -363,15 +363,32 @@ class ApiService {
     };
     final deadline = _now().add(_deviceCatalogTimeout);
     try {
-      final response = await _send(
-        'POST /wardrive-api.php/devices report_unknown',
-        () => _client.post(
-          Uri.parse(deviceCatalogUrl),
-          headers: const {'Content-Type': 'application/json'},
-          body: jsonEncode(payload),
-        ),
-        deadline: deadline,
-      );
+      final http.Response response;
+      if (installation != null) {
+        // The saved report keeps one operation ID across every retry, so a
+        // lost acknowledgement is answered from the recorded result.
+        final transport = installation!.transport;
+        if (transport == null || operationId == null) return null;
+        response = (await transport
+                .send(PreparedOperation.json(
+                    audience: ServerConfig.siteUrl,
+                    path: '/wardrive-api.php/devices',
+                    purpose: AuthScope.deviceReport,
+                    operationId: operationId,
+                    fields: payload))
+                .timeout(_deviceCatalogTimeout))
+            .toHttp();
+      } else {
+        response = await _send(
+          'POST /wardrive-api.php/devices report_unknown',
+          () => _client.post(
+            Uri.parse(deviceCatalogUrl),
+            headers: const {'Content-Type': 'application/json'},
+            body: jsonEncode(payload),
+          ),
+          deadline: deadline,
+        );
+      }
       if (response.statusCode != 200 ||
           response.bodyBytes.length > DeviceCatalog.maxEncodedBytes) {
         return null;
@@ -389,7 +406,7 @@ class ApiService {
         _ => null,
       };
     } catch (error) {
-      debugWarn('[API] Unknown device report failed: $error');
+      debugWarn('[API] Unknown device report failed: ${error.runtimeType}');
       return null;
     }
   }
@@ -650,6 +667,15 @@ class ApiService {
   String? get driveRadio => _radio;
 
   Future<Map<String, dynamic>> Function(Map<String, dynamic>)? freezeBatch;
+
+  /// The journal's saved text for the batch [freezeBatch] just returned. It
+  /// goes on the wire as written, never re-encoded.
+  String? Function()? frozenBatchText;
+
+  /// After a batch conflict this drive's batches carry observations only.
+  /// Its tag supply is renewed by the standalone refill.
+  void omitEmbeddedRefill() => _plainBatches = _sessionId;
+  String? _plainBatches;
   Future<void> Function(String owner, String id, bool Function() current,
       Map<String, dynamic> metadata)?
       bindDrive;
@@ -848,10 +874,14 @@ class ApiService {
       }
       throw unavailable;
     }
-    var refill = _tagsOffered && !listeningOnly && reservations.low
+    var refill = _tagsOffered &&
+            !listeningOnly &&
+            reservations.low &&
+            (standalone || _plainBatches != id)
         ? await reservations.refill(id)
         : null;
     String? operation;
+    String? frozen;
     if (standalone) {
       if (refill == null) throw unavailable;
       operation = refill['op_id'];
@@ -872,13 +902,14 @@ class ApiService {
         if (!current()) throw unavailable;
         operation = payload['batch_id'];
         refill = payload['refill'];
+        frozen = frozenBatchText?.call();
       }
     }
     final sent = _elapsed();
     final http.Response response;
     try {
       response = await installation!.post('wardrive', payload,
-          operationId: operation, stillCurrent: current);
+          operationId: operation, stillCurrent: current, text: frozen);
     } on GrantFailure catch (failure) {
       if (current() && failure.status == AuthStatus.rateLimited) {
         _wardriveBlockedUntil =
@@ -2746,11 +2777,15 @@ class ApiService {
       final filter = _radioFilterParams();
       final url = Uri.https(host, endpoint, filter.isEmpty ? null : filter);
 
-      final response = await _send(
-        'GET $endpoint',
-        () => _client.get(url, headers: {'X-API-Key': apiKey}).timeout(
-            const Duration(seconds: 15)),
-      );
+      final response = installation != null
+          ? await _regionalRead(iata, endpoint,
+              rawQuery:
+                  filter.entries.map((e) => '${e.key}=${e.value}').join('&'))
+          : await _send(
+              'GET $endpoint',
+              () => _client.get(url, headers: {'X-API-Key': apiKey}).timeout(
+                  const Duration(seconds: 15)),
+            );
 
       stopwatch.stop();
 
@@ -2863,8 +2898,25 @@ class ApiService {
     );
   }
 
-  /// Shared POST to `app_coverage.php` on the zone's own host with the app
-  /// key in the JSON body.
+  /// A regional read under the independent read grant. The write grant and
+  /// the installation key never leave the main origin, and no key is sent.
+  Future<http.Response> _regionalRead(String zone, String path,
+      {Map<String, dynamic>? fields, String rawQuery = ''}) async {
+    final transport = installation?.transport;
+    if (transport == null) throw unavailable;
+    final reply = await transport
+        .send(PreparedOperation.read(
+            region: zone,
+            path: path,
+            operationId: mappingOperationId(),
+            fields: fields,
+            rawQuery: rawQuery))
+        .timeout(const Duration(seconds: 15));
+    return reply.toHttp();
+  }
+
+  /// Shared POST to `app_coverage.php` on the zone's own host. A browser
+  /// build sends its key in the JSON body, the mobile app a read grant.
   ///
   /// Returns the point maps on success, which may legitimately be an EMPTY list
   /// meaning the server has no coverage for this query, or `null` when the
@@ -2883,21 +2935,24 @@ class ApiService {
     debugLog(
         '[COVERAGE] POST /app_coverage.php ($label, zone $z${filter.isEmpty ? '' : ', filter $filter'})');
     try {
-      final response = await _send(
-        'POST /app_coverage.php ($label)',
-        () => _client
-            .post(
-              url,
-              headers: {'Content-Type': 'application/json'},
-              body: json
-                  .encode({'key': apiKey, ...body, ..._radioFilterParams()}),
-            )
-            .timeout(const Duration(seconds: 15)),
-      );
+      final response = installation != null
+          ? await _regionalRead(z, '/app_coverage.php',
+              fields: {...body, ..._radioFilterParams()})
+          : await _send(
+              'POST /app_coverage.php ($label)',
+              () => _client
+                  .post(
+                    url,
+                    headers: {'Content-Type': 'application/json'},
+                    body: json.encode(
+                        {'key': apiKey, ...body, ..._radioFilterParams()}),
+                  )
+                  .timeout(const Duration(seconds: 15)),
+            );
       final secs = (sw.elapsedMilliseconds / 1000).toStringAsFixed(2);
 
       if (response.statusCode != 200) {
-        final snippet = response.body.isEmpty
+        final snippet = installation != null || response.body.isEmpty
             ? '(empty)'
             : (response.body.length > 200
                 ? response.body.substring(0, 200)

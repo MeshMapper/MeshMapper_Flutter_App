@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:mesh_mapper/services/app_auth/models.dart';
 import 'package:mesh_mapper/services/app_auth/recording_journal.dart';
 import 'package:pointycastle/export.dart';
@@ -43,13 +44,22 @@ class FixtureSigner {
         'y': authBase64Url(raw(point.y!.toBigInteger()!)),
       };
 
-  static Uint8List sign(Uint8List text) {
+  static Uint8List sign(Uint8List text, [BigInt? key]) {
     final signer = ECDSASigner(SHA256Digest(), HMac(SHA256Digest(), 64))
       ..init(
-          true, PrivateKeyParameter<ECPrivateKey>(ECPrivateKey(scalar, curve)));
+          true,
+          PrivateKeyParameter<ECPrivateKey>(
+              ECPrivateKey(key ?? scalar, curve)));
     final sig = signer.generateSignature(text) as ECSignature;
     return Uint8List.fromList([...raw(sig.r), ...raw(sig.s)]);
   }
+
+  /// Signs as the named key of the shared protocol vectors.
+  static Uint8List vector(String name, Uint8List text) => sign(
+      text,
+      BigInt.parse(
+          sha256.convert(utf8.encode('mm-app-v1/test/key/$name')).toString(),
+          radix: 16));
 
   static bool valid(Map jwk, Uint8List bytes, String signature) {
     final point = curve.curve.decodePoint(Uint8List.fromList([

@@ -44,6 +44,10 @@ abstract class StreamTransportBase implements CompanionTransport {
   @override
   Future<void> write(Uint8List data) async {
     if (_status != ConnectionStatus.connected) {
+      // Nothing was handed to the link, so a mapping command under a permit
+      // was certainly not transmitted. Only a write that started can leave
+      // its outcome open.
+      if (RadioPermit.current != null) throw const TransmissionPaused();
       throw StateError('Cannot write: transport not connected');
     }
     final framed = StreamFrameCodec.encode(data);

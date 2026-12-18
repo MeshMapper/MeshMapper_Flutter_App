@@ -5,6 +5,9 @@ import 'package:http/http.dart' as http;
 import '../../utils/debug_logger_io.dart';
 import '../../utils/public_key.dart';
 import '../api_service.dart';
+import '../app_auth/enrollment_client.dart';
+import '../app_auth/mapping_authorization.dart';
+import '../app_auth/models.dart';
 import '../server_config.dart';
 import 'repeater_admin_models.dart';
 
@@ -19,6 +22,9 @@ enum RepeaterAdminFailureKind {
   sessionExpired,
   invalid,
   network,
+
+  /// App verification or upload access refused the request.
+  verification,
 }
 
 class RepeaterAdminResult {
@@ -79,6 +85,8 @@ class RepeaterAdminResult {
         return 'The server rejected the request.';
       case RepeaterAdminFailureKind.network:
         return 'Could not reach MeshMapper. Check your connection and try again.';
+      case RepeaterAdminFailureKind.verification:
+        return 'App verification is needed. Reconnect, complete verification and try again.';
     }
   }
 
@@ -98,6 +106,10 @@ class RepeaterAdminResult {
 /// no `/repeater` leg yet. [forbiddenTopLevelKeys] is asserted on every post.
 /// Every body carries `radio_freq`, the radio's configuration tag, when the
 /// radio reported one.
+///
+/// The mobile app signs each action with its installation under the
+/// permission that action needs and sends no key. A browser build keeps the
+/// keyed request.
 class RepeaterAdminApi {
   static String get endpoint => ServerConfig.wardriveApiUrl('repeater');
   static const Set<String> forbiddenTopLevelKeys = {
@@ -114,16 +126,26 @@ class RepeaterAdminApi {
   final String? Function() _sessionId;
   final String Function() _appVersion;
   final String? Function() _radioConfig;
+  final MappingAuthorization? _installation;
+
+  static const _scopes = {
+    'mine': AuthScope.repeaterMine,
+    'neighbours': AuthScope.repeaterNeighbours,
+    'claim': AuthScope.repeaterClaim,
+    'unclaim': AuthScope.repeaterUnclaim,
+  };
 
   RepeaterAdminApi({
     required http.Client client,
     required String? Function() sessionId,
     required String Function() appVersion,
     required String? Function() radioConfig,
+    MappingAuthorization? installation,
   })  : _client = client,
         _sessionId = sessionId,
         _appVersion = appVersion,
-        _radioConfig = radioConfig;
+        _radioConfig = radioConfig,
+        _installation = installation;
 
   Future<RepeaterAdminResult> claim(
       String repeaterHex, Map<String, dynamic> proof) {
@@ -169,8 +191,9 @@ class RepeaterAdminApi {
     // and the repeater were on the same one to talk at all. Top level because
     // every action wants it; not one of the keys the old router traps.
     final radioFreq = _radioConfig();
+    final installation = _installation;
     final body = <String, dynamic>{
-      'key': ApiService.apiKey,
+      if (installation == null) 'key': ApiService.apiKey,
       'session_id': sessionId,
       'action': action,
       'app_ver': _appVersion(),
@@ -183,14 +206,28 @@ class RepeaterAdminApi {
     final stopwatch = Stopwatch()..start();
     http.Response response;
     try {
-      response = await _client
-          .post(Uri.parse(endpoint),
-              headers: {'Content-Type': 'application/json'},
-              body: json.encode(body))
+      response = await (installation != null
+              ? installation.post('repeater', body, scope: _scopes[action]!)
+              : _client.post(Uri.parse(endpoint),
+                  headers: {'Content-Type': 'application/json'},
+                  body: json.encode(body)))
           .timeout(_timeout);
+    } on GrantFailure catch (failure) {
+      // A typed refusal says nothing about the repeater. Keep the work with
+      // the caller and never fall back to a key.
+      debugError('[RADMIN] POST /repeater $action refused: '
+          '${failure.status.name}');
+      if (failure.status == AuthStatus.rateLimited) {
+        return RepeaterAdminResult.failed(RepeaterAdminFailureKind.rateLimited,
+            retryAfter: failure.retryAfter);
+      }
+      return RepeaterAdminResult.failed(
+          failure.status == AuthStatus.verificationUnavailable
+              ? RepeaterAdminFailureKind.network
+              : RepeaterAdminFailureKind.verification);
     } catch (e) {
-      debugError(
-          '[RADMIN] POST /repeater $action failed to reach the server: $e');
+      debugError('[RADMIN] POST /repeater $action failed to reach the '
+          'server: ${e.runtimeType}');
       return const RepeaterAdminResult.failed(RepeaterAdminFailureKind.network);
     }
     stopwatch.stop();

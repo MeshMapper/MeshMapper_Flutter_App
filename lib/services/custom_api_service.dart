@@ -36,6 +36,36 @@ class CustomApiService {
   /// Returns the current IATA zone code, or null if not in a zone
   String? Function()? iataGetter;
 
+  /// Credentials, proofs and server side identifiers. None of them is ever
+  /// forwarded, whatever a queue row or a saved recording happens to carry.
+  static const privateFields = <String>{
+    'key',
+    'session_id',
+    'batch_id',
+    'op_id',
+    'operation_id',
+    'access_token',
+    'token',
+    'grant',
+    'proof',
+    'dpop',
+    'signature',
+    'jwk',
+    'install_id',
+    'transfer_id',
+    'transfer',
+    'key_alias',
+    'alias',
+    'upload_token',
+    'recording_id',
+    'manifest_hash',
+    'binding',
+    'receipt',
+    'refill',
+    'chunk',
+    'scope_token',
+  };
+
   CustomApiService({
     required UserPreferences Function() prefsGetter,
     http.Client? client,
@@ -97,6 +127,7 @@ class CustomApiService {
       final enrichedPing = Map<String, dynamic>.from(ping);
       // The auto mode stamp is MeshMapper analytics, never a third party's.
       enrichedPing.remove('auto_mode');
+      enrichedPing.removeWhere((name, _) => privateFields.contains(name));
       // An altitude without a proved reference is never forwarded either; a
       // row from an older offline session can still carry one.
       final ref = enrichedPing['altitude_ref'];
@@ -144,8 +175,6 @@ class CustomApiService {
         final errorType = 'http_${response.statusCode}';
         debugError(
             '[CUSTOM API] Forward failed: HTTP ${response.statusCode} (${stopwatch.elapsedMilliseconds}ms)');
-        debugError(
-            '[CUSTOM API]   Body: ${response.body.length > 200 ? response.body.substring(0, 200) : response.body}');
         _throttledError(
             errorType, 'Custom API returned HTTP ${response.statusCode}');
       }
@@ -156,7 +185,8 @@ class CustomApiService {
       _throttledError('timeout', 'Custom API request timed out');
     } catch (e) {
       stopwatch.stop();
-      debugError('[CUSTOM API] Forward exception: $e');
+      // The raw error can quote the URL, which may embed a credential.
+      debugError('[CUSTOM API] Forward exception: ${e.runtimeType}');
       // Extract a concise, user-friendly message from the exception chain
       final description = _describeError(e);
       _throttledError('network_error', 'Custom API: $description');
