@@ -169,8 +169,22 @@ class GrantCoordinator extends ChangeNotifier {
   bool get _uncertain =>
       _journal['envelope'] != null || _journal['recoveryOnly'] == 1;
 
+  /// An update or a blocked build is a verdict on the build that was
+  /// refused. A different build, such as the update itself, asks again.
+  static const _buildHolds = {AuthStatus.updateRequired, AuthStatus.buildBlocked};
+
+  bool _staleHold(Map<String, Object> journal) =>
+      _buildHolds.any((status) => status.name == journal['hold']) &&
+      journal['holdBuild'] != build;
+
+  /// The journal fields that keep [hold], with the build it applies to.
+  Map<String, Object?> _holding(AuthStatus hold) => {
+        'hold': hold.name,
+        'holdBuild': _buildHolds.contains(hold) ? build : null,
+      };
+
   AuthStatus? get _hold {
-    final status = _journal['hold'];
+    final status = _staleHold(_journal) ? null : _journal['hold'];
     if (personal &&
         hasApplication &&
         !_sessionMatches &&
@@ -324,19 +338,25 @@ class GrantCoordinator extends ChangeNotifier {
             apple: apple));
   }
 
-  Map<String, Object> _confirmed(InstallationState state) => {
-        for (final key in [
-          'session',
-          'account',
-          'confirmedOwnerId',
-          'retryUpgrade',
-          'hold',
-          'due',
-          'build',
-          'retry'
-        ])
-          if (state.journal.containsKey(key)) key: state.journal[key]!,
-      };
+  Map<String, Object> _confirmed(InstallationState state) {
+    final stale = _staleHold(state.journal);
+    return {
+      for (final key in [
+        'session',
+        'account',
+        'confirmedOwnerId',
+        'retryUpgrade',
+        'hold',
+        'holdBuild',
+        'due',
+        'build',
+        'retry'
+      ])
+        if (state.journal.containsKey(key) &&
+            !(stale && (key == 'hold' || key == 'holdBuild')))
+          key: state.journal[key]!,
+    };
+  }
 
   void _backoff() {
     if (retryAfter case final delay?) {
@@ -753,10 +773,10 @@ class GrantCoordinator extends ChangeNotifier {
         await _save(epoch, base.checkpoint(journal: _confirmed(base)));
       }
       if (personal && (hasApplication || _uncertain) || _personalExchange) {
-        final previous = _journal['hold'];
+        final previous = _staleHold(_journal) ? null : _journal['hold'];
         await _patch(epoch, {
           if (previous == null || previous == AuthStatus.approvalPending.name)
-            'hold': AuthStatus.signInRequired.name,
+            ..._holding(AuthStatus.signInRequired),
           'session': null,
         });
       }
@@ -848,7 +868,7 @@ class GrantCoordinator extends ChangeNotifier {
     // status cannot turn a platform refusal into a browser sign-in.
     if (_upgradeHeld) return;
     _grant = null;
-    await _patch(epoch, {'hold': failure.status.name});
+    await _patch(epoch, _holding(failure.status));
   }
 
   @override
@@ -918,7 +938,7 @@ class GrantCoordinator extends ChangeNotifier {
           // A review or update can prevent lookup of a committed operation.
           // Keep the original aliases and ownership until lookup succeeds.
           final nextEpoch = _invalidate(hold);
-          await _patch(nextEpoch, {'hold': hold.name});
+          await _patch(nextEpoch, _holding(hold));
         } else if (optional && unsupported) {
           // A trusted unsupported decision leaves the existing approval intact.
           journal.remove('retryUpgrade');
@@ -945,6 +965,7 @@ class GrantCoordinator extends ChangeNotifier {
               state.checkpoint(journal: {
                 ...journal,
                 'hold': hold.name,
+                if (_buildHolds.contains(hold)) 'holdBuild': build,
                 if (optional) 'retryUpgrade': 1
               }));
         }
@@ -1219,7 +1240,8 @@ class GrantCoordinator extends ChangeNotifier {
               'signedBuild': retained['build']!,
               'attempts': 5,
               'recoveryOnly': 1,
-              if (hold != null) 'hold': hold.name
+              if (hold != null) 'hold': hold.name,
+              if (_buildHolds.contains(hold)) 'holdBuild': build
             }));
   }
 

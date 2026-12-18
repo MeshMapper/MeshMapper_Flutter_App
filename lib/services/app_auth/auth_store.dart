@@ -169,6 +169,7 @@ class InstallationState {
                 NativeKeyKind.apple,
         'account' ||
         'build' ||
+        'holdBuild' ||
         'session' ||
         'applicant' ||
         'pendingSession' ||

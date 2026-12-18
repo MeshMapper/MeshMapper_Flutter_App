@@ -125,6 +125,26 @@ void main() {
     expect(find.text('Retry verification'), findsNothing);
   });
 
+  testWidgets('an update or blocked build can be checked again after updating',
+      (tester) async {
+    final key = GlobalKey<NavigatorState>();
+    await tester
+        .pumpWidget(MaterialApp(navigatorKey: key, home: const Scaffold()));
+    for (final status in [AuthStatus.updateRequired, AuthStatus.buildBlocked]) {
+      final result = showVerificationDialog(
+          key.currentState!.overlay!.context, GrantFailure(status),
+          allowOffline: true,
+          update: StoreLinks.testFlight,
+          account: () => fail('fallback'));
+      await tester.pumpAndSettle();
+      expect(find.text('Update in TestFlight'), findsOneWidget);
+      expect(find.text('Account settings'), findsNothing);
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(await result, StartChoice.retry, reason: status.name);
+    }
+  });
+
   testWidgets(
       'driver can explicitly retry an outage without opening account settings',
       (tester) async {

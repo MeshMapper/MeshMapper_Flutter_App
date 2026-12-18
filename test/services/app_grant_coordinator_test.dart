@@ -3878,6 +3878,64 @@ void main() {
     await expectLater(coordinator.startFreshInstallation(), failed);
   });
 
+  for (final hold in [AuthStatus.updateRequired, AuthStatus.buildBlocked]) {
+    for (final target in [AuthPlatform.android, AuthPlatform.ios]) {
+      test('a ${hold.name} outcome holds only the build it was given to '
+          '(${target.name})', () async {
+        Matcher refused(AuthStatus status) => throwsA(isA<GrantFailure>()
+            .having((f) => f.status, 'status', status));
+        platform = target;
+        await restart();
+        // A mapping refusal on build A is kept across a restart of build A.
+        final grant = await require();
+        await coordinator.handleStatus(hold, forGrant: grant);
+        expect(coordinator.status, hold);
+        await restart();
+        var asked = exchanges.length;
+        await expectLater(require(), refused(hold));
+        expect(exchanges.length, asked, reason: 'the same build is not retried');
+
+        // Build B: the next automatic request asks the Server, which
+        // refuses again. That refusal holds build B, across a restart.
+        respond = (_) => denial(hold);
+        build = 'two';
+        await restart();
+        expect(coordinator.status, isNull);
+        await expectLater(require(), refused(hold));
+        expect(exchanges.length, greaterThan(asked), reason: 'asked again');
+        asked = exchanges.length;
+        await restart();
+        await expectLater(require(), refused(hold));
+        expect(exchanges.length, asked);
+
+        // Build C, the update that is accepted: asked again, hold cleared.
+        respond = null;
+        build = 'three';
+        await restart();
+        expect(coordinator.status, isNull);
+        await require();
+        expect(exchanges.length, greaterThan(asked));
+        expect(coordinator.status, isNull);
+        expect(store.state!.journal.containsKey('hold'), false);
+      });
+    }
+  }
+
+  test('"cannot attest" stays held after a build change, as before', () async {
+    attestRefusal = 'unsupported';
+    await expectLater(
+        require(),
+        throwsA(isA<GrantFailure>().having(
+            (f) => f.status, 'status', AuthStatus.deviceUnsupported)));
+    final asked = methods.length;
+    build = 'two';
+    await restart();
+    expect(coordinator.status, AuthStatus.deviceUnsupported);
+    await expectLater(require(), failed);
+    expect(methods.length, asked);
+    expect(exchanges, isEmpty);
+  });
+
   test(
       'build update rotates Android before deadline, revocation waits for user',
       () async {

@@ -114,9 +114,13 @@ class _VerificationDialogState extends State<VerificationDialog> {
       AuthStatus.consentWithdrawn
     }.contains(status);
     final wait = _until.difference(DateTime.now());
+    // After an update the Server is asked again; on the same build it
+    // simply refuses again.
     final retry = outage ||
         status == AuthStatus.proofInvalid ||
-        status == AuthStatus.installRevoked;
+        status == AuthStatus.installRevoked ||
+        status == AuthStatus.updateRequired ||
+        status == AuthStatus.buildBlocked;
     return AlertDialog(
         scrollable: true,
         title: Text(
