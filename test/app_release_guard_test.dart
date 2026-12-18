@@ -430,6 +430,39 @@ void main() {
           reason: 'the archive is refused before credentials are read');
     });
 
+    test('Build.sh keeps .build_version and .last_build beside itself', () {
+      final bed = _Bed(_buildFiles);
+      addTearDown(bed.dispose);
+      bed.write('.build_version', '1.2.3\n');
+      // Started by a relative path from another folder.
+      final result = Process.runSync('bash',
+          ['../Build.sh', '--type', 'prod', '--version', '9.9.9', '--dry-run'],
+          workingDirectory: '${bed.path}/home',
+          environment: bed.environment(_retiredKey),
+          includeParentEnvironment: false);
+      expect(result.exitCode, 0, reason: _out(result));
+      expect(_out(result), contains('Current version: 1.2.3'));
+
+      // The build record is written after a real build, so the path it is
+      // written to is checked in the script: once the script has changed into
+      // its own folder, "$0" no longer names a path from there.
+      final lines = File('$_repo/Build.sh').readAsLinesSync();
+      final cd = lines.indexWhere((line) => line.startsWith('cd '));
+      expect(cd, greaterThan(0));
+      final after = lines.skip(cd + 1).join('\n');
+      expect(after, isNot(contains(r'$0')));
+      for (final name in ['.build_version', '.last_build']) {
+        expect(
+            RegExp('^[A-Z_]+="\\\$SCRIPT_DIR/${RegExp.escape(name)}"\$',
+                    multiLine: true)
+                .hasMatch(after),
+            isTrue,
+            reason: name);
+      }
+      expect(lines.take(cd + 1).join('\n'),
+          contains(r'SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"'));
+    });
+
     test('Build.sh releases an artifact only after it passes the scan', () {
       final script = File('$_repo/Build.sh').readAsStringSync();
       for (final output in [

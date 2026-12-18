@@ -10,7 +10,10 @@
 
 set -e  # Exit on any error
 
-cd "$(dirname "$0")"
+# The folder of this script, resolved once: .build_version and .last_build
+# live here wherever the script is started from.
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+cd "$SCRIPT_DIR"
 
 # The Flutter SDK every release is built with. Bump this when Flutter is
 # upgraded, together with flutter-version in .github/workflows/ci.yml, so the
@@ -137,7 +140,7 @@ else
 fi
 
 # Read last version from .build_version
-VERSION_FILE="$(dirname "$0")/.build_version"
+VERSION_FILE="$SCRIPT_DIR/.build_version"
 if [ -f "$VERSION_FILE" ]; then
     LAST_VERSION=$(cat "$VERSION_FILE")
     echo ""
@@ -405,7 +408,7 @@ echo "  Release record: $RECORD_PATH"
 echo "============================================"
 
 # Record build metadata for the release flow (gitignored; only written on full success)
-LAST_BUILD_FILE="$(dirname "$0")/.last_build"
+LAST_BUILD_FILE="$SCRIPT_DIR/.last_build"
 {
     echo "RELEASE_TYPE=$([ "$RELEASE_TYPE" = "2" ] && echo prod || echo dev)"
     echo "CHANNEL=$CHANNEL"
