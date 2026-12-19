@@ -21,7 +21,7 @@ enum ServerEnvironment {
 
 /// The one place that knows which MeshMapper server the app talks to.
 ///
-/// Every address the app builds derives from the selected base domain. See
+/// Every API address the app builds derives from the selected base domain. See
 /// `docs/APP_API.md` in the Server repo for the released HTTP contract.
 class ServerConfig {
   ServerConfig._();
@@ -31,6 +31,9 @@ class ServerConfig {
 
   /// The dev server's base domain. Fixed: it is never typed or stored.
   static const String devDomain = 'dev.$liveDomain';
+
+  /// Both sites use the same public mailbox for driver-initiated reviews.
+  static const String adminEmail = 'admin@$liveDomain';
 
   static ServerEnvironment _environment = ServerEnvironment.live;
   static ServerEnvironment get environment => _environment;

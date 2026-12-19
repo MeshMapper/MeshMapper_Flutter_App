@@ -1,12 +1,134 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/services/app_auth/enrollment_client.dart';
 import 'package:mesh_mapper/services/app_auth/grant_coordinator.dart';
 import 'package:mesh_mapper/services/app_auth/models.dart';
-import 'package:mesh_mapper/widgets/verification_dialog.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/utils/store_links.dart';
+import 'package:mesh_mapper/widgets/verification_dialog.dart';
 
 void main() {
+  const mail = MethodChannel('plugins.flutter.io/url_launcher');
+  const blocked =
+      GrantFailure(AuthStatus.installRevoked, requestId: 'private-request-id');
+
+  testWidgets('review opens a private draft and leaves the drive choice open',
+      (tester) async {
+    final key = GlobalKey<NavigatorState>();
+    ServerConfig.useDev();
+    addTearDown(ServerConfig.resetForTest);
+    final drafts = <Uri>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(mail,
+        (call) async {
+      expect(call.method, 'launch');
+      drafts.add(Uri.parse(call.arguments['url'] as String));
+      return true;
+    });
+    await tester
+        .pumpWidget(MaterialApp(navigatorKey: key, home: const Scaffold()));
+    final result = showVerificationDialog(
+        key.currentState!.overlay!.context, blocked,
+        allowOffline: true, account: () => fail('no account fallback'));
+    await tester.pumpAndSettle();
+    expect(drafts, isEmpty);
+    expect(find.textContaining('copy of MeshMapper'), findsOneWidget);
+    expect(find.textContaining('Offline Sessions'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Record offline'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Try again'), findsNothing);
+    await tester.tap(find.text('Request review by email'));
+    await tester.pumpAndSettle();
+    final draft = drafts.single;
+    expect(draft.scheme, 'mailto');
+    expect(draft.path, 'admin@meshmapper.net');
+    expect(draft.queryParameters, {
+      'subject': 'MeshMapper upload access review',
+      'body': 'Please review the upload block on my copy of MeshMapper.',
+    });
+    expect(find.byType(VerificationDialog), findsOneWidget);
+    await tester.tap(find.text('Record offline'));
+    await tester.pumpAndSettle();
+    expect(await result, StartChoice.offline);
+  });
+
+  testWidgets('a missing mail app gives a usable address without retrying',
+      (tester) async {
+    final key = GlobalKey<NavigatorState>();
+    await tester
+        .pumpWidget(MaterialApp(navigatorKey: key, home: const Scaffold()));
+    String? copied;
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = call.arguments['text'] as String;
+      }
+      return null;
+    });
+    for (final throws in [false, true]) {
+      copied = null;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(mail,
+          (_) async {
+        if (throws) throw PlatformException(code: 'no_mail');
+        return false;
+      });
+      final result = showVerificationDialog(
+          key.currentState!.overlay!.context, blocked,
+          allowOffline: false);
+      await tester.pumpAndSettle();
+      expect(find.text('Record offline'), findsNothing);
+      await tester.tap(find.text('Request review by email'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('admin@meshmapper.net'), findsOneWidget);
+      expect(copied, isNull);
+      await tester.tap(find.byTooltip('Copy email address'));
+      await tester.pumpAndSettle();
+      expect(copied, 'admin@meshmapper.net');
+      expect(find.byTooltip('Copied'), findsOneWidget);
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(await result, StartChoice.retry);
+    }
+  });
+
+  testWidgets('review stays readable on a small phone with enlarged text',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 520);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final key = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(MaterialApp(
+        navigatorKey: key,
+        home: const Scaffold(),
+        builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(1.6)),
+            child: child!)));
+    for (final status in [
+      AuthStatus.installRevoked,
+      AuthStatus.radioRevoked,
+      AuthStatus.accountSuspended,
+      AuthStatus.approvalDeclined
+    ]) {
+      final result = showVerificationDialog(
+          key.currentState!.overlay!.context, GrantFailure(status),
+          allowOffline: true);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Request review by email'), findsOneWidget);
+      expect(find.text('Try again'),
+          status == AuthStatus.installRevoked ? findsOneWidget : findsNothing);
+      await tester.ensureVisible(find.text('Record offline'));
+      await tester.pumpAndSettle();
+      expect(find.text('Record offline').hitTestable(), findsOneWidget);
+      await tester.ensureVisible(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      expect(await result, isNull);
+    }
+  });
+
   testWidgets(
       'driver chooses offline explicitly, upload cannot start another recording',
       (tester) async {
