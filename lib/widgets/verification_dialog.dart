@@ -8,11 +8,6 @@ import '../services/app_auth/grant_coordinator.dart';
 import '../services/app_auth/models.dart';
 import '../utils/store_links.dart';
 
-const verificationPrivacy =
-    'For 90 days after a drive ends, a master administrator can look up which installation submitted it. '
-    'Personal uploads also include your account approval. MeshMapper keeps key history, access decisions '
-    'and upload receipts without a scheduled expiry. Coverage and credit stay with the radio.';
-
 String verificationMessage(AuthStatus status, {bool clockOff = false}) =>
     switch (status) {
       AuthStatus.approvalPending =>

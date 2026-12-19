@@ -415,7 +415,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
                       'You can withdraw permission in the portal under Connected apps.';
       final confirmed = await showDialog<bool>(context: context, builder: (dialog) =>
           AlertDialog(scrollable: true, title: Text(title),
-            content: Text('$explanation\n\n$verificationPrivacy'),
+            content: Text(explanation),
             actions: [
               TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Cancel')),
               FilledButton(onPressed: () => Navigator.pop(dialog, true),
@@ -480,8 +480,6 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
               child: const Text('Check for verified access')),
         ],
       ],
-      const ExpansionTile(title: Text('Upload privacy'),
-          children: [Padding(padding: EdgeInsets.all(16), child: Text(verificationPrivacy))]),
     ]);
   }
 

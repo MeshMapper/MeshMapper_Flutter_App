@@ -26,7 +26,6 @@ import '../services/transport/web_serial_factory.dart';
 import '../widgets/offline_mode_toggle.dart';
 import '../widgets/regional_config_card.dart';
 import '../widgets/update_required_panel.dart';
-import '../widgets/verification_dialog.dart';
 import 'onboarding/onboarding_prompt_gate.dart';
 
 /// BLE device selection and connection screen
@@ -177,23 +176,6 @@ class _ConnectionScreenState extends State<ConnectionScreen>
     return Column(
       children: [
         _buildZoneStatusBar(context, appState),
-        if (!kIsWeb && !appState.isConnected && appState.connectionError == null &&
-            appState.grants?.enrolled == false && !appState.offlineMode)
-          TextButton.icon(
-            onPressed: () => showDialog<void>(
-              context: context,
-              builder: (dialog) => AlertDialog(
-                title: const Text('Upload privacy'),
-                content: const Text(verificationPrivacy),
-                actions: [
-                  TextButton(onPressed: () => Navigator.pop(dialog),
-                      child: const Text('Close')),
-                ],
-              ),
-            ),
-            icon: const Icon(Icons.info_outline, size: 16),
-            label: const Text('Private drive links expire after 90 days'),
-          ),
         Expanded(child: _buildStateContent(context, appState)),
         _buildBottomBar(context, appState),
       ],
