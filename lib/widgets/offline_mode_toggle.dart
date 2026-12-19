@@ -8,6 +8,9 @@ import '../providers/app_state_provider.dart';
 class OfflineModeToggle extends StatelessWidget {
   const OfflineModeToggle({super.key});
 
+  static const goOfflineIcon = Icons.cloud_queue;
+  static const goOfflineLabel = 'Go Offline';
+
   /// Handle offline mode toggle with progress dialog when connected
   static Future<void> handleOfflineModeToggle(
     BuildContext context,
@@ -96,7 +99,7 @@ class OfflineModeToggle extends StatelessWidget {
             'You can upload saved data later from the Settings tab.'
         : 'Wardrive data will be uploaded to MeshMapper immediately as you drive.\n\n'
             'This requires an active internet connection.';
-    final confirmLabel = switchingToOffline ? 'Go Offline' : 'Go Online';
+    final confirmLabel = switchingToOffline ? goOfflineLabel : 'Go Online';
 
     return showDialog<bool>(
       context: context,
@@ -164,13 +167,13 @@ class OfflineModeToggle extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Icon(
-                offlineMode ? Icons.cloud_off : Icons.cloud_queue,
+                offlineMode ? Icons.cloud_off : goOfflineIcon,
                 size: 18,
                 color: color,
               ),
               const SizedBox(width: 8),
               Text(
-                offlineMode ? 'Go Online' : 'Go Offline',
+                offlineMode ? 'Go Online' : goOfflineLabel,
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w600,

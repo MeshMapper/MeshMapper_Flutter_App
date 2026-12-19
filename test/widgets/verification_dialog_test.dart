@@ -34,7 +34,9 @@ void main() {
     expect(drafts, isEmpty);
     expect(find.textContaining('copy of MeshMapper'), findsOneWidget);
     expect(find.textContaining('Offline Sessions'), findsOneWidget);
-    expect(find.widgetWithText(FilledButton, 'Record offline'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Go Offline'), findsOneWidget);
+    expect(
+        find.widgetWithIcon(FilledButton, Icons.cloud_queue), findsOneWidget);
     expect(find.widgetWithText(FilledButton, 'Try again'), findsNothing);
     await tester.tap(find.text('Request review by email'));
     await tester.pumpAndSettle();
@@ -46,7 +48,7 @@ void main() {
       'body': 'Please review the upload block on my copy of MeshMapper.',
     });
     expect(find.byType(VerificationDialog), findsOneWidget);
-    await tester.tap(find.text('Record offline'));
+    await tester.tap(find.text('Go Offline'));
     await tester.pumpAndSettle();
     expect(await result, StartChoice.offline);
   });
@@ -75,7 +77,7 @@ void main() {
           key.currentState!.overlay!.context, blocked,
           allowOffline: false);
       await tester.pumpAndSettle();
-      expect(find.text('Record offline'), findsNothing);
+      expect(find.text('Go Offline'), findsNothing);
       await tester.tap(find.text('Request review by email'));
       await tester.pumpAndSettle();
       expect(find.textContaining('admin@meshmapper.net'), findsOneWidget);
@@ -118,9 +120,9 @@ void main() {
       expect(find.text('Request review by email'), findsOneWidget);
       expect(find.text('Try again'),
           status == AuthStatus.installRevoked ? findsOneWidget : findsNothing);
-      await tester.ensureVisible(find.text('Record offline'));
+      await tester.ensureVisible(find.text('Go Offline'));
       await tester.pumpAndSettle();
-      expect(find.text('Record offline').hitTestable(), findsOneWidget);
+      expect(find.text('Go Offline').hitTestable(), findsOneWidget);
       await tester.ensureVisible(find.byTooltip('Close'));
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Close'));
@@ -140,14 +142,15 @@ void main() {
         allowOffline: true);
     await tester.pumpAndSettle();
     expect(find.text('Retry verification'), findsOneWidget);
-    await tester.tap(find.text('Record offline'));
+    expect(find.widgetWithIcon(TextButton, Icons.cloud_queue), findsOneWidget);
+    await tester.tap(find.text('Go Offline'));
     await tester.pumpAndSettle();
     expect(await prompt, StartChoice.offline);
     final upload = showVerificationDialog(
         key.currentState!.overlay!.context, unavailable,
         allowOffline: false);
     await tester.pumpAndSettle();
-    expect(find.text('Record offline'), findsNothing);
+    expect(find.text('Go Offline'), findsNothing);
     await tester.tapAt(const Offset(4, 4));
     await tester.pumpAndSettle();
     expect(await upload, isNull);
@@ -180,7 +183,7 @@ void main() {
     expect(find.textContaining('Account settings'), findsWidgets);
     expect(find.text('Try again'), findsNothing);
     expect(find.text('Retry verification'), findsNothing);
-    expect(find.text('Record offline'), findsOneWidget);
+    expect(find.text('Go Offline'), findsOneWidget);
     await tester.tap(find.widgetWithText(FilledButton, 'Account settings'));
     expect(opened, 1);
     expect(verificationMessage(AuthStatus.deviceUnsupported),
@@ -227,7 +230,7 @@ void main() {
     expect(find.textContaining('Retry in'), findsOneWidget);
     expect(tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
         isNull);
-    expect(find.text('Record offline'), findsNothing);
+    expect(find.text('Go Offline'), findsNothing);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(await result, isNull);
@@ -242,7 +245,7 @@ void main() {
             update: StoreLinks.testFlight,
             account: () => fail('fallback'))));
     expect(find.text('Update in TestFlight'), findsOneWidget);
-    expect(find.text('Record offline'), findsNothing);
+    expect(find.text('Go Offline'), findsNothing);
     expect(find.text('Account settings'), findsNothing);
     expect(find.text('Retry verification'), findsNothing);
   });

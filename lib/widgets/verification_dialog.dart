@@ -9,6 +9,7 @@ import '../services/app_auth/grant_coordinator.dart';
 import '../services/app_auth/models.dart';
 import '../services/server_config.dart';
 import '../utils/store_links.dart';
+import 'offline_mode_toggle.dart';
 
 String verificationMessage(AuthStatus status, {bool clockOff = false}) =>
     switch (status) {
@@ -153,9 +154,10 @@ class _VerificationDialogState extends State<VerificationDialog> {
               onPressed: () => Navigator.pop(context),
               child: const Text('Cancel')),
           if (widget.allowOffline)
-            TextButton(
+            TextButton.icon(
                 onPressed: () => Navigator.pop(context, StartChoice.offline),
-                child: const Text('Record offline')),
+                icon: const Icon(OfflineModeToggle.goOfflineIcon, size: 18),
+                label: const Text(OfflineModeToggle.goOfflineLabel)),
           if (retry)
             FilledButton(
                 onPressed: wait > Duration.zero
@@ -256,11 +258,6 @@ class _UploadReviewDialogState extends State<_UploadReviewDialog> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Row(children: [
-              Icon(Icons.cloud_off_outlined,
-                  size: 26,
-                  color:
-                      dark ? const Color(0xFFFBBF24) : const Color(0xFFB45309)),
-              SizedBox(width: compact ? 8 : 12),
               Expanded(
                   child: Semantics(
                 header: true,
@@ -310,7 +307,7 @@ class _UploadReviewDialogState extends State<_UploadReviewDialog> {
             Divider(color: colors.outline, height: 24),
             Text(
                 widget.allowOffline
-                    ? 'Record offline to save this drive on your phone. To upload it later, go to Settings › Data › Offline Sessions.'
+                    ? 'Offline mode saves this drive on your phone. To upload it later, go to Settings › Data › Offline Sessions.'
                     : 'Your recordings stay on this phone. You decide when to retry the upload.',
                 style: body),
             if (widget.allowOffline) ...[
@@ -327,8 +324,8 @@ class _UploadReviewDialogState extends State<_UploadReviewDialog> {
                       .copyWith(fontSize: 16, fontWeight: FontWeight.w600),
                 ),
                 onPressed: () => Navigator.pop(context, StartChoice.offline),
-                icon: const Icon(Icons.route_outlined, size: 21),
-                label: const Text('Record offline'),
+                icon: const Icon(OfflineModeToggle.goOfflineIcon, size: 18),
+                label: const Text(OfflineModeToggle.goOfflineLabel),
               ),
             ],
             if (widget.status == AuthStatus.installRevoked) ...[
