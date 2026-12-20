@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -22,6 +23,45 @@ class GrantFailure implements Exception {
 
 const unavailable = GrantFailure(AuthStatus.verificationUnavailable);
 const invalidProof = GrantFailure(AuthStatus.proofInvalid);
+
+/// Apply one deadline to the request and response, including a stalled body.
+Future<http.Response> sendGrantRequest(
+    http.Client client, Uri url, List<int> body, int limit,
+    {String? appleDistribution}) {
+  final abort = Completer<void>();
+  final request = http.AbortableRequest('POST', url, abortTrigger: abort.future)
+    ..followRedirects = false
+    ..headers.addAll({
+      'Content-Type': 'application/json',
+      'User-Agent': AppConstants.userAgent,
+      if (appleDistribution != null) 'X-MM-IOS-Distribution': appleDistribution,
+    })
+    ..bodyBytes = body;
+  return _readGrantResponse(client, request, limit).timeout(
+    const Duration(seconds: 15),
+    onTimeout: () {
+      abort.complete();
+      throw TimeoutException('Grant request timed out');
+    },
+  );
+}
+
+/// Backoff depends only on status and Retry-After. Bound chunked replies too.
+Future<http.Response> _readGrantResponse(
+    http.Client client, http.Request request, int limit) async {
+  final reply = await client.send(request);
+  final bytes = BytesBuilder(copy: false);
+  if (reply.statusCode == 429 || reply.statusCode == 503) {
+    await reply.stream.listen(null).cancel();
+  } else {
+    await for (final chunk in reply.stream) {
+      if (chunk.length > limit - bytes.length) throw unavailable;
+      bytes.add(chunk);
+    }
+  }
+  return http.Response.bytes(bytes.takeBytes(), reply.statusCode,
+      headers: reply.headers);
+}
 
 Duration verificationBackoff(int status, String? header) {
   final seconds = int.tryParse(header ?? '');
@@ -101,21 +141,11 @@ class EnrollmentClient {
         server != ServerConfig.environment) {
       throw unavailable;
     }
-    final request =
-        http.Request('POST', Uri.parse('${server.audience}/app-auth/$route'))
-          ..followRedirects = false
-          ..headers.addAll({
-            'Content-Type': 'application/json',
-            'User-Agent': AppConstants.userAgent,
-            if (appleDistribution != null)
-              'X-MM-IOS-Distribution': appleDistribution,
-          })
-          ..bodyBytes = utf8.encode(body);
-    if (request.bodyBytes.length > 131072) throw invalidProof;
-    final response = await _client
-        .send(request)
-        .then(http.Response.fromStream)
-        .timeout(const Duration(seconds: 15));
+    final encoded = utf8.encode(body);
+    if (encoded.length > 131072) throw invalidProof;
+    final response = await sendGrantRequest(_client,
+        Uri.parse('${server.audience}/app-auth/$route'), encoded, 16384,
+        appleDistribution: appleDistribution);
     final status = response.statusCode;
     if (status == 429 || status == 503) {
       throw GrantFailure(
@@ -126,7 +156,7 @@ class EnrollmentClient {
               verificationBackoff(status, response.headers['retry-after']));
     }
     final bytes = response.bodyBytes;
-    if (bytes.length > 16384 || bytes.isEmpty || bytes.first == 0xef) {
+    if (bytes.isEmpty || bytes.first == 0xef) {
       throw unavailable;
     }
     final json = authJsonObject(utf8.decode(bytes));

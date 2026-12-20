@@ -646,8 +646,8 @@ class ReadGrants implements ProofAuthority {
   final Random _random;
   late final ReadKey Function() _newKey;
   final _held = <String, _ReadGrant>{};
-  final _pending = <String, Future<_ReadGrant>>{};
-  final _wait = <String, int>{};
+  final _pending = <(String, int), Future<_ReadGrant>>{};
+  final _wait = <String, ({int until, AuthStatus status})>{};
 
   @override
   Future<ProofCredential> credential(PreparedOperation operation) async {
@@ -655,13 +655,15 @@ class ReadGrants implements ProofAuthority {
     final audience = operation.audience;
     if (operation.purpose != AuthScope.regionRead ||
         region == null ||
+        operation.revision != ServerConfig.revision.value ||
         audience != ServerConfig.regionUrl(region)) {
       throw invalidProof;
     }
-    final until = _wait[audience];
-    if (until != null && until > _now()) {
-      throw GrantFailure(AuthStatus.rateLimited,
-          retryAfter: Duration(seconds: until - _now()));
+    final wait = _wait[audience];
+    final now = _now();
+    if (wait != null && wait.until > now) {
+      throw GrantFailure(wait.status,
+          retryAfter: Duration(seconds: wait.until - now));
     }
     final held = _held[audience];
     if (held != null &&
@@ -670,9 +672,10 @@ class ReadGrants implements ProofAuthority {
       return held.credential;
     }
     _held.remove(audience);
-    final grant =
-        await (_pending[audience] ??= _issue(region, audience).whenComplete(() {
-      _pending.remove(audience);
+    final selection = (audience, operation.revision);
+    final grant = await (_pending[selection] ??=
+        _issue(region, audience).whenComplete(() {
+      _pending.remove(selection);
     }));
     return grant.credential;
   }
@@ -680,44 +683,32 @@ class ReadGrants implements ProofAuthority {
   Future<_ReadGrant> _issue(String region, String audience) async {
     final revision = ServerConfig.revision.value;
     final key = _newKey();
-    final request =
-        http.Request('POST', Uri.parse('${ServerConfig.siteUrl}/app-auth/read'))
-          ..followRedirects = false
-          ..headers.addAll({
-            'Content-Type': 'application/json',
-            'User-Agent': AppConstants.userAgent,
-          })
-          ..bodyBytes = utf8.encode(jsonEncode({
-            'protocol': appAuthProtocol,
-            'purpose': 'read',
-            'audience': audience,
-            'environment': ServerConfig.environment.name,
-            'platform': platform.name,
-            'requested_scope': AuthScope.regionRead.wire,
-            'region': region,
-            'op_id':
-                authBase64Url(List.generate(16, (_) => _random.nextInt(256))),
-            'jwk': key.jwk.toJson(),
-          }));
-    final response = await _client
-        .send(request)
-        .then(http.Response.fromStream)
-        .timeout(const Duration(seconds: 15));
+    final body = utf8.encode(jsonEncode({
+      'protocol': appAuthProtocol,
+      'purpose': 'read',
+      'audience': audience,
+      'environment': ServerConfig.environment.name,
+      'platform': platform.name,
+      'requested_scope': AuthScope.regionRead.wire,
+      'region': region,
+      'op_id': authBase64Url(List.generate(16, (_) => _random.nextInt(256))),
+      'jwk': key.jwk.toJson(),
+    }));
+    final response = await sendGrantRequest(_client,
+        Uri.parse('${ServerConfig.siteUrl}/app-auth/read'), body, 4096);
+    if (revision != ServerConfig.revision.value) throw unavailable;
     final status = response.statusCode;
     if (status == 429 || status == 503) {
-      final delay = verificationBackoff(status, response.headers['retry-after']);
-      _wait[audience] = _now() + delay.inSeconds + 1;
-      throw GrantFailure(
-          status == 429
-              ? AuthStatus.rateLimited
-              : AuthStatus.verificationUnavailable,
-          retryAfter: delay);
+      final delay =
+          verificationBackoff(status, response.headers['retry-after']);
+      final failure = status == 429
+          ? AuthStatus.rateLimited
+          : AuthStatus.verificationUnavailable;
+      _wait[audience] = (until: _now() + delay.inSeconds + 1, status: failure);
+      throw GrantFailure(failure, retryAfter: delay);
     }
     final bytes = response.bodyBytes;
-    if (status != 200 ||
-        revision != ServerConfig.revision.value ||
-        bytes.isEmpty ||
-        bytes.length > 4096) {
+    if (status != 200 || bytes.isEmpty) {
       throw unavailable;
     }
     final json = authJsonObject(utf8.decode(bytes));
@@ -756,7 +747,8 @@ class ReadGrants implements ProofAuthority {
   Future<void> refuse(ProofCredential credential, AuthStatus status,
       Duration? retryAfter) async {
     if (retryAfter != null) {
-      _wait[credential.audience] = _now() + retryAfter.inSeconds + 1;
+      _wait[credential.audience] =
+          (until: _now() + retryAfter.inSeconds + 1, status: status);
     } else {
       await expired(credential);
     }

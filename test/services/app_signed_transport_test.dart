@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -312,6 +313,134 @@ void main() {
   tearDown(ServerConfig.useLive);
 
   String operationId(int seed) => authBase64Url(List.filled(16, seed));
+
+  test('regional read backoff preserves the outage status', () async {
+    var requests = 0;
+    final reads = ReadGrants(
+        platform: AuthPlatform.android,
+        newKey: () => android,
+        now: () => clock,
+        client: MockClient((request) async {
+          requests++;
+          return http.Response('', 503, headers: {'retry-after': '10'});
+        }));
+    final read = PreparedOperation.read(
+        region: 'YOW', path: '/get_repeaters.php', operationId: operationId(1));
+    for (var i = 0; i < 2; i++) {
+      await expectLater(
+          reads.credential(read),
+          throwsA(isA<GrantFailure>().having(
+              (e) => e.status, 'status', AuthStatus.verificationUnavailable)));
+    }
+    expect(requests, 1);
+  });
+
+  test(
+      'regional grant from a previous server selection cannot stall a fresh read',
+      () async {
+    final old = Completer<http.Response>();
+    final started = Completer<void>();
+    var requests = 0;
+    final reads = ReadGrants(
+        platform: AuthPlatform.android,
+        newKey: () => android,
+        now: () => clock,
+        client: MockClient((request) async {
+          if (++requests == 1) {
+            started.complete();
+            return old.future;
+          }
+          return http.Response(
+              jsonEncode({
+                'access_token': authBase64Url(List.filled(32, 5)),
+                'expires_in': 300,
+                'scopes': 'region.read',
+                'audience': ServerConfig.regionUrl('YOW'),
+              }),
+              200);
+        }));
+    PreparedOperation read() => PreparedOperation.read(
+        region: 'YOW', path: '/get_repeaters.php', operationId: operationId(1));
+    final stale = reads.credential(read());
+    await started.future;
+    ServerConfig.useLive();
+    ServerConfig.useDev();
+    final fresh = reads.credential(read());
+    final rejected = expectLater(stale, throwsA(isA<GrantFailure>()));
+    old.complete(http.Response('', 503, headers: {'retry-after': '120'}));
+    expect((await fresh).audience, ServerConfig.regionUrl('YOW'));
+    await rejected;
+    expect(await reads.credential(read()), same(await fresh));
+    expect(requests, 2);
+  });
+
+  for (final read in [false, true]) {
+    test('grant timeout aborts stalled ${read ? "read" : "enrollment"} I/O',
+        () {
+      fakeAsync((async) {
+        var aborted = false;
+        Object? failure;
+        final client = MockClient.streaming((request, body) async {
+          await body.drain<void>();
+          final pending = Completer<http.StreamedResponse>();
+          if (request case http.Abortable(:final abortTrigger?)) {
+            abortTrigger.then((_) {
+              aborted = true;
+              pending.completeError(http.RequestAbortedException(request.url));
+            });
+          }
+          return pending.future;
+        });
+        final exchange = read
+            ? ReadGrants(
+                    platform: AuthPlatform.ios,
+                    client: client,
+                    newKey: () => android)
+                .credential(PreparedOperation.read(
+                    region: 'YOW',
+                    path: '/get_repeaters.php',
+                    operationId: operationId(9)))
+            : EnrollmentClient(ServerConfig.environment, client: client)
+                .exchange(AuthPurpose.renew, '{}');
+        unawaited(exchange.then<void>((_) => fail('unexpected grant'),
+            onError: (Object error) {
+          failure = error;
+        }));
+        async.elapse(const Duration(seconds: 15));
+        expect(failure, isA<TimeoutException>());
+        expect(aborted, isTrue);
+      });
+    });
+
+    test('grant limit cancels oversize ${read ? "read" : "enrollment"} stream',
+        () async {
+      var drained = false;
+      Stream<List<int>> chunks() async* {
+        yield List.filled(read ? 4096 : 16384, 32);
+        yield [32];
+        drained = true;
+        yield [32];
+      }
+
+      final client = MockClient.streaming((_, body) async {
+        await body.drain<void>();
+        return http.StreamedResponse(chunks(), 200);
+      });
+      final exchange = read
+          ? ReadGrants(
+                  platform: AuthPlatform.ios,
+                  client: client,
+                  newKey: () => android)
+              .credential(PreparedOperation.read(
+                  region: 'YOW',
+                  path: '/get_repeaters.php',
+                  operationId: operationId(9)))
+          : EnrollmentClient(ServerConfig.environment, client: client)
+              .exchange(AuthPurpose.renew, '{}');
+      await expectLater(exchange, throwsA(unavailable));
+      expect(drained, isFalse);
+    });
+  }
 
   PreparedOperation wardrive([int seed = 3]) => PreparedOperation.json(
           audience: main,
