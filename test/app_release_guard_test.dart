@@ -539,6 +539,22 @@ void main() {
       }
     });
 
+    test('dry runs show the registration targets without running a hook', () {
+      final bed = _Bed(_buildFiles);
+      addTearDown(bed.dispose);
+      const hook = 'home/.config/meshmapper/register-release';
+      bed.write(hook, '#!/bin/sh\ntouch called\n');
+      bed.run('chmod', ['+x', hook]);
+      for (final type in ['dev', 'beta', 'prod', 'stable']) {
+        final result = bed.run('bash',
+            ['Build.sh', '--type', type, '--version', '1.5.0', '--dry-run']);
+        expect(result.exitCode, 0, reason: _out(result));
+        final targets = type == 'dev' ? 'dev' : 'dev live';
+        expect(_out(result), contains('Registration targets: $targets\n'));
+        expect(File('${bed.path}/called').existsSync(), isFalse);
+      }
+    });
+
     test('only a complete rebuild replaces the released files', () {
       final bed = _Bed(_buildFiles);
       addTearDown(bed.dispose);
@@ -556,6 +572,8 @@ if sys.argv[1] == 'record':
     for arg in ['--apk', '--aab', '--ipa']:
         assert pathlib.Path(sys.argv[sys.argv.index(arg) + 1]).read_text() == 'replacement'
     pathlib.Path(sys.argv[sys.argv.index('--out') + 1]).write_text('new record')
+    if '--dev-out' in sys.argv:
+        pathlib.Path(sys.argv[sys.argv.index('--dev-out') + 1]).write_text('dev copy')
 ''');
       final fake = File('${bed.path}/bin/flutter');
       fake.writeAsStringSync(fake.readAsStringSync().replaceFirst(
@@ -590,6 +608,38 @@ if sys.argv[1] == 'record':
             key == 'RELEASE_RECORD' ? 'new record' : 'replacement');
       }
       expect(File('${bed.path}/.build_version').readAsStringSync(), '1.5.0\n');
+      expect(_out(success), contains('Registration skipped'));
+
+      const hook = 'home/.config/meshmapper/register-release';
+      bed.write(hook, r'''#!/bin/sh
+set -eu
+test "$#" = 1
+test -z "${SIGNING_STORE_PASSWORD:-}${ASC_KEY_ID:-}${MESHMAPPER_API_KEY:-}"
+test -s "$1"
+test -s .last_build
+grep -q '^RELEASE_TYPE=beta$' .last_build
+test -s "$(dirname "$1")/dev/$(basename "$1")"
+echo "$1" >> calls
+exit 9
+''');
+      bed.run('chmod', ['+x', hook]);
+      final pending = bed.run(
+          'bash', ['Build.sh', '--type', 'beta', '--version', '1.5.0'],
+          extra: {'ASC_KEY_ID': 'private-test-value'});
+      expect(pending.exitCode, isNot(0));
+      expect(_out(pending), contains('--register-only'));
+      final calls = File('${bed.path}/calls');
+      final record = calls.readAsLinesSync().single;
+      bed.write(hook, '#!/bin/sh\necho "\$1" >> calls\n');
+      final retry = bed.run('bash', ['Build.sh', '--register-only', record],
+          extra: {'SIGNING_STORE_PASSWORD': '', 'JDK21_HOME': '/missing'});
+      expect(retry.exitCode, 0, reason: _out(retry));
+      expect(calls.readAsLinesSync(), [record, record]);
+      expect(
+          bed.run('bash',
+              ['Build.sh', '--register-only', record, '--dry-run']).exitCode,
+          isNot(0));
+      expect(calls.readAsLinesSync(), hasLength(2));
     });
 
     test('failed releases preserve the last successful version and metadata',

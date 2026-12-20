@@ -119,7 +119,9 @@ never runs the walk, so a pass there says nothing about a phone.
 ./Build.sh
 
 # Non-interactive (signing passwords from ~/.meshmapper_release.env or env vars)
-./Build.sh --type prod --version 1.3.1                # stable channel, or --type dev for beta
+./Build.sh --type dev --version 1.3.1                 # Dev only
+./Build.sh --type beta --version 1.3.1                # beta on Dev and production
+./Build.sh --type prod --version 1.3.1                # stable on Dev and production
 ./Build.sh --type prod --version 1.3.1 --dry-run      # print resolved plan and build commands, build nothing
 
 # Upload the built iOS archive to App Store Connect (needs ASC API key, see upload_ios.sh)
@@ -218,9 +220,48 @@ store build ID: versionCode and CFBundleVersion) are separate lines in
 `.last_build`. They start equal; the release tools read the store ID from
 `NATIVE_BUILD` (`EPOCH` in older files) and the server reads the epoch.
 
-The server admits a signed build only through its reviewed release mapping
-(Server `bin/app_release_import.php releases FILE`). Write that file once the
-store registration and delivery certificates are confirmed:
+#### Automatic registration
+
+| Build option | Channel | Registration targets |
+| --- | --- | --- |
+| `--type dev` | Beta | Dev only |
+| `--type beta` | Beta | Dev and production |
+| `--type prod` or `--type stable` | Stable | Dev and production |
+
+Dev builds use the beta channel for TestFlight compatibility. The build type
+determines which registries receive them. Beta and stable builds write paired
+records from one scan. The production record is in the records folder and the
+Dev copy is in its `dev/` subdirectory. A Dev-only build writes just the
+primary record with environment `dev`.
+
+Registration is optional on a developer machine. To enable it, the release
+operator installs a private executable at `~/.config/meshmapper/register-release`.
+Keep this executable, its authentication and its trusted signer settings
+outside the checkout. After all builds and scans succeed and the output
+files and metadata are saved, the script calls the executable once with the
+absolute path of the primary record. It runs from the app checkout with only
+`HOME`, a system `PATH` and `SSH_AUTH_SOCK`. A dry run never calls it.
+
+The executable should validate the build type, paired records, actual files
+and approved signers, then register and verify the expected identities in
+each target. Use a separate manifest for each environment. Include the Play
+app signing fingerprint for Play distribution. Return zero only after all
+requested registrations are verified. Repeated imports must preserve
+withdrawals and reject conflicts. Registration does not upload to a store,
+change minimum versions or modify installation access.
+
+Without the executable the build reports a skipped registration. On hook
+failure the script exits nonzero and prints a retry command. Run
+`./Build.sh --register-only "/absolute/path/to/primary.release.json"`
+while the original artifacts are still in place. This skips the build,
+signing prompts and release environment file. Use a new build if the
+artifacts have changed.
+
+#### Manual registration
+
+The server admits a signed build through its reviewed release mapping
+(`bin/app_release_import.php releases FILE`). Once the delivery certificates
+are confirmed, generate the manifest for the matching environment.
 
 ```bash
 python3 tool/check_app_artifacts.py manifest --environment live \

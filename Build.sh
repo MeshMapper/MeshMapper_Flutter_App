@@ -20,27 +20,53 @@ cd "$SCRIPT_DIR"
 # store builds and CI never drift onto different SDKs.
 REQUIRED_FLUTTER_VERSION="3.47.5"
 
-# CLI flags for scripted use: ./Build.sh [--type dev|prod] [--version X.Y.Z] [--dry-run]
-# With no flags the script behaves exactly as before (interactive prompts).
+# Optional operator-owned integration. Keep deployment settings out of the
+# checkout and never forward the signing environment to the registration step.
+REGISTER_HOOK="$HOME/.config/meshmapper/register-release"
+register_release() {
+    if [ ! -x "$REGISTER_HOOK" ] || [ ! -f "$REGISTER_HOOK" ] || [ ! -s "$1" ]; then
+        echo "Registration requires an executable local hook and a saved record." >&2
+        return 1
+    fi
+    if ! /usr/bin/env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+            SSH_AUTH_SOCK="${SSH_AUTH_SOCK:-}" "$REGISTER_HOOK" "$1"; then
+        echo "Registration incomplete. Retry without rebuilding:" >&2
+        printf '  ./Build.sh --register-only %q\n' "$1" >&2
+        return 1
+    fi
+}
+
+if [ "${1:-}" = "--register-only" ]; then
+    if [ "$#" -ne 2 ]; then
+        echo "Usage: ./Build.sh --register-only RECORD" >&2
+        exit 2
+    fi
+    register_release "$2"
+    exit 0
+fi
+
 CLI_TYPE=""
 CLI_VERSION=""
 DRY_RUN=0
 while [ $# -gt 0 ]; do
     case "$1" in
-        --type)    CLI_TYPE="$2"; shift 2 ;;
-        --version) CLI_VERSION="$2"; shift 2 ;;
+        --type|--version)
+            if [ "$#" -lt 2 ] || [ -z "$2" ]; then echo "Missing value for $1" >&2; exit 2; fi
+            if [ "$1" = "--type" ]; then CLI_TYPE="$2"; else CLI_VERSION="$2"; fi
+            shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
         *)
             echo "Error: Unknown argument: $1"
-            echo "Usage: ./Build.sh [--type dev|prod] [--version X.Y.Z] [--dry-run]"
+            echo "Usage: ./Build.sh [--type dev|beta|prod] [--version X.Y.Z] [--dry-run]"
             exit 1
             ;;
     esac
 done
-if [ -n "$CLI_TYPE" ] && [ "$CLI_TYPE" != "dev" ] && [ "$CLI_TYPE" != "prod" ]; then
-    echo "Error: --type must be 'dev' or 'prod'"
-    exit 1
-fi
+case "$CLI_TYPE" in
+    stable) CLI_TYPE=prod ;;
+    dev|beta|prod|"") ;;
+    *) echo "Error: --type must be dev, beta, prod or stable"; exit 1 ;;
+esac
 if [ "$DRY_RUN" = "1" ] && { [ -z "$CLI_TYPE" ] || [ -z "$CLI_VERSION" ]; }; then
     echo "Error: --dry-run requires --type and --version"
     exit 1
@@ -168,77 +194,55 @@ fi
 EPOCH=$(date +%s)
 NATIVE_BUILD="$EPOCH"
 
-# Release type - from --type flag, or prompt
-if [ -n "$CLI_TYPE" ]; then
-    if [ "$CLI_TYPE" = "prod" ]; then RELEASE_TYPE="2"; else RELEASE_TYPE="1"; fi
-else
-    echo ""
+# Keep the existing numeric choices for interactive builds.
+RELEASE_TYPE="$CLI_TYPE"
+if [ -z "$RELEASE_TYPE" ]; then
     echo "Release type?"
-    echo "  1) Dev  (APP-<epoch>)"
-    echo "  2) Production  (APP-x.y.z)"
-    echo ""
-    read -p "Select [1]: " RELEASE_TYPE
-    RELEASE_TYPE=${RELEASE_TYPE:-1}
+    echo "  1) Dev     (Dev only)"
+    echo "  2) Stable  (Dev and production)"
+    echo "  3) Beta    (Dev and production)"
+    read -p "Select [1]: " selection
+    case "${selection:-1}" in
+        1) RELEASE_TYPE=dev ;;
+        2) RELEASE_TYPE=prod ;;
+        3) RELEASE_TYPE=beta ;;
+        *) echo "Invalid release type"; exit 1 ;;
+    esac
 fi
 
-if [ "$RELEASE_TYPE" = "2" ]; then
-    # Production build - version from --version flag, or prompt
-    if [ -n "$CLI_VERSION" ]; then
-        VERSION_NUMBER="$CLI_VERSION"
-        require_valid_version "$VERSION_NUMBER"
-    else
-        while true; do
-            read -p "Enter version [$LAST_VERSION]: " VERSION_NUMBER
-            VERSION_NUMBER=${VERSION_NUMBER:-$LAST_VERSION}
-
-            # Validate semver format
-            if ! valid_version "$VERSION_NUMBER"; then
-                echo "Error: Version must be in X.Y.Z format (e.g. 1.0.0)"
-                continue
-            fi
-
-            # Validate >= last version
-            if ! version_gte "$VERSION_NUMBER" "$LAST_VERSION"; then
-                echo "Error: Version must be >= $LAST_VERSION"
-                continue
-            fi
-
-            break
-        done
-    fi
-
-    APP_VERSION="APP-$VERSION_NUMBER"
-    FILE_TAG="$VERSION_NUMBER"
-    CHANNEL="stable"
+if [ -n "$CLI_VERSION" ]; then
+    VERSION_NUMBER="$CLI_VERSION"
+    require_valid_version "$VERSION_NUMBER"
 else
-    # Dev build - target version from --version flag, or prompt
-    if [ -n "$CLI_VERSION" ]; then
-        VERSION_NUMBER="$CLI_VERSION"
-        require_valid_version "$VERSION_NUMBER"
-    else
-        while true; do
-            read -p "Enter target version [$LAST_VERSION]: " VERSION_NUMBER
-            VERSION_NUMBER=${VERSION_NUMBER:-$LAST_VERSION}
-
-            # Validate semver format
-            if ! valid_version "$VERSION_NUMBER"; then
-                echo "Error: Version must be in X.Y.Z format (e.g. 1.0.0)"
-                continue
-            fi
-
-            # Validate >= last version
-            if ! version_gte "$VERSION_NUMBER" "$LAST_VERSION"; then
-                echo "Error: Version must be >= $LAST_VERSION"
-                continue
-            fi
-
+    while true; do
+        read -p "Enter version [$LAST_VERSION]: " VERSION_NUMBER
+        VERSION_NUMBER=${VERSION_NUMBER:-$LAST_VERSION}
+        if ! valid_version "$VERSION_NUMBER"; then
+            echo "Error: Version must be in X.Y.Z format (e.g. 1.0.0)"
+        elif ! version_gte "$VERSION_NUMBER" "$LAST_VERSION"; then
+            echo "Error: Version must be >= $LAST_VERSION"
+        else
             break
-        done
-    fi
+        fi
+    done
+fi
 
-    APP_VERSION="APP-$EPOCH"
+# Dev and Beta both use the TestFlight-compatible beta channel. Only the
+# explicit Beta and Stable choices produce a production registration.
+if [ "$RELEASE_TYPE" = prod ]; then
+    FILE_TAG="$VERSION_NUMBER"
+    CHANNEL=stable
+else
     FILE_TAG="$EPOCH"
-    CHANNEL="beta"
+    CHANNEL=beta
+fi
+APP_VERSION="APP-$FILE_TAG"
+if [ "$RELEASE_TYPE" = dev ]; then
+    RECORD_ENV=dev
+    TARGETS=dev
+else
+    RECORD_ENV=live
+    TARGETS="dev live"
 fi
 
 # Output directories
@@ -285,7 +289,9 @@ if [ "$DRY_RUN" = "1" ]; then
     echo ""
     echo "============================================"
     echo "DRY RUN - nothing will be built"
-    echo "Release type: $([ "$RELEASE_TYPE" = "2" ] && echo Production || echo Dev)"
+    echo "Release type: $RELEASE_TYPE"
+    echo "Registration targets: $TARGETS"
+    if [ ! -x "$REGISTER_HOOK" ]; then echo "Registration skipped (no local hook)"; fi
     echo "Version: $APP_VERSION"
     echo "Build name: $VERSION_NUMBER"
     echo "Channel: $CHANNEL"
@@ -375,6 +381,12 @@ STAGED_AAB="$STAGE/${AAB_PATH##*/}"
 STAGED_IPA="$STAGE/${IPA_PATH##*/}"
 STAGED_RECORD="$STAGE/${RECORD_PATH##*/}"
 
+EXTRA_RECORD=()
+if [ "$RECORD_ENV" = live ]; then
+    mkdir -p "$RECORD_DIR/dev" "$STAGE/dev"
+    EXTRA_RECORD=(--dev-out "$STAGE/dev/${RECORD_PATH##*/}")
+fi
+
 # Build Android APK
 echo "[1/3] Building Android APK..."
 flutter build apk "${BUILD_FLAGS[@]}"
@@ -405,6 +417,7 @@ echo ""
 # confirmed later, when the manifest for the server is written (DEVELOPMENT.md
 # "Release records").
 "${CHECK[@]}" record --channel "$CHANNEL" --version "$VERSION_NUMBER" --epoch "$EPOCH" \
+    --environment "$RECORD_ENV" --build-type "$RELEASE_TYPE" "${EXTRA_RECORD[@]}" \
     --native-build "$NATIVE_BUILD" --ios-team "$IOS_TEAM" \
     --git-commit "$(git rev-parse HEAD 2>/dev/null || echo unknown)" \
     ${MESHMAPPER_SCAN_SECRETS_FILE:+--secrets-file "$MESHMAPPER_SCAN_SECRETS_FILE"} \
@@ -413,6 +426,9 @@ echo ""
 mv -f "$STAGED_APK" "$APK_PATH"
 mv -f "$STAGED_AAB" "$AAB_PATH"
 mv -f "$STAGED_IPA" "$IPA_PATH"
+if [ "$RECORD_ENV" = live ]; then
+    mv -f "$STAGE/dev/${RECORD_PATH##*/}" "$RECORD_DIR/dev/"
+fi
 mv -f "$STAGED_RECORD" "$RECORD_PATH"
 echo ""
 
@@ -431,7 +447,7 @@ echo "============================================"
 # Record build metadata for the release flow (gitignored; only written on full success)
 LAST_BUILD_FILE="$SCRIPT_DIR/.last_build"
 {
-    echo "RELEASE_TYPE=$([ "$RELEASE_TYPE" = "2" ] && echo prod || echo dev)"
+    echo "RELEASE_TYPE=$RELEASE_TYPE"
     echo "CHANNEL=$CHANNEL"
     echo "VERSION_NUMBER=$VERSION_NUMBER"
     echo "EPOCH=$EPOCH"
@@ -448,3 +464,10 @@ LAST_BUILD_FILE="$SCRIPT_DIR/.last_build"
 } > "$LAST_BUILD_FILE"
 # Only a completed release advances the default and minimum for the next run.
 echo "$VERSION_NUMBER" > "$VERSION_FILE"
+
+if [ -e "$REGISTER_HOOK" ] || [ -L "$REGISTER_HOOK" ]; then
+    echo "Registration targets: $TARGETS"
+    register_release "$RECORD_PATH"
+else
+    echo "Registration skipped (no local hook)."
+fi

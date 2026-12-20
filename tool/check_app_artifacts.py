@@ -559,6 +559,13 @@ def cmd_record(args) -> int:
     if not (args.apk or args.aab or args.ipa):
         raise ToolError('Name at least one of --apk, --aab or --ipa')
     channel = args.channel
+    if args.build_type:
+        expected = {'dev': ('beta', 'dev', False), 'beta': ('beta', 'live', True),
+                    'prod': ('stable', 'live', True)}
+        if (channel, args.environment, bool(args.dev_out)) != expected[args.build_type]:
+            raise ToolError('Channel, environment and output files must match the build type')
+    if args.dev_out and (not args.build_type or os.path.realpath(args.dev_out) == os.path.realpath(args.out)):
+        raise ToolError('A paired release needs a build type and distinct output files')
     if args.ipa and channel not in CHANNELS['ios']:
         raise ToolError(f'iOS has no {channel} channel')
     secrets = read_secrets(args.secrets_file)
@@ -575,9 +582,14 @@ def cmd_record(args) -> int:
         'artifacts': [artifact_entry(kind, path, args.native_build, args.ios_team, secrets)
                       for kind, path in (('apk', args.apk), ('aab', args.aab), ('ipa', args.ipa)) if path],
     }
-    with open(args.out, 'w', encoding='utf-8') as fh:
-        json.dump(record, fh, indent=2, sort_keys=True)
-        fh.write('\n')
+    if args.build_type:
+        record['build_type'] = args.build_type
+    # Both registries must describe exactly the same artifact bytes.
+    for path, environment in ((args.out, args.environment), (args.dev_out, 'dev')):
+        if path:
+            with open(path, 'w', encoding='utf-8') as fh:
+                json.dump(dict(record, environment=environment), fh, indent=2, sort_keys=True)
+                fh.write('\n')
     failed = [a['file'] for a in record['artifacts'] if a['scan'] != 'pass']
     print(f'Release record: {args.out}')
     for artifact in record['artifacts']:
@@ -971,6 +983,33 @@ def self_test() -> int:
                         '--native-build', '1797000001', '--ios-team', 'ABCDE12345', '--apk', clean,
                         '--aab', aab, '--ipa', ipa, '--secrets-file', secrets, '--synthetic', '--out', record)
         check('record succeeds', code == 0)
+        for build_type in ('dev', 'beta', 'prod'):
+            paired = build_type != 'dev'
+            output = path(f'{build_type}-build.json')
+            copy = path(f'{build_type}-dev.json')
+            options = ['--build-type', build_type, '--environment', 'live' if paired else 'dev',
+                       '--channel', 'stable' if build_type == 'prod' else 'beta',
+                       '--version', '1.5.0', '--epoch', '1797000001', '--native-build', '1797000001',
+                       '--ios-team', 'ABCDE12345', '--apk', clean, '--ipa', ipa, '--synthetic', '--out', output]
+            code, out = run('record', *options, *(['--dev-out', copy] if paired else []))
+            check(f'{build_type} registration record', code == 0)
+            if code == 0:
+                with open(output, encoding='utf-8') as fh:
+                    primary = json.load(fh)
+                check('record keeps the build type', primary.get('build_type') == build_type)
+                if paired:
+                    with open(copy, encoding='utf-8') as fh:
+                        check('paired records match except for environment',
+                              json.load(fh) == dict(primary, environment='dev') and primary['environment'] == 'live')
+                else:
+                    check('a dev build produces only a dev record',
+                          primary['environment'] == 'dev' and not os.path.exists(copy))
+            if not paired:
+                code, out = run('record', *options, '--environment', 'live')
+                check('dev cannot target production', code == 2 and 'build type' in out)
+            else:
+                code, out = run('record', *options)
+                check('both records are required', code == 2 and 'build type' in out)
         unsigned_bundle = _zip(path('unsigned.aab'), {'base/manifest/AndroidManifest.xml': b'x',
                                                        'base/lib/arm64-v8a/libapp.so': official_code})
         code, out = run('record', '--channel', 'beta', '--version', '1.5.0', '--epoch', '1797000001',
@@ -1088,6 +1127,8 @@ def build_parser() -> argparse.ArgumentParser:
     pj.set_defaults(handler=cmd_project)
 
     rc = sub.add_parser('record', help='write the release record of one build')
+    rc.add_argument('--build-type', choices=['dev', 'beta', 'prod'])
+    rc.add_argument('--dev-out', help='paired Dev record for beta and production builds')
     rc.add_argument('--channel', required=True, choices=['stable', 'beta', 'dev'])
     rc.add_argument('--version', required=True, help='stable version X.Y.Z (the build name)')
     rc.add_argument('--epoch', required=True, help='API epoch, Unix seconds')
