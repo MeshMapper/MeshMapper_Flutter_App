@@ -243,6 +243,9 @@ class MappingAuthorization {
           session != null && !ended && _sessions[session] != owner) {
         throw unavailable;
       }
+      final recovered = !ended && scope == AuthScope.mapping
+          ? auth.onMappingRecovery(grant)
+          : null;
       final http.Response response;
       // The phone's time as the proof of this attempt carries it.
       final sentAt = auth.nowSeconds;
@@ -272,6 +275,7 @@ class MappingAuthorization {
       if (response.statusCode == 200) {
         if (result.containsKey('wire_key')) throw invalidProof;
         if (!ended) _accepted = (grant, _elapsed());
+        if (result['success'] == true) recovered?.call();
         if (route == 'auth' && result['success'] == true) {
           if (session != null) {
             _sessions.remove(session);

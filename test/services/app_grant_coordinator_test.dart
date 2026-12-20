@@ -4420,6 +4420,48 @@ void main() {
       expect(api.sessionId, isNull);
     });
   }
+  for (final code in [503, 429]) {
+    test('a recovered mapping request clears the stale $code notice', () async {
+      var attempts = 0;
+      final mapping = MappingAuthorization(() => coordinator,
+          send: (_, __, ___, ____) async => ++attempts == 1
+              ? http.Response('', code, headers: {'retry-after': '5'})
+              : reply({'success': true}));
+      final grant = await require();
+      await expectLater(mapping.post('wardrive', {}), failed);
+      expect(coordinator.status, code == 503
+          ? AuthStatus.verificationUnavailable
+          : AuthStatus.rateLimited);
+      expect(coordinator.retryAfter, isNotNull);
+      time += 10;
+      expect((await mapping.post('wardrive', {})).statusCode, 200);
+      expect(coordinator.status, isNull);
+      expect(coordinator.owns(grant), true);
+    });
+  }
+
+  test('a delayed success cannot dismiss a newer outage or revocation', () async {
+    final grant = await require();
+    Future<void> outage() => coordinator.handleStatus(
+        AuthStatus.verificationUnavailable,
+        forGrant: grant,
+        retryAfter: const Duration(seconds: 5));
+    await outage();
+    time += 10;
+    final late = coordinator.onMappingRecovery(grant)!;
+    await outage();
+    late();
+    expect(coordinator.retryAfter, isNotNull);
+    time += 10;
+    late();
+    expect(coordinator.status, AuthStatus.verificationUnavailable);
+    final beforeBlock = coordinator.onMappingRecovery(grant)!;
+    await coordinator.handleStatus(AuthStatus.installRevoked, forGrant: grant);
+    beforeBlock();
+    expect(coordinator.status, AuthStatus.installRevoked);
+    expect(coordinator.owns(grant), false);
+  });
+
   test('lost Apple upgrade refused after restart discards tentative A',
       () async {
     personalBuild = true;

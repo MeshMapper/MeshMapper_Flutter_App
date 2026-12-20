@@ -88,6 +88,26 @@ class GrantCoordinator extends ChangeNotifier {
   int _busy = 0;
   bool _closed = false;
   AuthStatus? _event;
+  int _noticeRevision = 0;
+
+  /// Only a request started after a transient failure can dismiss its notice.
+  /// Never change the retry deadline, grant or persisted access decision here.
+  void Function()? onMappingRecovery(Grant grant) {
+    final notice = _event;
+    if (notice == null || !_transient(notice) || retryAfter != null) return null;
+    final revision = _noticeRevision;
+    return () {
+      if (revision != _noticeRevision ||
+          _event != notice ||
+          _hold != null ||
+          retryAfter != null ||
+          !usable(grant)) {
+        return;
+      }
+      _event = null;
+      notifyListeners();
+    };
+  }
 
   bool get busy => _busy > 0;
   bool get current =>
@@ -831,6 +851,7 @@ class GrantCoordinator extends ChangeNotifier {
     }
     final failure = GrantFailure(status, retryAfter: retryAfter);
     if (_transient(status)) {
+      _noticeRevision++;
       _event = status;
       notifyListeners();
     } else {
