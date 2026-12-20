@@ -198,6 +198,7 @@ abstract interface class WalkView {
   bool get connected;
   bool get offlineMode;
   bool get txAllowed;
+  bool get listeningOnly;
   bool get portalSignedIn;
   bool get settingsLoaded;
   bool get installationLoaded;
@@ -234,6 +235,8 @@ class _AppView implements WalkView {
   bool get offlineMode => _app.offlineMode;
   @override
   bool get txAllowed => _app.txAllowed;
+  @override
+  bool get listeningOnly => _app.listeningOnly;
   @override
   bool get portalSignedIn => _app.isPortalLoggedIn;
   @override
@@ -480,16 +483,22 @@ Future<void> _lateRetry(Walk w) async {
 }
 
 Future<void> _tagsAndOutage(Walk w) async {
+  // The server permission can remain true after the local deadline.
+  bool transmittingAllowed() => w.view.txAllowed && !w.view.listeningOnly;
+  bool disconnected() => !w.driving;
   await w.until('an open drive that may transmit',
-      () => w.clear && w.driving && w.view.txAllowed);
+      () => w.clear && w.driving && transmittingAllowed());
   final queued = w.view.queued;
   w.say('Cut cellular and Wi-Fi now. Keep Bluetooth on and keep driving.');
-  await w.until('transmit stopped at the deadline', () => !w.view.txAllowed);
+  await w.until('transmit stopped at the deadline', () => w.view.listeningOnly,
+      never: disconnected);
   await w.until('receive logging continued during the outage',
-      () => w.view.queued > queued);
+      () => w.view.queued > queued && w.view.listeningOnly,
+      never: disconnected);
   w.say('Restore the network within 30 minutes of the outage starting.');
   await w.until('the same drive transmitting again',
-      () => w.clear && w.driving && w.view.txAllowed);
+      () => w.clear && transmittingAllowed(),
+      never: disconnected);
 }
 
 /// The script, in the order a full walk runs it.

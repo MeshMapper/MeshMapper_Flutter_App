@@ -76,6 +76,8 @@ class _Noise implements walk.WalkView {
   @override
   bool get txAllowed => _coin;
   @override
+  bool get listeningOnly => _coin;
+  @override
   bool get portalSignedIn => _coin;
   @override
   bool get settingsLoaded => _coin;
@@ -116,6 +118,8 @@ class _Phone implements walk.WalkView {
   bool offlineMode = false;
   @override
   bool txAllowed = true;
+  @override
+  bool listeningOnly = false;
   @override
   bool portalSignedIn = false;
   @override
@@ -282,6 +286,28 @@ void main() {
         onTick?.call(clock.inSeconds);
       }, elapsed: () => clock, log: lines.add);
     }
+
+    test('a local deadline pauses TX despite the earlier server permission', () async {
+      final phone = _Phone();
+      final result = await walk.outcomeOf(
+          walk.stages.firstWhere((s) => s.id == 'tags_and_outage'),
+          observer(phone, [], onTick: (t) {
+            phone.listeningOnly = t >= 3 && t < 8;
+            if (t == 5) phone.queued++;
+          }));
+      expect(result, 'pass');
+    });
+
+    test('a disconnect cannot stand in for a transmit deadline', () async {
+      final phone = _Phone();
+      final result = await walk.outcomeOf(
+          walk.stages.firstWhere((s) => s.id == 'tags_and_outage'),
+          observer(phone, [], onTick: (t) {
+            phone.connected = phone.txAllowed = t < 3 || t >= 8;
+            if (t == 5) phone.queued++;
+          }));
+      expect(result, startsWith('FAIL:'));
+    });
 
     test('a cold start restores the saved approval before the first drive',
         () async {
