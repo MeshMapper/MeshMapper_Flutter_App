@@ -4611,6 +4611,52 @@ void main() {
     gate.complete();
     expect(await send, false);
   });
+  testWidgets('revoked drive routes to Account settings and requires reconnect',
+      (tester) async {
+    var posts = 0;
+    final app = (await tester.runAsync(() async {
+      final app = await provider((_, __, ___, ____) async {
+        posts++;
+        return reply({
+          'success': true,
+          'session_id': 'ZZZ-20261217-0001',
+          'zone': {'code': 'ZZZ'},
+          'rx_allowed': true,
+          'tx_allowed': true,
+          'expires_at': time + 300
+        });
+      }, connected: true);
+      expect(await app.authorizeConnection(ServerConfig.revision.value), true);
+      await api.requestAuth(
+          reason: 'connect', publicKey: 'ab' * 32, lat: 0, lon: 0);
+      await coordinator.handleStatus(AuthStatus.installRevoked);
+      return app;
+    }))!;
+    expect(app.listeningOnly, true);
+    await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+        value: app,
+        child: MaterialApp(
+            home: Scaffold(
+                body: Consumer<AppStateProvider>(
+                    builder: (_, state, __) => listeningControls(state))))));
+    expect(find.text('Retry'), findsNothing);
+    expect(find.text('Record RX'), findsNothing);
+    await tester.tap(find.text('Account settings'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AccountSettingsPage), findsOneWidget);
+    expect(find.text('Try again'), findsOneWidget);
+    await tester.runAsync(() async {
+      generation += 2;
+      await coordinator.verifyAgain();
+    });
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Reconnect to start a new drive'), findsOneWidget);
+    expect(find.text('Retry'), findsNothing);
+    expect(find.text('Record RX'), findsNothing);
+    expect(api.driveCurrent, false);
+    expect(posts, 1);
+  });
   for (final cause in ['full', 'second installation']) {
     testWidgets('receive-only admission $cause permits RX recording and Stop',
         (tester) async {

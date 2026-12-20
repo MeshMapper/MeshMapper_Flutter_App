@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../models/repeater.dart';
 import '../providers/app_state_provider.dart';
+import '../screens/settings/account_settings_page.dart';
 import '../services/ping_service.dart';
 import '../services/repeater_admin/manage_target.dart';
 import '../services/repeater_admin/repeater_admin_models.dart';
@@ -135,6 +136,7 @@ class ScopesBadge extends StatelessWidget {
 /// bodies below — a missing field means a button can go stale while idle.
 typedef _ControlsDeps = ({
   bool listeningOnly,
+  ListeningAction listeningAction,
   bool recordingReceiveOnly,
   bool rxAllowed,
   PingValidation pingValidation,
@@ -165,6 +167,7 @@ _ControlsDeps _controlsDepsOf(AppStateProvider s) {
   final targetId = s.targetRepeaterId;
   return (
     listeningOnly: s.listeningOnly,
+    listeningAction: s.listeningAction,
     recordingReceiveOnly: s.recordingReceiveOnly,
     rxAllowed: s.rxAllowed,
     pingValidation: s.pingValidation,
@@ -244,6 +247,7 @@ _TargetedDeps _targetedDepsOf(AppStateProvider s) {
 Widget listeningControls(AppStateProvider state) {
   final running = state.autoPingEnabled;
   final recording = state.recordingReceiveOnly;
+  final action = state.listeningAction;
   return Center(
       child: FittedBox(
     fit: BoxFit.scaleDown,
@@ -252,18 +256,34 @@ Widget listeningControls(AppStateProvider state) {
       const SizedBox(width: 8),
       Text(recording ? 'Recording RX' : 'Listening only'),
       const SizedBox(width: 8),
-      if (!running && (state.rxAllowed || recording))
+      if (recording || running)
         TextButton(
-          onPressed: state.toggleReceiveOnly,
-          child: Text(recording ? 'Stop' : 'Record RX'),
-        ),
-      if (!recording)
+          onPressed: recording
+              ? state.toggleReceiveOnly
+              : () => state.toggleAutoPing(state.autoMode),
+          child: const Text('Stop'),
+        )
+      else if (action == ListeningAction.account)
+        Builder(
+          builder: (context) => TextButton(
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                builder: (_) => const AccountSettingsPage())),
+            child: const Text('Account settings'),
+          ),
+        )
+      else if (action == ListeningAction.reconnect)
+        const Text('Reconnect to start a new drive')
+      else ...[
+        if (state.rxAllowed)
+          TextButton(
+            onPressed: state.toggleReceiveOnly,
+            child: const Text('Record RX'),
+          ),
         TextButton(
-          onPressed: running
-              ? () => state.toggleAutoPing(state.autoMode)
-              : state.checkTransmitCapacity,
-          child: Text(running ? 'Stop' : 'Retry'),
+          onPressed: state.checkTransmitCapacity,
+          child: const Text('Retry'),
         ),
+      ],
     ]),
   ));
 }

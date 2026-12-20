@@ -175,6 +175,8 @@ enum AutoMode {
       };
 }
 
+enum ListeningAction { capacity, account, reconnect }
+
 /// Ping type for the top-heard overlay dots
 enum OverlayPingType { tx, disc, trace, rx }
 
@@ -2818,6 +2820,16 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
             _hasUploadAccess &&
                 connection?.devicePublicKey?.toLowerCase() ==
                     _apiService.driveRadio));
+  }
+
+  /// A fresh grant cannot resume a drive owned by an earlier authorization.
+  ListeningAction get listeningAction {
+    if (!listeningOnly || (_hasUploadAccess && _apiService.driveCurrent)) {
+      return ListeningAction.capacity;
+    }
+    return grants?.status != null
+        ? ListeningAction.account
+        : ListeningAction.reconnect;
   }
 
   Future<void> checkTransmitCapacity() async {
