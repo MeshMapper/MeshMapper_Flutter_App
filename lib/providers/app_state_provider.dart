@@ -35,6 +35,7 @@ import '../services/app_auth/grant_coordinator.dart';
 import '../services/app_auth/mapping_authorization.dart';
 import '../services/app_auth/drive_deadline.dart';
 import '../services/app_auth/models.dart';
+import '../services/app_auth/native_keys.dart' show NativeKeys;
 import '../services/app_auth/recording_manifest.dart';
 import '../services/app_auth/recording_upload.dart';
 import '../services/app_auth/signed_transport.dart';
@@ -5745,9 +5746,17 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// falls back to the store listing for the platform.
   Future<AppUpdateRequirement> _buildAppUpdateRequirement(
       String errorMessage, String? serverMessage) async {
+    // Prefer the current distributor over a missing or stale iOS receipt.
     String? installerStore;
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
+      installerStore = switch (await const NativeKeys().appleDistribution()) {
+        'testflight' => 'com.apple.testflight',
+        'app_store' => 'com.apple',
+        _ => null,
+      };
+    }
     try {
-      installerStore =
+      installerStore ??=
           await installerStoreReader().timeout(const Duration(seconds: 2));
     } catch (e) {
       debugWarn('[APP] Could not read installer store: $e');

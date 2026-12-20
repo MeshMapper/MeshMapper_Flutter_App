@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -4534,6 +4535,31 @@ void main() {
     app.installerStoreReader = () async => 'com.android.vending';
     addTearDown(app.dispose);
     return app;
+  }
+
+  for (final (source, receipt, expected) in [
+    ('testflight', null, StoreLinks.testFlight),
+    ('app_store', 'com.apple.testflight', StoreLinks.appStore),
+    (null, 'com.apple.testflight', StoreLinks.testFlight),
+  ]) {
+    test('iOS update uses distributor $source with receipt $receipt', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      platform = AuthPlatform.ios;
+      distribution = source;
+      await restart();
+      final app = await provider((_, __, ___, ____) async =>
+          denial(AuthStatus.updateRequired));
+      app.installerStoreReader = () async => receipt;
+      StoreLink? shown;
+      app.verificationPrompt = (failure, allowOffline, link) async {
+        shown = link;
+        return null;
+      };
+      expect(await app.authorizeConnection(ServerConfig.revision.value), true);
+      await app.createAuthCallback()();
+      expect(shown, expected);
+    });
   }
 
   test('provider ends reconnect after cancelling the parked final counter',
