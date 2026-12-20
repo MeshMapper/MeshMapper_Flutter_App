@@ -12,8 +12,16 @@ import '../utils/debug_logger_io.dart';
 /// Audio service for playing sound notifications
 /// Plays sounds when TX pings are sent and RX packets are received
 class AudioService {
-  AudioService({SoundNotificationService? notifications})
-      : _notifications = notifications ?? SoundNotificationService();
+  AudioService(
+      {SoundNotificationService? notifications,
+      AudioSession? session,
+      AudioPlayer Function()? createPlayer})
+      : _session = session,
+        _createPlayer = createPlayer ?? AudioPlayer.new,
+        _notifications = notifications ?? SoundNotificationService();
+
+  final AudioSession? _session;
+  final AudioPlayer Function() _createPlayer;
 
   final SoundNotificationService _notifications;
   static const String _prefsBoxName = 'audio_preferences';
@@ -31,6 +39,10 @@ class AudioService {
   AudioPlayer? _txPlayer;
   AudioPlayer? _rxPlayer;
   bool _initialized = false;
+  bool _disposed = false;
+  Future<void>? _initializing;
+  int _activeSounds = 0;
+  bool _focusRequested = false;
   bool _enabled = false; // Disabled by default, remembered once user changes it
   bool _txEnabled =
       true; // TX sound sub-toggle (only matters when master is on)
@@ -51,9 +63,13 @@ class AudioService {
   bool get isRxEnabled => _rxEnabled;
 
   /// Initialize the audio service and pre-load sounds
-  Future<void> initialize() async {
-    if (_initialized) return;
+  Future<void> initialize() {
+    if (_initialized || _disposed) return Future.value();
+    return _initializing ??=
+        _initialize().whenComplete(() => _initializing = null);
+  }
 
+  Future<void> _initialize() async {
     try {
       debugLog('[AUDIO] Initializing audio service');
 
@@ -62,7 +78,7 @@ class AudioService {
 
       // Configure audio session for notification mixing (play over music)
       try {
-        final session = await AudioSession.instance;
+        final session = _session ?? await AudioSession.instance;
         await session.configure(
           const AudioSessionConfiguration(
             // iOS: ambient category plays alongside other audio
@@ -90,20 +106,22 @@ class AudioService {
         // Continue initialization - audio will still work, just may interrupt music
       }
 
+      if (_disposed) return;
       // Create audio players
-      _txPlayer = AudioPlayer();
-      _rxPlayer = AudioPlayer();
+      _txPlayer = _createPlayer();
+      _rxPlayer = _createPlayer();
 
       // Pre-load the audio assets for instant playback
       await _txPlayer!.setAsset(_txAsset);
+      if (_disposed) return;
       await _rxPlayer!.setAsset(_rxAsset);
+      if (_disposed) return;
 
       _initialized = true;
       debugLog('[AUDIO] Audio service initialized, enabled=$_enabled');
     } catch (e) {
       debugError('[AUDIO] Failed to initialize audio service: $e');
-      // Don't throw - audio is not critical functionality
-      _initialized = false;
+      await _disposePlayers();
     }
   }
 
@@ -146,7 +164,7 @@ class AudioService {
     }
   }
 
-  /// Open Hive box with timeout and automatic recovery from corruption
+  /// Open failures can be transient. Never erase preferences on a failed read.
   Future<Box<dynamic>?> _openBoxSafely(String boxName) async {
     const timeout = Duration(seconds: 5);
 
@@ -156,29 +174,8 @@ class AudioService {
       final box = await Hive.openBox(boxName).timeout(timeout);
       debugLog('[AUDIO] Hive box "$boxName" opened successfully');
       return box;
-    } on TimeoutException {
-      debugError('[AUDIO] Hive box "$boxName" timed out - attempting recovery');
-      return _attemptRecovery(boxName, timeout);
     } catch (e) {
-      debugError(
-          '[AUDIO] Hive box "$boxName" failed: $e - attempting recovery');
-      return _attemptRecovery(boxName, timeout);
-    }
-  }
-
-  /// Attempt to recover from Hive corruption
-  Future<Box<dynamic>?> _attemptRecovery(
-      String boxName, Duration timeout) async {
-    try {
-      debugLog('[AUDIO] Deleting corrupted box "$boxName"...');
-      await Hive.deleteBoxFromDisk(boxName);
-      debugLog('[AUDIO] Retrying open...');
-      final box = await Hive.openBox(boxName).timeout(timeout);
-      debugLog('[AUDIO] Box "$boxName" opened after recovery');
-      return box;
-    } catch (e) {
-      debugError(
-          '[AUDIO] Recovery failed for "$boxName": $e - operating without persistence');
+      debugError('[AUDIO] Cannot open Hive box "$boxName": $e');
       return null;
     }
   }
@@ -214,10 +211,8 @@ class AudioService {
       await player.seek(Duration.zero);
       await player.play().timeout(const Duration(seconds: 3));
       debugLog('[AUDIO] Played $label sound');
-      _scheduleFocusRelease();
     } on TimeoutException {
       debugWarn('[AUDIO] $label play() timed out — resetting audio session');
-      await player.stop();
       await _resetAudioSession();
     } catch (e) {
       debugError('[AUDIO] Failed to play $label sound: $e');
@@ -229,6 +224,8 @@ class AudioService {
       } catch (reloadError) {
         debugError('[AUDIO] Failed to reload $label player: $reloadError');
       }
+    } finally {
+      _scheduleFocusRelease();
     }
   }
 
@@ -236,9 +233,12 @@ class AudioService {
   /// Cancels any pending focus release to prevent a race where releasing
   /// focus from a previous sound kills the session for the current sound.
   Future<void> _ensureSessionActive() async {
+    _activeSounds++;
+    _focusRequested = true;
     _focusReleaseTimer?.cancel();
     try {
-      final session = await AudioSession.instance;
+      final session = _session ?? await AudioSession.instance;
+      if (_disposed) return;
       await session.setActive(true);
     } catch (e) {
       debugError('[AUDIO] Failed to activate audio session: $e');
@@ -251,20 +251,24 @@ class AudioService {
   /// resets so focus stays active throughout rapid TX→RX sequences.
   /// Critical for Android Auto: eventually releases ducking so car audio resumes.
   void _scheduleFocusRelease() {
+    _activeSounds--;
+    if (_activeSounds > 0 || _disposed) return;
     _focusReleaseTimer?.cancel();
-    _focusReleaseTimer = Timer(_focusReleaseDelay, () async {
-      try {
-        final session = await AudioSession.instance;
-        await session.setActive(false);
-        debugLog('[AUDIO] Audio focus released (debounced)');
-      } catch (e) {
-        debugError('[AUDIO] Failed to release audio focus: $e');
-      }
-    });
+    _focusReleaseTimer = Timer(_focusReleaseDelay, _releaseFocus);
   }
 
-  /// Reset audio session after a play() timeout
-  /// Stops both players, reconfigures the audio session, and reloads assets
+  Future<void> _releaseFocus() async {
+    if (!_focusRequested) return;
+    try {
+      final session = _session ?? await AudioSession.instance;
+      if (!_disposed && _activeSounds > 0) return;
+      _focusRequested = false;
+      await session.setActive(false);
+    } catch (e) {
+      debugError('[AUDIO] Failed to release audio focus: $e');
+    }
+  }
+
   Future<void> _resetAudioSession() async {
     _focusReleaseTimer?.cancel();
     try {
@@ -273,7 +277,7 @@ class AudioService {
       await _rxPlayer?.stop();
 
       // Reconfigure audio session (same config as initialize())
-      final session = await AudioSession.instance;
+      final session = _session ?? await AudioSession.instance;
       await session.configure(
         const AudioSessionConfiguration(
           avAudioSessionCategory: AVAudioSessionCategory.ambient,
@@ -318,13 +322,13 @@ class AudioService {
         }
       }
       debugLog('[AUDIO] Played disconnect alert (triple beep)');
-      _scheduleFocusRelease();
     } on TimeoutException {
       debugWarn('[AUDIO] Alert play() timed out — resetting audio session');
-      await _txPlayer!.stop();
       await _resetAudioSession();
     } catch (e) {
       debugError('[AUDIO] Failed to play alert sound: $e');
+    } finally {
+      _scheduleFocusRelease();
     }
   }
 
@@ -372,13 +376,26 @@ class AudioService {
 
   /// Dispose of audio resources
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
     debugLog('[AUDIO] Disposing audio service');
     _focusReleaseTimer?.cancel();
     _focusReleaseTimer = null;
-    _txPlayer?.dispose();
-    _rxPlayer?.dispose();
+    unawaited(_releaseFocus());
+    unawaited(_disposePlayers());
+  }
+
+  Future<void> _disposePlayers() async {
+    final players = [_txPlayer, _rxPlayer];
     _txPlayer = null;
     _rxPlayer = null;
     _initialized = false;
+    for (final player in players) {
+      try {
+        await player?.dispose();
+      } catch (e) {
+        debugError('[AUDIO] Failed to dispose player: $e');
+      }
+    }
   }
 }
