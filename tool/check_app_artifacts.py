@@ -536,6 +536,8 @@ def artifact_entry(kind: str, path: str, native_build: str, team: str | None, se
             # not the certificate installed phones report.
             entry.update(signer=None, signer_source='play_app_signing',
                          upload_signature='present' if signed else 'absent')
+            if not signed:
+                entry['scan'] = 'fail'
     else:
         plist, signed_team = _ios_identity(path)
         if str(plist.get('CFBundleVersion')) != str(native_build):
@@ -627,6 +629,7 @@ def _confirmations(values: list[str]) -> dict:
 
 def build_manifest(paths: list[str], environment: str, confirm: list[str]) -> tuple[dict, list[str], list[str]]:
     confirmed = _confirmations(confirm)
+    missing = set(confirmed)
     releases: dict[tuple, dict] = {}
     channel_of_artifact: dict[str, str] = {}
     pending, notes = [], []
@@ -637,13 +640,20 @@ def build_manifest(paths: list[str], environment: str, confirm: list[str]) -> tu
         if record.get('environment') != environment:
             raise ToolError(f'{path}: recorded for {record.get("environment")}, not {environment}')
         version, epoch = _version(record.get('version')), _epoch(record.get('epoch'))
-        for artifact in record.get('artifacts') or []:
+        artifacts = record.get('artifacts')
+        if not isinstance(artifacts, list) or not artifacts or not all(isinstance(a, dict) for a in artifacts):
+            raise ToolError(f'{path}: invalid or missing artifacts')
+        for artifact in artifacts:
             kind, platform, channel = artifact.get('kind'), artifact.get('platform'), record.get('channel')
+            if (kind, platform) not in (('apk', 'android'), ('aab', 'android'), ('ipa', 'ios')):
+                raise ToolError(f'{path}: invalid artifact kind or platform')
             if channel not in CHANNELS.get(platform, ()):
                 raise ToolError(f'{path}: {platform} has no {channel} channel')
             if artifact.get('scan') != 'pass':
                 raise ToolError(f"{path}: {artifact.get('file')} did not pass the artifact scan")
             sha = artifact.get('sha256')
+            if not isinstance(sha, str) or not re.fullmatch(r'[0-9a-f]{64}', sha):
+                raise ToolError(f'{path}: invalid {kind} SHA-256')
             if channel_of_artifact.setdefault(sha, channel) != channel:
                 raise ToolError(f"{artifact.get('file')} is recorded for two channels. Build a separate "
                                 'stable release, or register only the exact artifact being promoted.')
@@ -651,7 +661,10 @@ def build_manifest(paths: list[str], environment: str, confirm: list[str]) -> tu
                 pending.append(f"{artifact.get('file')} ({kind}): delivery not confirmed")
                 continue
             signer, publisher = artifact.get('signer'), artifact.get('publisher')
+            missing.discard(kind)
             if kind == 'aab':
+                if artifact.get('upload_signature') != 'present':
+                    raise ToolError(f'{path}: missing bundle upload signature')
                 signer = confirmed['aab']
             if kind == 'ipa' and confirmed['ipa']:
                 if publisher and publisher != confirmed['ipa']:
@@ -666,6 +679,8 @@ def build_manifest(paths: list[str], environment: str, confirm: list[str]) -> tu
             if releases.setdefault(identity, row) != row:
                 raise ToolError(f'{platform} build {row["native_build"]} maps to two releases. One signed '
                                 'build identity needs exactly one channel, version and epoch.')
+    if missing:
+        raise ToolError('No artifact for confirmed delivery: ' + ', '.join(sorted(missing)))
     if not releases:
         raise ToolError('No confirmed release to import')
     rows = [releases[key] for key in sorted(releases)]
@@ -956,6 +971,12 @@ def self_test() -> int:
                         '--native-build', '1797000001', '--ios-team', 'ABCDE12345', '--apk', clean,
                         '--aab', aab, '--ipa', ipa, '--secrets-file', secrets, '--synthetic', '--out', record)
         check('record succeeds', code == 0)
+        unsigned_bundle = _zip(path('unsigned.aab'), {'base/manifest/AndroidManifest.xml': b'x',
+                                                       'base/lib/arm64-v8a/libapp.so': official_code})
+        code, out = run('record', '--channel', 'beta', '--version', '1.5.0', '--epoch', '1797000001',
+                        '--native-build', '1797000001', '--aab', unsigned_bundle,
+                        '--synthetic', '--out', path('unsigned-bundle.json'))
+        check('record refuses an unsigned bundle', code == 1 and 'scan=fail' in out)
         unsigned_ipa = _zip(path('MeshMapper-1797000002.ipa'), {
             app + 'Info.plist': _plist('production', '1797000002'),
             app + 'Frameworks/App.framework/App': official_code, app + 'Runner': unsigned})
@@ -1006,6 +1027,18 @@ def self_test() -> int:
         code, out = run('manifest', '--environment', 'live', '--confirm', 'apk', unchecked)
         check('manifest names a record that checked no values',
               code == 0 and 'no secret values were checked' in out and 'unchecked.json' in out)
+        code, out = run('manifest', '--environment', 'live', '--confirm', 'apk', '--confirm', 'ipa', unchecked)
+        check('a missing confirmed platform stops import', code == 2 and 'ipa' in out)
+        for field, value in (('sha256', None), ('sha256', 'invalid'), ('platform', 'ios')):
+            artifact = dict(unchecked_record['artifacts'][0], **{field: value})
+            with open(path('bad.json'), 'w', encoding='utf-8') as fh:
+                json.dump(dict(unchecked_record, artifacts=[artifact]), fh)
+            code, out = run('manifest', '--environment', 'live', '--confirm', 'apk', path('bad.json'))
+            check(f'invalid {field} {value} stops import', code == 2)
+        with open(path('old-bundle.json'), 'w', encoding='utf-8') as fh:
+            json.dump(dict(beta, artifacts=[dict(kinds['aab'], upload_signature='absent')]), fh)
+        code, out = run('manifest', '--environment', 'live', '--confirm', f'aab={play}', path('old-bundle.json'))
+        check('an old unsigned bundle record stops import', code == 2)
         code, out = run('manifest', '--environment', 'dev', '--confirm', 'apk', record)
         check('another environment is refused', code == 2)
 

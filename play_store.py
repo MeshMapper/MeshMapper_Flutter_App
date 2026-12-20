@@ -249,6 +249,8 @@ def check_release_records(last, track, version_code=None, sha256=None, predates_
             raise PlayError(f'{path} records a test build, never a release.')
         if artifact.get('scan') != 'pass':
             raise PlayError(f'{path}: this bundle did not pass the artifact scan.')
+        if artifact.get('upload_signature') != 'present':
+            raise PlayError(f'{path}: missing bundle upload signature.')
     channels = {record.get('channel') for _, record, _ in covered}
     if track == 'production':
         if differing and not covered:

@@ -89,7 +89,8 @@ def _isolate(test: unittest.TestCase) -> Path:
 
 
 def _write_record(base: Path, channel: str, aab_code: str = '1790000001', aab_sha: str = '0' * 64,
-                  *, synthetic: bool = False, scan: str = 'pass', last_build: bool = False) -> Path:
+                  *, synthetic: bool = False, scan: str = 'pass', last_build: bool = False,
+                  upload_signature: str = 'present') -> Path:
     """A release record in base/records, as Build.sh writes it. With
     last_build, base/.last_build names it as the newest build."""
     record = base / 'records' / f'MeshMapper-{aab_code}-{channel}.release.json'
@@ -97,7 +98,8 @@ def _write_record(base: Path, channel: str, aab_code: str = '1790000001', aab_sh
         'format': 'meshmapper.app-release.v1', 'synthetic': synthetic, 'environment': 'live',
         'channel': channel, 'version': '1.4.1', 'epoch': 1790000000,
         'artifacts': [{'kind': 'aab', 'platform': 'android', 'sha256': aab_sha,
-                       'native_build': aab_code, 'signer': None, 'scan': scan}]}), encoding='utf-8')
+                       'native_build': aab_code, 'signer': None, 'scan': scan,
+                       'upload_signature': upload_signature}]}), encoding='utf-8')
     if last_build:
         (base / '.last_build').write_text(
             f'EPOCH=1790000000\nNATIVE_BUILD={aab_code}\nRELEASE_RECORD={record}\n', encoding='utf-8')
@@ -882,6 +884,7 @@ class ReleaseRecordTest(unittest.TestCase):
 
     def test_a_synthetic_or_failed_record_never_ships(self) -> None:
         for kwargs, track, words in (({'synthetic': True}, 'production', 'test build'),
+                                     ({'upload_signature': 'absent'}, 'production', 'upload signature'),
                                      ({'scan': 'fail'}, 'production', 'artifact scan'),
                                      ({'scan': 'fail'}, 'beta', 'artifact scan')):
             with self.subTest(kwargs=kwargs, track=track):

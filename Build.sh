@@ -96,9 +96,14 @@ version_gte() {
     return 0
 }
 
+# Match the release record validator before comparing components in Bash.
+valid_version() {
+    [[ "$1" =~ ^(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}$ ]]
+}
+
 # Validate a --version value; exits instead of re-prompting (scripted use)
 require_valid_version() {
-    if ! [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    if ! valid_version "$1"; then
         echo "Error: Version must be in X.Y.Z format (e.g. 1.0.0)"
         exit 1
     fi
@@ -151,6 +156,11 @@ else
     echo "No .build_version found, assuming $LAST_VERSION"
 fi
 
+if ! valid_version "$LAST_VERSION"; then
+    echo "Error: $VERSION_FILE must contain a version in X.Y.Z format"
+    exit 1
+fi
+
 # Generate single epoch for all builds. EPOCH is the API epoch in Unix seconds
 # (APP-<epoch> on beta builds); NATIVE_BUILD is the store build ID (Android
 # versionCode, iOS CFBundleVersion). They start equal but are separate values:
@@ -182,7 +192,7 @@ if [ "$RELEASE_TYPE" = "2" ]; then
             VERSION_NUMBER=${VERSION_NUMBER:-$LAST_VERSION}
 
             # Validate semver format
-            if ! [[ "$VERSION_NUMBER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            if ! valid_version "$VERSION_NUMBER"; then
                 echo "Error: Version must be in X.Y.Z format (e.g. 1.0.0)"
                 continue
             fi
@@ -195,11 +205,6 @@ if [ "$RELEASE_TYPE" = "2" ]; then
 
             break
         done
-    fi
-
-    # Update .build_version (skipped on dry run)
-    if [ "$DRY_RUN" != "1" ]; then
-        echo "$VERSION_NUMBER" > "$VERSION_FILE"
     fi
 
     APP_VERSION="APP-$VERSION_NUMBER"
@@ -216,7 +221,7 @@ else
             VERSION_NUMBER=${VERSION_NUMBER:-$LAST_VERSION}
 
             # Validate semver format
-            if ! [[ "$VERSION_NUMBER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            if ! valid_version "$VERSION_NUMBER"; then
                 echo "Error: Version must be in X.Y.Z format (e.g. 1.0.0)"
                 continue
             fi
@@ -229,11 +234,6 @@ else
 
             break
         done
-    fi
-
-    # Update .build_version (skipped on dry run)
-    if [ "$DRY_RUN" != "1" ]; then
-        echo "$VERSION_NUMBER" > "$VERSION_FILE"
     fi
 
     APP_VERSION="APP-$EPOCH"
@@ -324,6 +324,13 @@ echo "Flutter SDK: $FLUTTER_VERSION_LINE ($FLUTTER_BIN)"
 echo "============================================"
 echo ""
 
+# Gradle resolves these from the environment or android/key.properties.
+# A new checkout may have the passwords but no location or alias.
+if [ ! -f android/key.properties ] && { [ -z "${SIGNING_STORE_FILE:-}" ] || [ -z "${SIGNING_KEY_ALIAS:-}" ]; }; then
+    echo "Error: configure android/key.properties or set SIGNING_STORE_FILE and SIGNING_KEY_ALIAS."
+    exit 1
+fi
+
 # Regenerate generated code (Hive adapters). *.g.dart is gitignored, so a
 # stale local copy would otherwise ship and silently drop newer Hive fields.
 echo "[0/3] Regenerating generated code (build_runner)..."
@@ -359,11 +366,20 @@ APK_PATH="$ANDROID_DIR/MeshMapper-$FILE_TAG.apk"
 AAB_PATH="$ANDROID_DIR/MeshMapper-$FILE_TAG.aab"
 IPA_PATH="$IOS_DIR/MeshMapper-$FILE_TAG.ipa"
 
+# Stage the entire set beside the release folders. Rebuilding the same
+# stable version must leave the old files intact if any build or scan fails.
+STAGE="$(mktemp -d "$RECORD_DIR/.build.XXXXXXXX")"
+trap 'rm -rf "$STAGE"' EXIT
+STAGED_APK="$STAGE/${APK_PATH##*/}"
+STAGED_AAB="$STAGE/${AAB_PATH##*/}"
+STAGED_IPA="$STAGE/${IPA_PATH##*/}"
+STAGED_RECORD="$STAGE/${RECORD_PATH##*/}"
+
 # Build Android APK
 echo "[1/3] Building Android APK..."
 flutter build apk "${BUILD_FLAGS[@]}"
 "${CHECK[@]}" scan --official build/app/outputs/flutter-apk/app-release.apk
-cp build/app/outputs/flutter-apk/app-release.apk "$APK_PATH"
+cp build/app/outputs/flutter-apk/app-release.apk "$STAGED_APK"
 echo "✓ Built: MeshMapper-$FILE_TAG.apk"
 echo ""
 
@@ -371,7 +387,7 @@ echo ""
 echo "[2/3] Building Android AAB..."
 flutter build appbundle "${BUILD_FLAGS[@]}"
 "${CHECK[@]}" scan --official build/app/outputs/bundle/release/app-release.aab
-cp build/app/outputs/bundle/release/app-release.aab "$AAB_PATH"
+cp build/app/outputs/bundle/release/app-release.aab "$STAGED_AAB"
 echo "✓ Built: MeshMapper-$FILE_TAG.aab"
 echo ""
 
@@ -380,7 +396,7 @@ echo "[3/3] Building iOS IPA..."
 (cd ios && pod install)
 flutter build ipa "${IPA_FLAGS[@]}"
 "${CHECK[@]}" scan --official build/ios/ipa/mesh_mapper.ipa
-cp build/ios/ipa/mesh_mapper.ipa "$IPA_PATH"
+cp build/ios/ipa/mesh_mapper.ipa "$STAGED_IPA"
 echo "✓ Built: MeshMapper-$FILE_TAG.ipa"
 echo ""
 
@@ -392,7 +408,12 @@ echo ""
     --native-build "$NATIVE_BUILD" --ios-team "$IOS_TEAM" \
     --git-commit "$(git rev-parse HEAD 2>/dev/null || echo unknown)" \
     ${MESHMAPPER_SCAN_SECRETS_FILE:+--secrets-file "$MESHMAPPER_SCAN_SECRETS_FILE"} \
-    --apk "$APK_PATH" --aab "$AAB_PATH" --ipa "$IPA_PATH" --out "$RECORD_PATH"
+    --apk "$STAGED_APK" --aab "$STAGED_AAB" --ipa "$STAGED_IPA" --out "$STAGED_RECORD"
+
+mv -f "$STAGED_APK" "$APK_PATH"
+mv -f "$STAGED_AAB" "$AAB_PATH"
+mv -f "$STAGED_IPA" "$IPA_PATH"
+mv -f "$STAGED_RECORD" "$RECORD_PATH"
 echo ""
 
 echo "============================================"
@@ -425,3 +446,5 @@ LAST_BUILD_FILE="$SCRIPT_DIR/.last_build"
     echo "GIT_COMMIT=$(git rev-parse HEAD 2>/dev/null || echo unknown)"
     echo "BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$LAST_BUILD_FILE"
+# Only a completed release advances the default and minimum for the next run.
+echo "$VERSION_NUMBER" > "$VERSION_FILE"

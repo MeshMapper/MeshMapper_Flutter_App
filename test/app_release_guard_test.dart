@@ -528,6 +528,107 @@ void main() {
           reason: 'the archive is refused before credentials are read');
     });
 
+    test('version preflight matches the release record format', () {
+      final bed = _Bed(_buildFiles);
+      addTearDown(bed.dispose);
+      for (final version in ['2.00.1', '1000000000.1.2']) {
+        final result = bed.run('bash',
+            ['Build.sh', '--type', 'prod', '--version', version, '--dry-run']);
+        expect(result.exitCode, isNot(0), reason: version);
+        expect(_out(result), contains('X.Y.Z'));
+      }
+    });
+
+    test('only a complete rebuild replaces the released files', () {
+      final bed = _Bed(_buildFiles);
+      addTearDown(bed.dispose);
+      const release = 'home/Documents/MeshMapper_Apps/Andriod/MeshMapper-1.5.0';
+      for (final kind in ['apk', 'aab']) {
+        bed.write('$release.$kind', 'original');
+      }
+      bed.write('android/key.properties', '');
+      bed.write('build/app/outputs/flutter-apk/app-release.apk', 'replacement');
+      bed.write(
+          'build/app/outputs/bundle/release/app-release.aab', 'replacement');
+      bed.write('tool/check_app_artifacts.py', '''
+import pathlib, sys
+if sys.argv[1] == 'record':
+    for arg in ['--apk', '--aab', '--ipa']:
+        assert pathlib.Path(sys.argv[sys.argv.index(arg) + 1]).read_text() == 'replacement'
+    pathlib.Path(sys.argv[sys.argv.index('--out') + 1]).write_text('new record')
+''');
+      final fake = File('${bed.path}/bin/flutter');
+      fake.writeAsStringSync(fake.readAsStringSync().replaceFirst(
+          '  *) echo', '  "pub "*|"build "*) exit 0 ;;\n  *) echo'));
+      bed.write(
+          'bin/pod', '#!/bin/sh\necho "synthetic pod failure" >&2\nexit 1\n');
+      bed.run('chmod', ['+x', 'bin/pod']);
+      final result =
+          bed.run('bash', ['Build.sh', '--type', 'prod', '--version', '1.5.0']);
+      expect(result.exitCode, isNot(0));
+      expect(_out(result), contains('synthetic pod failure'));
+      for (final kind in ['apk', 'aab']) {
+        expect(
+            File('${bed.path}/$release.$kind').readAsStringSync(), 'original');
+      }
+      bed.write('bin/pod', '#!/bin/sh\nexit 0\n');
+      bed.write('build/ios/ipa/mesh_mapper.ipa', 'replacement');
+      final success =
+          bed.run('bash', ['Build.sh', '--type', 'prod', '--version', '1.5.0']);
+      expect(success.exitCode, 0, reason: _out(success));
+      final metadata = File('${bed.path}/.last_build').readAsLinesSync();
+      for (final key in [
+        'APK_PATH',
+        'AAB_PATH',
+        'IPA_PATH',
+        'RELEASE_RECORD'
+      ]) {
+        final path = metadata
+            .singleWhere((line) => line.startsWith('$key='))
+            .substring(key.length + 1);
+        expect(File(path).readAsStringSync(),
+            key == 'RELEASE_RECORD' ? 'new record' : 'replacement');
+      }
+      expect(File('${bed.path}/.build_version').readAsStringSync(), '1.5.0\n');
+    });
+
+    test('failed releases preserve the last successful version and metadata',
+        () {
+      final bed = _Bed(_buildFiles);
+      addTearDown(bed.dispose);
+      bed.write('.build_version', '1.4.3\n');
+      bed.write('.last_build', 'VERSION_NUMBER=1.4.3\n');
+      for (final type in ['dev', 'prod']) {
+        final result = bed.run('bash', [
+          'Build.sh',
+          '--type',
+          type,
+          '--version',
+          '1.5.0'
+        ], extra: {
+          'SIGNING_STORE_FILE': '${bed.path}/unused',
+          'SIGNING_KEY_ALIAS': 'sample'
+        });
+        expect(_out(result), contains('synthetic flutter refuses'));
+        expect(result.exitCode, isNot(0));
+        expect(
+            File('${bed.path}/.build_version').readAsStringSync(), '1.4.3\n');
+        expect(File('${bed.path}/.last_build').readAsStringSync(),
+            'VERSION_NUMBER=1.4.3\n');
+      }
+    });
+
+    test('missing Android signing configuration stops before compiling', () {
+      final bed = _Bed(_buildFiles);
+      addTearDown(bed.dispose);
+      final result =
+          bed.run('bash', ['Build.sh', '--type', 'dev', '--version', '1.4.3']);
+      expect(result.exitCode, isNot(0));
+      expect(_out(result), isNot(contains('synthetic flutter refuses')));
+      expect(_out(result), contains('SIGNING_STORE_FILE'));
+      expect(_out(result), isNot(contains('synthetic-store-password')));
+    });
+
     test('Build.sh keeps .build_version and .last_build beside itself', () {
       final bed = _Bed(_buildFiles);
       addTearDown(bed.dispose);
