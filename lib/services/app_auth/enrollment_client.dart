@@ -81,7 +81,8 @@ class EnrollmentClient {
     return challenge;
   }
 
-  Future<AuthGrant> exchange(AuthPurpose purpose, String envelope) async {
+  Future<AuthGrant> exchange(AuthPurpose purpose, String envelope,
+      {String? appleDistribution}) async {
     final route = switch (purpose) {
       AuthPurpose.collect ||
       AuthPurpose.recover ||
@@ -90,10 +91,12 @@ class EnrollmentClient {
       AuthPurpose.firstBinding => throw invalidProof,
       _ => 'enroll',
     };
-    return AuthGrant.fromJson(await _post(route, envelope));
+    return AuthGrant.fromJson(
+        await _post(route, envelope, appleDistribution: appleDistribution));
   }
 
-  Future<Map<String, Object?>> _post(String route, String body) async {
+  Future<Map<String, Object?>> _post(String route, String body,
+      {String? appleDistribution}) async {
     if (_revision != ServerConfig.revision.value ||
         server != ServerConfig.environment) {
       throw unavailable;
@@ -103,7 +106,9 @@ class EnrollmentClient {
           ..followRedirects = false
           ..headers.addAll({
             'Content-Type': 'application/json',
-            'User-Agent': AppConstants.userAgent
+            'User-Agent': AppConstants.userAgent,
+            if (appleDistribution != null)
+              'X-MM-IOS-Distribution': appleDistribution,
           })
           ..bodyBytes = utf8.encode(body);
     if (request.bodyBytes.length > 131072) throw invalidProof;

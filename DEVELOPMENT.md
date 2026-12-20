@@ -1626,6 +1626,13 @@ signing, Apple App Attest and local recording. The channel exchanges public
 JWKs, evidence and signatures. It sends the protocol's exact bytes for each
 declared signature purpose. Private keys stay with the platform.
 
+On iOS 17.4 and later the installation bridge asks MarketplaceKit for the
+distributor once per launch. Only App Attest enrollment and grant requests
+can carry the optional `X-MM-IOS-Distribution` header (`testflight` or
+`app_store`). Unknown sources, errors and timeouts omit it. The hint stays
+outside the signed envelope and saved credentials. It is for display only.
+Signed App Attest distribution evidence always takes priority.
+
 #### Online verification and personal uploads
 
 `GrantCoordinator` owns one selected server revision and secure store. BLE,

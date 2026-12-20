@@ -97,6 +97,23 @@ class NativeKeys {
   static const channelName = 'net.meshmapper.app/installation';
   final MethodChannel _channel;
 
+  /// Optional diagnostic only. A missing or slow platform service must not
+  /// prevent issuance or trigger a different authentication path.
+  Future<String?> appleDistribution() async {
+    try {
+      final value = await _channel
+          .invokeMethod<Object>('appleDistribution')
+          .timeout(const Duration(milliseconds: 250));
+      return switch (value) {
+        'testflight' => 'testflight',
+        'app_store' => 'app_store',
+        _ => null,
+      };
+    } on Exception {
+      return null;
+    }
+  }
+
   Future<KeyInfo> createRequestKey(String audience, Uint8List? challenge,
       {String? alias, Uint8List? challengeContext}) async {
     if ((challenge == null) != (challengeContext == null) ||

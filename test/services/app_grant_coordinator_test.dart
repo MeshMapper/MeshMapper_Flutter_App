@@ -112,6 +112,8 @@ void main() {
   // What the platform peer answers when asked for attestation: a refusal
   // code, no peer at all, or a certificate chain of this length.
   String? attestRefusal;
+  String? distribution;
+  final reported = <String?>[];
   bool attestPeer = true;
   int attestChain = 4;
   int? profileId;
@@ -149,6 +151,13 @@ void main() {
     expect(request.url.origin, store.audience);
     expect(request.headers.containsKey('authorization'), isFalse);
     final input = jsonDecode(request.body) as Map<String, dynamic>;
+    final source = request.headers['X-MM-IOS-Distribution'];
+    if (input['provider'] != 'app_attest' ||
+        request.url.path == '/app-auth/challenge') {
+      expect(source, isNull);
+    } else {
+      reported.add(source);
+    }
     if (request.url.path == '/app-auth/challenge') {
       if (challengeReply != null) return challengeReply!;
       final challenge = {...input}..remove('operation');
@@ -257,6 +266,8 @@ void main() {
     appleOffline = false;
     interruptFinal = false;
     attestRefusal = null;
+    distribution = null;
+    reported.clear();
     attestPeer = true;
     attestChain = 4;
     exchanges.clear();
@@ -283,6 +294,11 @@ void main() {
     profileId = 1;
     expect(await portal.refreshMe(force: true), true);
     messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'appleDistribution') {
+        if (distribution == 'error') throw PlatformException(code: 'offline');
+        if (distribution == 'slow') return Completer<String>().future;
+        return distribution;
+      }
       final args = call.arguments as Map;
       final site = args['audience'];
       if (call.method == 'readInstallationState') {
@@ -393,6 +409,19 @@ void main() {
     await portal.logout();
     expect(await require(), same(grant));
   });
+  test('iOS reports the distributor only on App Attest exchanges', () async {
+    platform = AuthPlatform.ios;
+    await restart();
+    for (final value in ['testflight', 'app_store', 'bad', 'error', 'slow', null]) {
+      distribution = value;
+      await require();
+      time += 3600;
+    }
+    expect(reported, ['testflight', 'app_store', null, null, null, null]);
+    expect(exchanges.first['purpose'], 'enroll');
+    expect(exchanges.last['purpose'], 'renew');
+  });
+
   test('restored_install', () async {
     platform = AuthPlatform.ios;
     await restart();

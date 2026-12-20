@@ -1184,9 +1184,14 @@ class GrantCoordinator extends ChangeNotifier {
   Future<(AuthGrant, AuthChallenge, DateTime)> _send(
       int epoch, AuthChallenge c, String envelope) async {
     _check(epoch);
+    final distribution = c.provider == AuthProvider.apple
+        ? await _keys.appleDistribution()
+        : null;
+    _check(epoch);
     final started = _now();
     if (c.expiresAt <= _seconds) throw unavailable;
-    final response = await _client.exchange(c.purpose, envelope);
+    final response = await _client.exchange(c.purpose, envelope,
+        appleDistribution: distribution);
     _check(epoch);
     return (response, c, started);
   }

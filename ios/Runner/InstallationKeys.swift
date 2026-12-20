@@ -4,6 +4,7 @@ import Foundation
 import Security
 #if canImport(Flutter)
 import Flutter
+import MarketplaceKit
 import UIKit
 #endif
 
@@ -558,9 +559,23 @@ extension InstallationKeys {
   @MainActor
   static func register(with messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(name: "net.meshmapper.app/installation", binaryMessenger: messenger)
+    // The distributor can change across launches. This hint is independent
+    // of the installation keys and never enters the signed App Attest proof.
+    let distribution = Task.detached { () -> String? in
+      guard #available(iOS 17.4, *), let source = try? await AppDistributor.current else { return nil }
+      switch source {
+      case .testFlight: return "testflight"
+      case .appStore: return "app_store"
+      default: return nil
+      }
+    }
     channel.setMethodCallHandler { call, result in
       Task { @MainActor in
         do {
+          if call.method == "appleDistribution" {
+            result(await distribution.value)
+            return
+          }
           guard let shared else { throw InstallationFailure.unavailable }
           // After first unlock the device can lock again during a drive.
           // The protected marker remains readable then, even in background.
