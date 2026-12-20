@@ -774,6 +774,11 @@ with Active or Trace mode in practice, since only Passive and Hybrid ever hold t
 ### GPS & Zone Validation
 
 - Uses `geolocator` package with high accuracy and continuous tracking
+- **First fix**. Subscribe before starting location tracking. When the phone is
+  stationary, the initial one-time read can arrive before the first stream
+  update. Deliver it to the zone check and ignore a matching first stream
+  event. If the stream wins, discard the late read. Connect shows Retry GPS
+  while waiting for a first position.
 - **Stream cadence**: a 10 m distance filter on every platform, and on Android a 1 s interval for both location providers (`gpsStreamSettings` in `lib/services/gps_service.dart`). Left unset, the Android plugin asks every 5 s, and pings while driving reused the previous fix.
 - **Zone Validation**: Server-side — client sends GPS coordinates to the API, server returns zone status (in-zone, nearest zone, or error)
 - **Min Distance Filter**: 25m between pings prevents spam

@@ -530,30 +530,40 @@ class GpsService {
     // sea level value. Enabling it would invalidate the pre Android 14
     // ellipsoid label. The 10 m distance filter triggers the RX batch checks
     // (at 25 m).
+    // A stationary phone can get a one-off fix while the distance-filtered
+    // stream stays silent. Seed listeners once, only for this watcher.
+    var streamHasFix = false;
+    Position? seed;
+    void deliver(Position position, {bool initial = false}) {
+      if (_isSuperseded(generation) || (initial && streamHasFix)) return;
+      if (!isValidLatLng(position.latitude, position.longitude)) {
+        debugWarn('[GPS] Dropping invalid position');
+        return;
+      }
+      if (initial) {
+        seed = position;
+      } else {
+        streamHasFix = true;
+        final duplicate = position == seed;
+        seed = null;
+        if (duplicate) return;
+      }
+      _lastPosition = position;
+      _altitude.track(position);
+      trackAirborne(position);
+      recordRecentFix(position);
+      _positionController.add(position);
+      _updateStatus(GpsStatus.locked);
+    }
+
     late final StreamSubscription<Position> subscription;
     subscription = Geolocator.getPositionStream(
       locationSettings: _streamSettings(),
     ).listen(
       (position) {
         debugLog(
-            '[GPS SERVICE] Position stream fired: lat=${position.latitude.toStringAsFixed(5)}, '
-            'lon=${position.longitude.toStringAsFixed(5)}, accuracy=${position.accuracy.toStringAsFixed(1)}m');
-        // Drop invalid fixes (NaN/infinite/out-of-range). iOS can briefly
-        // report an invalid CLLocation after resume; passing it downstream
-        // aborts the app in MapLibre and poisons the upload payload.
-        if (!isValidLatLng(position.latitude, position.longitude)) {
-          debugWarn(
-              '[GPS] Dropping invalid position: lat=${position.latitude}, lon=${position.longitude}');
-          return;
-        }
-        _lastPosition = position;
-        _altitude.track(position);
-        trackAirborne(position);
-        recordRecentFix(position);
-        _positionController.add(position);
-
-        // GPS signal acquired
-        _updateStatus(GpsStatus.locked);
+            '[GPS SERVICE] Position stream fired: accuracy=${position.accuracy.toStringAsFixed(1)}m');
+        deliver(position);
       },
       onError: (Object error) async {
         debugError('[GPS SERVICE] Position stream error: $error');
@@ -582,16 +592,7 @@ class GpsService {
         timeLimit: const Duration(seconds: 15),
       );
       if (_isSuperseded(generation)) return;
-      debugLog(
-          '[GPS] Initial position acquired: ${position.latitude.toStringAsFixed(5)}, '
-          '${position.longitude.toStringAsFixed(5)} (accuracy: ${position.accuracy.toStringAsFixed(1)}m)');
-      _lastPosition = position;
-      _altitude.track(position);
-      recordRecentFix(position);
-      // Note: Don't emit via _positionController here — the stream listener
-      // at line 198 already fires with the initial position, so emitting here
-      // would cause duplicate position events (~0.15ms apart).
-      _updateStatus(GpsStatus.locked);
+      deliver(position, initial: true);
     } catch (e) {
       // This one-off read shows its own copy of Google's dialog, and its
       // decline switches GPS just like the stream's.

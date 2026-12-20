@@ -12,6 +12,22 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  testWidgets('waiting for GPS offers a retry before checking the zone',
+      (tester) async {
+    final appState = _WaitingForGpsState();
+    addTearDown(appState.dispose);
+    await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+      value: appState,
+      child: const MaterialApp(home: ConnectionScreen()),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Waiting for GPS'), findsOneWidget);
+    expect(find.text('Checking MeshMapper Zone...'), findsNothing);
+    await tester.tap(find.text('Retry GPS'));
+    await tester.pumpAndSettle();
+    expect(appState.restarts, 1);
+  });
+
   testWidgets('pairing help and retry fit on a short landscape screen',
       (tester) async {
     tester.view.devicePixelRatio = 1;
@@ -232,4 +248,26 @@ class _PairingErrorState extends _ConnectedAppState {
   TransportType get selectedTransport => TransportType.ble;
   @override
   String get connectionError => IosPairingFailure.removed.message;
+}
+
+class _WaitingForGpsState extends _ConnectedAppState {
+  int restarts = 0;
+  @override
+  bool get isBluetoothOff => false;
+  @override
+  ConnectionStep get connectionStep => ConnectionStep.disconnected;
+  @override
+  bool get isConnected => false;
+  @override
+  bool get isScanning => false;
+  @override
+  bool get isAutoReconnecting => false;
+  @override
+  TransportType get selectedTransport => TransportType.ble;
+  @override
+  GpsStatus get gpsStatus => GpsStatus.searching;
+  @override
+  Future<void> restartGpsAfterPermission({bool keepTracking = false}) async {
+    restarts++;
+  }
 }

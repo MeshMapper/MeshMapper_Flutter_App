@@ -41,6 +41,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
   final _tcpHostController = TextEditingController();
   final _tcpPortController = TextEditingController(text: '5000');
   bool _tcpConnecting = false;
+  bool _retryingGps = false;
   Future<List<Map<String, dynamic>>>? _usbDevicesFuture;
   Future<List<SavedTcpConnection>>? _savedTcpFuture;
   final _onboardingCoordinator = OnboardingGuideCoordinator.shared;
@@ -2206,7 +2207,34 @@ class _ConnectionScreenState extends State<ConnectionScreen>
         );
       }
 
-      // Zone check in progress or waiting for GPS
+      if (appState.gpsStatus == GpsStatus.searching &&
+          appState.currentPosition == null &&
+          !appState.isCheckingZone) {
+        return _buildMessageContent(
+          context: context,
+          icon: Icons.location_searching,
+          iconColor: Colors.blue,
+          title: 'Waiting for GPS',
+          message: 'MeshMapper needs your location to find your zone. '
+              'Try moving closer to a window or outside.',
+          action: OutlinedButton.icon(
+            onPressed: _retryingGps
+                ? null
+                : () async {
+                    setState(() => _retryingGps = true);
+                    try {
+                      await appState.restartGpsAfterPermission();
+                    } finally {
+                      if (mounted) setState(() => _retryingGps = false);
+                    }
+                  },
+            icon: const Icon(Icons.refresh, size: 18),
+            label: Text(_retryingGps ? 'Retrying…' : 'Retry GPS'),
+          ),
+        );
+      }
+
+      // A fix is available and the server is checking the zone.
       return _buildMessageContent(
         context: context,
         icon: Icons.location_searching,

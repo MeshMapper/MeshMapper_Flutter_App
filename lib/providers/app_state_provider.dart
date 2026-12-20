@@ -5127,6 +5127,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// [keepTracking] is for the return from the background, where the watcher
   /// was running a moment ago (see [GpsService.startWatching]).
   Future<void> restartGpsAfterPermission({bool keepTracking = false}) async {
+    // Permission can already be granted before initialization attaches the
+    // position listener. Initialization checks it again and starts the first
+    // watcher immediately after subscribing. Starting here would lose the
+    // first fix and cancel a native location request still in progress.
+    if (_gpsPositionSubscription == null || _isDisposed) return;
     debugLog('[GPS] restartGpsAfterPermission() called');
     debugLog('[GPS] Pre-restart state: gpsStatus=$_gpsStatus, inZone=$_inZone, '
         'isCheckingZone=$_isCheckingZone, hasPosition=${_currentPosition != null}');
