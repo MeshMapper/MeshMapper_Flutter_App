@@ -461,6 +461,8 @@ void main() {
       final ping = _build(gps, radio, DiscoveryWindowTimer(),
           permit: (_) => RadioPermit(() => d.canTransmit(now, sid)));
       ping.reserveTag = (_, __) async => const IssuedTag(1, 'MM:2YVNPAr5OIw');
+      var announced = 0;
+      ping.onDiscPing = (_) => announced++;
       gps.freshPositionGate = Completer<void>();
       if (mode != 'manual') {
         unawaited(ping.enableAutoPing(
@@ -475,6 +477,7 @@ void main() {
       await tester.pump();
       expect(radio.messages, isEmpty);
       expect(radio.discoveryTransmits, 0);
+      expect(announced, 0);
       expect(ping.pingInProgress, false);
       ping.dispose();
     });

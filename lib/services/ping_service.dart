@@ -2305,6 +2305,13 @@ class PingService {
         return;
       }
 
+      // The permit may have expired while awaiting GPS. Skip the log entry
+      // and transmit sound too. Dispatch still checks again at the radio.
+      if (!permit.allowed()) {
+        _scheduleNextDiscovery();
+        return;
+      }
+
       debugLog('[DISC] Discovery passed checks, smart ping: '
           '${_smartPingVerdict(position, BankedPingType.discovery)}');
 
