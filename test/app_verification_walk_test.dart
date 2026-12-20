@@ -84,7 +84,7 @@ class _Noise implements walk.WalkView {
   @override
   bool get installationLoaded => _coin;
   @override
-  int get queued => _random.nextInt(5);
+  DateTime? get lastRx => _coin ? DateTime.utc(2026) : null;
   @override
   int get waitingDrives => _random.nextInt(3);
   @override
@@ -127,7 +127,7 @@ class _Phone implements walk.WalkView {
   @override
   bool installationLoaded = true;
   @override
-  int queued = 0;
+  DateTime? lastRx;
   @override
   int waitingDrives = 0;
   @override
@@ -293,9 +293,20 @@ void main() {
           walk.stages.firstWhere((s) => s.id == 'tags_and_outage'),
           observer(phone, [], onTick: (t) {
             phone.listeningOnly = t >= 3 && t < 8;
-            if (t == 5) phone.queued++;
+            if (t == 5) phone.lastRx = DateTime.utc(2026, 1, 2);
           }));
       expect(result, 'pass');
+    });
+
+    test('an earlier RX cannot prove receive logging after a cutoff', () async {
+      final phone = _Phone();
+      final result = await walk.outcomeOf(
+          walk.stages.firstWhere((s) => s.id == 'tags_and_outage'),
+          observer(phone, [], onTick: (t) {
+            if (t == 2) phone.lastRx = DateTime.utc(2026, 1, 1);
+            phone.listeningOnly = t >= 3 && t < 8;
+          }));
+      expect(result, startsWith('FAIL:'));
     });
 
     test('a disconnect cannot stand in for a transmit deadline', () async {
@@ -304,7 +315,7 @@ void main() {
           walk.stages.firstWhere((s) => s.id == 'tags_and_outage'),
           observer(phone, [], onTick: (t) {
             phone.connected = phone.txAllowed = t < 3 || t >= 8;
-            if (t == 5) phone.queued++;
+            if (t == 5) phone.lastRx = DateTime.utc(2026, 1, 2);
           }));
       expect(result, startsWith('FAIL:'));
     });

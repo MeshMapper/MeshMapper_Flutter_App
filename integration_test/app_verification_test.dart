@@ -202,7 +202,7 @@ abstract interface class WalkView {
   bool get portalSignedIn;
   bool get settingsLoaded;
   bool get installationLoaded;
-  int get queued;
+  DateTime? get lastRx;
   int get waitingDrives;
   bool get appKeyPresent;
   Future<bool> retiredKeyAbsent();
@@ -244,7 +244,7 @@ class _AppView implements WalkView {
   @override
   bool get installationLoaded => _app.grants != null;
   @override
-  int get queued => _app.queueSize;
+  DateTime? get lastRx => _app.rxLogEntries.lastOrNull?.timestamp;
   @override
   int get waitingDrives => _app.offlineSessions.where((s) => !s.uploaded).length;
   @override
@@ -488,13 +488,17 @@ Future<void> _tagsAndOutage(Walk w) async {
   bool disconnected() => !w.driving;
   await w.until('an open drive that may transmit',
       () => w.clear && w.driving && transmittingAllowed());
-  final queued = w.view.queued;
   w.say('Cut cellular and Wi-Fi now. Keep Bluetooth on and keep driving.');
   await w.until('transmit stopped at the deadline', () => w.view.listeningOnly,
       never: disconnected);
-  await w.until('receive logging continued during the outage',
-      () => w.view.queued > queued && w.view.listeningOnly,
-      never: disconnected);
+  // The queue can grow before the cutoff, or from discoveries alone.
+  final previous = w.view.lastRx;
+  await w.until('a new receive log entry after transmission stopped', () {
+    final latest = w.view.lastRx;
+    return latest != null && (previous == null || latest.isAfter(previous));
+  },
+      never: () => disconnected() || !w.view.listeningOnly,
+      neverMeans: 'The pause ended before a new receive entry was logged.');
   w.say('Restore the network within 30 minutes of the outage starting.');
   await w.until('the same drive transmitting again',
       () => w.clear && transmittingAllowed(),
