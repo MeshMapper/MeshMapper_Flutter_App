@@ -200,6 +200,7 @@ abstract interface class WalkView {
   bool get txAllowed;
   bool get portalSignedIn;
   bool get settingsLoaded;
+  bool get installationLoaded;
   int get queued;
   int get waitingDrives;
   bool get appKeyPresent;
@@ -237,6 +238,8 @@ class _AppView implements WalkView {
   bool get portalSignedIn => _app.isPortalLoggedIn;
   @override
   bool get settingsLoaded => _app.preferencesLoaded;
+  @override
+  bool get installationLoaded => _app.grants != null;
   @override
   int get queued => _app.queueSize;
   @override
@@ -377,6 +380,10 @@ Future<void> _approvalOn(Walk w) async {
 }
 
 Future<void> _approvalOff(Walk w) async {
+  // The provider can mount before the saved installation is available.
+  // Wait only for storage, so a new approval cannot satisfy this check.
+  await w.until('the installation store to open', () => w.view.installationLoaded,
+      within: const Duration(minutes: 1));
   w.need(w.clear && w.personal && w.view.approvalId != null,
       'needs the approved installation from account_approval_on');
   final approval = w.view.approvalId;

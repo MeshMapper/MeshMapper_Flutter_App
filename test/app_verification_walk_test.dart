@@ -80,6 +80,8 @@ class _Noise implements walk.WalkView {
   @override
   bool get settingsLoaded => _coin;
   @override
+  bool get installationLoaded => _coin;
+  @override
   int get queued => _random.nextInt(5);
   @override
   int get waitingDrives => _random.nextInt(3);
@@ -118,6 +120,8 @@ class _Phone implements walk.WalkView {
   bool portalSignedIn = false;
   @override
   bool settingsLoaded = true;
+  @override
+  bool installationLoaded = true;
   @override
   int queued = 0;
   @override
@@ -278,6 +282,39 @@ void main() {
         onTick?.call(clock.inSeconds);
       }, elapsed: () => clock, log: lines.add);
     }
+
+    test('a cold start restores the saved approval before the first drive',
+        () async {
+      final phone = _Phone()
+        ..installationLoaded = false
+        ..enrolled = false
+        ..connected = false;
+      final result = await walk.outcomeOf(
+          walk.stages.firstWhere((s) => s.id == 'account_approval_off'),
+          observer(phone, [], onTick: (t) {
+            if (t == 2) {
+              phone
+                ..installationLoaded = true
+                ..enrolled = true
+                ..personal = true
+                ..approvalId = 'apr_${_mark}_saved';
+            }
+            phone.connected = t == 3 || t >= 6;
+          }));
+      expect(result, 'pass');
+    });
+
+    test('an approval issued after startup cannot replace a missing one',
+        () async {
+      final phone = _Phone()..personal = true;
+      final result = await walk.outcomeOf(
+          walk.stages.firstWhere((s) => s.id == 'account_approval_off'),
+          observer(phone, [], onTick: (t) {
+            phone.approvalId = 'apr_${_mark}_new';
+            phone.connected = t < 3 || t >= 6;
+          }));
+      expect(result, startsWith('FAIL: needs the approved installation'));
+    });
 
     // Each comparison that reads an identifier, made to fail on purpose.
     final changes = <String, (String, _Phone, void Function(_Phone, int))>{
