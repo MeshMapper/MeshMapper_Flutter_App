@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 
 import '../../utils/build_flavor.dart';
+import '../../utils/debug_logger_io.dart';
 import '../portal_account_service.dart';
 import '../portal_token_store.dart';
 import '../server_config.dart';
@@ -302,15 +303,24 @@ class GrantCoordinator extends ChangeNotifier {
         rethrow;
       } on NativeKeyException catch (failure) {
         _check(epoch);
+        debugLog('[AUTH] native key failure=${failure.failure.name}');
         _missing = failure.failure == NativeKeyFailure.missing;
         _event = unavailable.status;
         throw unavailable;
       } on GrantFailure catch (failure) {
         // A synchronous refusal invalidates this epoch before persisting its
         // hold. Preserve the typed refusal for the initiating UI.
+        debugLog('[AUTH] verification status=${failure.status.name}');
         if (current && epoch == _epoch) _event = failure.status;
         rethrow;
-      } catch (_) {
+      } catch (error) {
+        // Never stringify an exception. It can include raw verification data.
+        final reason = switch (error) {
+          FormatException() => 'invalid response or stored data',
+          AuthStoreException() => 'storage failure=${error.failure.name}',
+          _ => 'unexpected verification failure',
+        };
+        debugLog('[AUTH] $reason');
         if (current && _epoch == epoch) _event = unavailable.status;
         throw unavailable;
       }
@@ -380,6 +390,7 @@ class GrantCoordinator extends ChangeNotifier {
 
   void _backoff() {
     if (retryAfter case final delay?) {
+      debugLog('[AUTH] local backoff ${delay.inSeconds}s remaining');
       throw GrantFailure(AuthStatus.rateLimited, retryAfter: delay);
     }
   }
@@ -462,7 +473,10 @@ class GrantCoordinator extends ChangeNotifier {
     _backoff();
     if (!current) throw unavailable;
     final held = _hold;
-    if (!manual && held != null) throw GrantFailure(held);
+    if (!manual && held != null) {
+      debugLog('[AUTH] local hold=${held.name}');
+      throw GrantFailure(held);
+    }
     Grant? cached() {
       final active = _grant;
       return active != null && usable(active) && active.scopes.contains(scope)
@@ -530,14 +544,23 @@ class GrantCoordinator extends ChangeNotifier {
     var manual = false;
     while (current() && this.current) {
       try {
+        debugLog(
+            '[AUTH] ${store.server.name} start verification manual=$manual');
         final grant =
             await (manual ? verifyAgain() : requireGrant(AuthScope.mapping))
-                .timeout(timeout, onTimeout: () => throw unavailable);
+                .timeout(timeout, onTimeout: () {
+          debugLog('[AUTH] start timeout after ${timeout.inMilliseconds}ms');
+          throw unavailable;
+        });
         if (!grant.scopes.contains(AuthScope.mapping)) throw invalidProof;
-        return current() && usable(grant) ? StartChoice.online : null;
+        if (!current() || !usable(grant)) return null;
+        debugLog('[AUTH] access granted');
+        return StartChoice.online;
       } on GrantFailure catch (failure) {
         if (!current() || _closed) return null;
+        debugLog('[AUTH] start paused=${failure.status.name}');
         final choice = await prompt(failure);
+        debugLog('[AUTH] start choice=${choice?.name ?? 'none'}');
         if (!current() || _closed) return null;
         if (choice == StartChoice.offline && allowOffline) return choice;
         if (choice != StartChoice.retry || retryAfter != null) return null;
@@ -916,6 +939,7 @@ class GrantCoordinator extends ChangeNotifier {
     final op = state.pendingOperation!;
     final optional = personal && method != AuthProvider.portal;
     final recovering = _uncertain;
+    debugLog('[AUTH] ${method.wire} ${op.purpose.wire} recovery=$recovering');
     final (AuthGrant, AuthChallenge, DateTime) issued;
     try {
       issued =

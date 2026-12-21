@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 
 import '../../utils/constants.dart';
+import '../../utils/debug_logger_io.dart';
 import '../server_config.dart';
 import 'models.dart';
 
@@ -143,17 +144,36 @@ class EnrollmentClient {
     }
     final encoded = utf8.encode(body);
     if (encoded.length > 131072) throw invalidProof;
-    final response = await sendGrantRequest(_client,
-        Uri.parse('${server.audience}/app-auth/$route'), encoded, 16384,
-        appleDistribution: appleDistribution);
+    // Only fixed route names and status codes. Even a client exception can
+    // contain a URL, headers or part of the request.
+    final label = '[AUTH] ${server.name} $route';
+    final timer = Stopwatch()..start();
+    debugLog('$label sending');
+    final http.Response response;
+    try {
+      response = await sendGrantRequest(_client,
+          Uri.parse('${server.audience}/app-auth/$route'), encoded, 16384,
+          appleDistribution: appleDistribution);
+    } catch (error) {
+      final reason = switch (error) {
+        TimeoutException() => 'timeout',
+        GrantFailure() => 'response too large',
+        _ => 'transport failure',
+      };
+      debugLog('$label $reason after ${timer.elapsedMilliseconds}ms');
+      rethrow;
+    }
     final status = response.statusCode;
+    debugLog('$label HTTP $status in ${timer.elapsedMilliseconds}ms');
     if (status == 429 || status == 503) {
+      final delay =
+          verificationBackoff(status, response.headers['retry-after']);
+      debugLog('$label retry after ${delay.inSeconds}s');
       throw GrantFailure(
           status == 429
               ? AuthStatus.rateLimited
               : AuthStatus.verificationUnavailable,
-          retryAfter:
-              verificationBackoff(status, response.headers['retry-after']));
+          retryAfter: delay);
     }
     final bytes = response.bodyBytes;
     if (bytes.isEmpty || bytes.first == 0xef) {

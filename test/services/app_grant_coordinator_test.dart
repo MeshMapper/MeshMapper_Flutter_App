@@ -27,6 +27,7 @@ import 'package:mesh_mapper/services/app_auth/native_keys.dart';
 import 'package:mesh_mapper/services/app_auth/signed_transport.dart';
 import 'package:mesh_mapper/services/repeater_admin/repeater_admin_api.dart';
 import 'package:mesh_mapper/services/app_auth/tag_reservations.dart';
+import 'package:mesh_mapper/services/debug_file_logger.dart';
 import 'package:mesh_mapper/services/debug_submit_service.dart';
 import 'package:mesh_mapper/services/bluetooth/bluetooth_service.dart';
 import 'package:mesh_mapper/services/external_commands/external_command_models.dart';
@@ -421,6 +422,108 @@ void main() {
     expect(reported, ['testflight', 'app_store', null, null, null, null]);
     expect(exchanges.first['purpose'], 'enroll');
     expect(exchanges.last['purpose'], 'renew');
+  });
+
+  group('verification logging', () {
+    setUp(DebugFileLogger.beginCapture);
+    tearDown(DebugFileLogger.discardCapture);
+
+    String trace() => DebugFileLogger.pendingLogsForTest
+        .where((line) => line.contains('[AUTH]'))
+        .join('\n');
+
+    test('distinguishes a saved block from a manual App Attest retry',
+        () async {
+      platform = AuthPlatform.ios;
+      await restart();
+      final grant = await require();
+      await coordinator.handleStatus(AuthStatus.installRevoked,
+          forGrant: grant);
+      generation += 2;
+      distribution = 'testflight';
+      final result = await coordinator.authorizeStart(
+          current: () => true,
+          prompt: (failure) async {
+            expect(failure.status, AuthStatus.installRevoked);
+            return StartChoice.retry;
+          });
+      expect(result, StartChoice.online);
+      final log = trace();
+      expect(
+          log,
+          stringContainsInOrder([
+            'local hold=installRevoked',
+            'choice=retry',
+            'app_attest renew',
+            'dev challenge HTTP 200',
+            'dev grant HTTP 200',
+            'access granted',
+          ]));
+      for (final secret in [
+        grant.accessToken,
+        grant.installId,
+        grant.keyAlias,
+        b(8, 32),
+        b(9),
+        b(2, 32),
+        'testflight',
+        'signature',
+        'assertion'
+      ]) {
+        expect(log, isNot(contains(secret)));
+      }
+    });
+
+    test('separates an invalid reply from a transport failure', () async {
+      challengeReply = http.Response('private-body', 200);
+      await expectLater(require(), failed);
+      expect(trace(),
+          stringContainsInOrder(['challenge HTTP 200', 'invalid response']));
+      expect(trace(), isNot(contains('private-body')));
+    });
+
+    test('shows an HTTP denial without response data', () async {
+      respond = (_) => denial(AuthStatus.installRevoked);
+      await expectLater(require(), failed);
+      expect(trace(),
+          stringContainsInOrder(['dev enroll HTTP 403', 'installRevoked']));
+      expect(trace(), isNot(contains('"reason"')));
+    });
+
+    for (final error in [
+      TimeoutException('private-value'),
+      http.ClientException('private-value'),
+    ]) {
+      test('classifies ${error.runtimeType} without the exception text',
+          () async {
+        respond = (_) => throw error;
+        await expectLater(require(), failed);
+        expect(
+            trace(),
+            contains(error is TimeoutException
+                ? 'dev enroll timeout'
+                : 'dev enroll transport failure'));
+        expect(trace(), isNot(contains('private-value')));
+        expect(trace(), isNot(contains('enroll HTTP')));
+      });
+    }
+
+    test('records server backoff and locally suppressed attempts', () async {
+      challengeReply = http.Response('', 503, headers: {'retry-after': '45'});
+      await expectLater(require(), failed);
+      await expectLater(require(), failed);
+      expect(
+          trace(),
+          stringContainsInOrder(
+              ['challenge HTTP 503', 'retry after 45s', 'local backoff']));
+    });
+
+    test('preserves the native failure category without key details', () async {
+      attestRefusal = 'locked';
+      await expectLater(require(), failed);
+      expect(trace(), contains('native key failure=locked'));
+      expect(trace(), isNot(contains('enroll HTTP')));
+    });
   });
 
   test('restored_install', () async {
@@ -4092,12 +4195,16 @@ void main() {
 
   test('a timeout and retry while the original request runs coalesce',
       () async {
+    DebugFileLogger.beginCapture();
+    addTearDown(DebugFileLogger.discardCapture);
     final late = Completer<http.Response>();
     respond = (_) => late.future;
     final outcome = await coordinator.authorizeStart(
         current: () => true,
         timeout: const Duration(milliseconds: 100),
         prompt: (_) async {
+          expect(DebugFileLogger.pendingLogsForTest.join('\n'),
+              contains('start paused=verificationUnavailable'));
           late.complete(reply({
             'install_id': b(7),
             'generation': 1,
@@ -4110,6 +4217,10 @@ void main() {
         });
     expect(outcome, StartChoice.online);
     expect(exchanges.length, 1);
+    expect(
+        DebugFileLogger.pendingLogsForTest.join('\n'),
+        stringContainsInOrder(
+            ['start timeout', 'choice=retry', 'access granted']));
   });
 
   test('a committed replacement recovered after logout never revives A',
