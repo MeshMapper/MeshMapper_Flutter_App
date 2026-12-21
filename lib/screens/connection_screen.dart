@@ -1913,85 +1913,25 @@ class _ConnectionScreenState extends State<ConnectionScreen>
       );
     }
 
-    // Show maintenance message (takes priority over zone checks)
+    // The persistent bottom bar owns the offline toggle and its confirmation.
+    const offlineHint = 'Record offline now and upload when you reconnect.';
     if (appState.maintenanceMode && !appState.offlineMode) {
-      return Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.engineering,
-                size: 64,
-                color: Colors.orange.withValues(alpha: 0.7),
+      final message =
+          appState.maintenanceMessage ?? 'Service is temporarily unavailable.';
+      final url = appState.maintenanceUrl;
+      return _buildMessageContent(
+        context: context,
+        icon: Icons.engineering,
+        iconColor: Colors.orange,
+        title: 'Maintenance Mode',
+        message: '$message\n\n$offlineHint',
+        action: url == null
+            ? null
+            : OutlinedButton.icon(
+                onPressed: () => _launchMaintenanceUrl(url),
+                icon: const Icon(Icons.open_in_new, size: 18),
+                label: const Text('More Info'),
               ),
-              const SizedBox(height: 16),
-              const Text(
-                'Maintenance Mode',
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                appState.maintenanceMessage ??
-                    'Service is temporarily unavailable.',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 14,
-                  color: Colors.grey.shade600,
-                ),
-              ),
-              const SizedBox(height: 32),
-              // Primary action: Enable Offline Mode
-              FilledButton.icon(
-                onPressed: () => appState.setOfflineMode(true),
-                icon: const Icon(OfflineModeToggle.goOfflineIcon),
-                label: const Text(OfflineModeToggle.goOfflineLabel),
-                style: FilledButton.styleFrom(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                ),
-              ),
-              if (appState.maintenanceUrl != null) ...[
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  onPressed: () =>
-                      _launchMaintenanceUrl(appState.maintenanceUrl!),
-                  icon: const Icon(Icons.open_in_new, size: 18),
-                  label: const Text('More Info'),
-                ),
-              ],
-              const SizedBox(height: 32),
-              // Info note at bottom
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.blue.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.blue.withValues(alpha: 0.3)),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.info_outline,
-                        size: 18, color: Colors.blue.shade700),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        'Record offline now and upload when you reconnect.',
-                        style: TextStyle(
-                            fontSize: 13, color: Colors.blue.shade700),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
       );
     }
 
@@ -2060,94 +2000,28 @@ class _ConnectionScreenState extends State<ConnectionScreen>
       if (appState.zoneCheckError != null) {
         final countdown = appState.zoneCheckRetryCountdown;
 
-        // Network error — show offline mode option (matches maintenance pattern)
         if (appState.zoneCheckErrorReason == 'network') {
-          return Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.wifi_off,
-                    size: 64,
-                    color: Colors.deepOrange.withValues(alpha: 0.7),
-                  ),
-                  const SizedBox(height: 16),
-                  const Text(
-                    connectionInterrupted,
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    serverUnreachable,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: Colors.grey.shade600,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    countdown > 0 && !appState.isCheckingZone
-                        ? 'Retrying in ${countdown}s...'
-                        : 'Retrying...',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: Colors.grey.shade500,
-                    ),
-                  ),
-                  // The automatic retry backs off to once a minute, so a
-                  // connection that comes back can be tried straight away.
-                  TextButton.icon(
-                    onPressed: appState.isCheckingZone
-                        ? null
-                        : () => appState.checkZoneStatus(),
-                    icon: const Icon(Icons.refresh, size: 18),
-                    label: const Text('Retry Now'),
-                  ),
-                  const SizedBox(height: 24),
-                  FilledButton.icon(
-                    onPressed: () => appState.setOfflineMode(true),
-                    icon: const Icon(OfflineModeToggle.goOfflineIcon),
-                    label: const Text(OfflineModeToggle.goOfflineLabel),
-                    style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 24, vertical: 12),
-                    ),
-                  ),
-                  const SizedBox(height: 32),
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: Colors.blue.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(8),
-                      border:
-                          Border.all(color: Colors.blue.withValues(alpha: 0.3)),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.info_outline,
-                            size: 18, color: Colors.blue.shade700),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: Text(
-                            'Record offline now and upload when you reconnect.',
-                            style: TextStyle(
-                                fontSize: 13, color: Colors.blue.shade700),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+          return _buildMessageContent(
+            context: context,
+            icon: Icons.wifi_off,
+            iconColor: Theme.of(context).colorScheme.onSurfaceVariant,
+            title: connectionInterrupted,
+            message: '$serverUnreachable\n\n$offlineHint',
+            action: Column(mainAxisSize: MainAxisSize.min, children: [
+              Text(
+                countdown > 0 && !appState.isCheckingZone
+                    ? 'Retrying in ${countdown}s...'
+                    : 'Retrying...',
+                style: Theme.of(context).textTheme.bodySmall,
               ),
-            ),
+              TextButton.icon(
+                onPressed: appState.isCheckingZone
+                    ? null
+                    : () => appState.checkZoneStatus(),
+                icon: const Icon(Icons.refresh, size: 18),
+                label: const Text('Retry Now'),
+              ),
+            ]),
           );
         }
 

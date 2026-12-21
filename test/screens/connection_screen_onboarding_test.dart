@@ -24,11 +24,33 @@ void main() {
       expect(find.textContaining('Check your connection'), findsOneWidget);
       expect(find.textContaining('No Internet'), findsNothing);
       expect(find.text('Uploads paused'), findsNothing);
+      expect(find.text('Go Offline'), findsOneWidget);
       if (state is _ZoneUnavailableState) {
-        expect(find.widgetWithText(FilledButton, 'Go Offline'), findsOneWidget);
+        expect(find.text('Retry Now'), findsOneWidget);
+        expect(find.text('Retrying in 15s...'), findsOneWidget);
+        await tester.tap(find.text('Go Offline'));
+        await tester.pumpAndSettle();
+        expect(find.text('Enable Offline Mode?'), findsOneWidget);
       }
     });
   }
+
+  testWidgets('maintenance retains one offline toggle and its details link',
+      (tester) async {
+    final state = _MaintenanceState();
+    addTearDown(state.dispose);
+    await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+      value: state,
+      child: const MaterialApp(home: ConnectionScreen()),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Go Offline'), findsOneWidget);
+    expect(find.text('More Info'), findsOneWidget);
+    expect(find.textContaining('Planned outage'), findsOneWidget);
+    await tester.tap(find.text('Go Offline'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enable Offline Mode?'), findsOneWidget);
+  });
 
   testWidgets('waiting for GPS offers a retry before checking the zone',
       (tester) async {
@@ -304,4 +326,13 @@ class _ZoneUnavailableState extends _WaitingForGpsState {
   String get zoneCheckErrorReason => 'network';
   @override
   int get zoneCheckRetryCountdown => 15;
+}
+
+class _MaintenanceState extends _WaitingForGpsState {
+  @override
+  bool get maintenanceMode => true;
+  @override
+  String get maintenanceMessage => 'Planned outage';
+  @override
+  String get maintenanceUrl => 'https://example.invalid/maintenance';
 }
