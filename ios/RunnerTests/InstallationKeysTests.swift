@@ -412,6 +412,130 @@ final class InstallationKeysTests: XCTestCase {
     }
   }
 
+  func testDeveloperToTestFlightAndBack() async throws {
+    try await checkBuildSwitch(fromDevelopment: true)
+  }
+
+  func testTestFlightToDeveloperAndBack() async throws {
+    try await checkBuildSwitch(fromDevelopment: false)
+  }
+
+  private func checkBuildSwitch(fromDevelopment: Bool) async throws {
+    // Start with a pre-upgrade Dev checkpoint, including an outstanding revocation.
+    bridge = makeBridge(development: fromDevelopment)
+    let original = try await create(request)
+    _ = try await invoke("createAppleKey", ["alias": apple])
+    let previous = try state(["request_key_alias": request, "provider": "app_attest",
+      "install_id": id, "generation": 4, "apple_key_alias": apple, "apple_key_id": service.id,
+      "journal": #"{"hold":"installRevoked"}"#])
+    vault.records["state.dev.first"] = Data(previous.utf8)
+
+    bridge = makeBridge(development: !fromDevelopment)
+    let empty = try await result("readInstallationState")
+    XCTAssertEqual(empty["status"] as? String, "absent")
+    let stale = try await result("replaceInstallationState", ["expected_record": previous, "record": previous])
+    XCTAssertEqual(stale["status"] as? String, "conflict")
+    await failure { try await self.invoke("createAppleKey", ["alias": apple]) }
+
+    let alias = String(apple.dropLast()) + "Q"
+    let pending = try state(["request_key_alias": next, "provider": "app_attest",
+                             "generation": 0, "pending_operation": createOp])
+    let first = try await result("replaceInstallationState", ["expected_record": NSNull(), "record": pending])
+    XCTAssertEqual(first["status"] as? String, "committed")
+    let other = try await create(next)
+    _ = try await invoke("createAppleKey", ["alias": alias])
+    try await saveAppleState(["request_key_alias": next, "apple_key_alias": alias])
+    let challenge = try context(other)
+    _ = try await sign(challenge, "enrollment", next)
+    service.expectedHash = Data(SHA256.hash(data: challenge))
+    _ = try await invoke("appleEvidence", ["alias": alias, "hash": service.expectedHash, "initial": true])
+    let second = try await result("readInstallationState")
+
+    bridge = makeBridge(development: fromDevelopment)
+    let restored = try await result("readInstallationState")
+    XCTAssertEqual(restored["record"] as? String, previous)
+    let reopened = try await create(request)
+    XCTAssertEqual(try json(original), try json(reopened))
+    let saved = try await result("replaceInstallationState", ["expected_record": previous, "record": previous])
+    XCTAssertEqual(saved["status"] as? String, "committed")
+
+    bridge = makeBridge(development: !fromDevelopment)
+    let resumed = try await result("readInstallationState")
+    XCTAssertEqual(resumed["record"] as? String, second["record"] as? String)
+    _ = try await sign(challenge, "enrollment", next)
+    XCTAssertEqual(service.generated, 2)
+  }
+
+  func testSwitchAfterAppleKeySavedBeforeCheckpoint() async throws {
+    bridge = makeBridge(development: true)
+    let journal = try json(["reserveApple": apple])
+    let pending = try state(["request_key_alias": request, "provider": "app_attest",
+      "generation": 0, "pending_operation": createOp, "journal": String(decoding: journal, as: UTF8.self)])
+    _ = try await invoke("replaceInstallationState", ["expected_record": NSNull(), "record": pending])
+    _ = try await invoke("createAppleKey", ["alias": apple])
+
+    let fresh = try await result("readInstallationState", on: makeBridge())
+    XCTAssertEqual(fresh["status"] as? String, "absent")
+    bridge = makeBridge(development: true)
+    let resumed = try await result("readInstallationState")
+    XCTAssertEqual(resumed["record"] as? String, pending)
+    try await saveAppleState()
+  }
+
+  func testSwitchDoesNotOverwritePendingRecovery() async throws {
+    let first = try await create(request)
+    _ = try await invoke("createAppleKey", ["alias": apple])
+    try await saveAppleState()
+    _ = try await sign(context(first))
+    let recovery: Fields = ["action": "recover", "environment": "dev", "platform": "ios",
+                            "op_id": "_7DBsfVuAYvKCrhMYCQ2Mg", "original_op_id": id]
+    try await saveAppleState(["recovery_operation": recovery])
+
+    bridge = makeBridge(development: true)
+    let alias = String(apple.dropLast()) + "Q"
+    let other = try await create(next)
+    _ = try await invoke("createAppleKey", ["alias": alias])
+    try await saveAppleState(["request_key_alias": next, "apple_key_alias": alias])
+    _ = try await sign(context(other), "enrollment", next)
+
+    bridge = makeBridge()
+    _ = try await sign(context(first, "recover", operation: recovery, generation: 0))
+  }
+
+  func testSecondEnvironmentCannotResetAfterAppleKeyLoss() async throws {
+    _ = try await invoke("createAppleKey", ["alias": apple])
+    try await saveAppleState()
+    let alias = String(apple.dropLast()) + "Q"
+    bridge = makeBridge(development: true)
+    _ = try await invoke("createAppleKey", ["alias": alias])
+    try await saveAppleState(["request_key_alias": next, "apple_key_alias": alias])
+    vault.records[alias] = nil
+    bridge = makeBridge(development: true)
+    await failure { try await self.invoke("readInstallationState") }
+    await failure { try await self.invoke("createAppleKey", ["alias": alias]) }
+    let original = try await result("readInstallationState", on: makeBridge())
+    XCTAssertEqual(original["status"] as? String, "present")
+  }
+
+  func testBuildSwitchRequiresIntactAppleBinding() async throws {
+    bridge = makeBridge(development: true)
+    _ = try await invoke("createAppleKey", ["alias": apple])
+    try await saveAppleState()
+    let saved = try XCTUnwrap(vault.records[apple])
+    bridge = makeBridge()
+    var wrong = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? Fields)
+    wrong["id"] = Data(repeating: 9, count: 32).base64EncodedString()
+    vault.records[apple] = try json(wrong)
+    await failure { try await self.invoke("readInstallationState") }
+    vault.records[apple] = nil
+    await failure { try await self.invoke("readInstallationState") }
+    vault.records[apple] = Data("broken".utf8)
+    await failure(.unavailable) { try await self.invoke("readInstallationState") }
+    vault.records[apple] = saved
+    vault.locked = true
+    await failure(.locked) { try await self.invoke("readInstallationState") }
+  }
+
   func testAppleRetryRotationAndConcurrentAssertions() async throws {
     let peer = bridge
     async let a = result("createAppleKey", ["alias": apple], on: peer)

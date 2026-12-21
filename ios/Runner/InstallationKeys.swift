@@ -45,6 +45,10 @@ struct KeyInfo {
   }
 }
 
+private struct AppleReservation: Decodable {
+  let reserveApple: String?
+}
+
 private struct AppleRecord: Codable {
   let installation: String
   let development: Bool
@@ -145,16 +149,48 @@ actor InstallationKeys {
     }
   }
 
-  private func account(_ site: InstallationSite) throws -> String {
-    "state.\(site.environment).\(try vault.installation())"
+  // Dev accepts both App Attest environments. Keep the first identity and its
+  // recovery witness in place. Only a validated key from the other environment
+  // permits a separate enrollment. TestFlight and App Store share one identity.
+  private func checkpoint(_ site: InstallationSite) throws
+    -> (account: String, bytes: Data?, state: InstallationFields?) {
+    let marker = try vault.installation()
+    let base = "state.\(site.environment).\(marker)"
+    let separate = base + (development ? ".development" : ".production")
+    let split = official && site.environment == "dev"
+    let scoped = split ? try vault.read(separate) : nil
+    guard let bytes = try scoped ?? vault.read(base) else { return (base, nil, nil) }
+    let state = try site.validateRecord(bytes)
+    if split, let state, let isDevelopment = try usesDevelopmentKey(state, site: site, marker: marker),
+       isDevelopment != development {
+      try requireInstallation(scoped == nil)
+      return (separate, nil, nil)
+    }
+    return (scoped == nil ? base : separate, bytes, state)
+  }
+
+  private func usesDevelopmentKey(_ state: InstallationFields, site: InstallationSite,
+                                  marker: String) throws -> Bool? {
+    if let alias = state["apple_key_alias"] as? String {
+      guard let saved = try storedAppleRecord(alias, installation: marker),
+            saved.id == state["apple_key_id"] as? String else { throw InstallationFailure.denied }
+      return saved.development
+    }
+    // Keychain may have committed the key just before the app stopped, while
+    // the coordinator still has only its reserved alias in the journal.
+    guard state["provider"] as? String == "app_attest", state["install_id"] == nil,
+          let op = state["pending_operation"] as? InstallationFields, op["action"] as? String == "create",
+          let journal = state["journal"] as? String else { return nil }
+    let fields = try JSONDecoder().decode(AppleReservation.self, from: Data(journal.utf8))
+    guard let alias = fields.reserveApple else { return nil }
+    try requireInstallation(try site.kind(alias) == "apple")
+    return try storedAppleRecord(alias, installation: marker)?.development
   }
 
   private func state(_ site: InstallationSite, _ args: InstallationFields, replace: Bool) throws -> [String:String] {
     let scope: Set<String> = ["audience","environment"]
     try args.fields(replace ? scope.union(["expected_record","record"]) : scope)
-    let name = try account(site)
-    let existing = try vault.read(name)
-    if let existing { _ = try site.validateRecord(existing) }
+    let (name, existing, _) = try checkpoint(site)
     if !replace {
       guard let existing else { return ["status": "absent"] }
       return ["status": "present", "record": String(decoding: existing, as: UTF8.self)]
@@ -172,8 +208,7 @@ actor InstallationKeys {
   }
 
   private func current(_ site: InstallationSite) throws -> InstallationFields? {
-    guard let bytes = try vault.read(account(site)) else { return nil }
-    return try site.validateRecord(bytes)
+    try checkpoint(site).state
   }
 
   func createRequestKey(audience: String, alias: String? = nil) throws -> KeyInfo {
@@ -309,7 +344,8 @@ actor InstallationKeys {
                         value: InstallationFields) throws -> SignedContext {
     let purpose = try value.text("purpose")
     let provider = try value.text("provider")
-    guard let bytes = try vault.read(account(site)), let state = try site.validateRecord(bytes),
+    let saved = try checkpoint(site)
+    guard let bytes = saved.bytes, let state = saved.state,
           let original = state["pending_operation"] as? InstallationFields,
           (state["install_id"] as? String ?? "") == value["install_id_or_empty"] as? String
     else { throw InstallationFailure.denied }
@@ -377,7 +413,7 @@ actor InstallationKeys {
     }
     // Preserve the generation actually signed, even when restoration
     // advanced it beyond the last confirmed installation snapshot.
-    let witness = try "operation." + account(site)
+    let witness = "operation." + saved.account
     let inputs = try [marker, currentAlias, alias, provider, value.text("requested_scope"),
       value.text("install_id_or_empty"), apple ?? "", original.text("op_id")]
     let digest = try (JSONSerialization.data(withJSONObject: original, options: .sortedKeys) + JSONEncoder().encode(inputs)).installationHash.installationB64
@@ -403,9 +439,9 @@ actor InstallationKeys {
 
   private func boundState(_ signed: SignedContext, site: InstallationSite) throws -> InstallationFields {
     guard signed.revision == revisions[site.environment, default: 0],
-          try vault.installation() == signed.installation,
-          let bytes = try vault.read(account(site)), bytes.installationHash == signed.snapshot,
-          let state = try site.validateRecord(bytes),
+          try vault.installation() == signed.installation else { throw InstallationFailure.denied }
+    let saved = try checkpoint(site)
+    guard saved.bytes?.installationHash == signed.snapshot, let state = saved.state,
           (state["proposed_request_key_alias"] ?? state["request_key_alias"]) as? String == signed.requestAlias
     else { throw InstallationFailure.denied }
     return state
@@ -420,13 +456,17 @@ actor InstallationKeys {
     if waiters.isEmpty { occupied = false } else { waiters.removeFirst().resume() }
   }
 
+  private func storedAppleRecord(_ alias: String, installation: String) throws -> AppleRecord? {
+    guard let data = try vault.read(alias) else { return nil }
+    guard let saved = try? JSONDecoder().decode(AppleRecord.self, from: data)
+    else { throw InstallationFailure.unavailable }
+    try requireInstallation(saved.installation == installation && validAppleID(saved.id) &&
+      (saved.hash == nil) == (saved.attestation == nil))
+    return saved
+  }
+
   private func appleRecord(_ alias: String, installation: String) throws -> AppleRecord? {
-    var stored: AppleRecord?
-    if let data = try vault.read(alias) {
-      guard let saved = try? JSONDecoder().decode(AppleRecord.self, from: data)
-      else { throw InstallationFailure.unavailable }
-      stored = saved
-    }
+    let stored = try storedAppleRecord(alias, installation: installation)
     guard let record = pendingApple[alias] ?? stored else { return nil }
     try requireInstallation(record.installation == installation && record.development == development &&
       validAppleID(record.id) && (record.hash == nil) == (record.attestation == nil))
