@@ -361,12 +361,12 @@ class _ThemedAppState extends State<_ThemedApp> {
 
         final isDarkMode = effectiveThemeMode == 'dark';
 
-        appState.verificationPrompt = (failure, allowOffline, update) async {
+        appState.verificationPrompt = (failure, action, update) async {
           final navigator = _navigator.currentState;
           final overlay = navigator?.overlay;
           if (navigator == null || overlay == null || !mounted) return null;
           return showVerificationDialog(overlay.context, failure,
-              allowOffline: allowOffline,
+              action: action,
               update: update,
               requiresReauthentication:
                   appState.grants?.requiresReauthentication ?? false,

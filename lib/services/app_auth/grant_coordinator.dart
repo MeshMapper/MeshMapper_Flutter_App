@@ -22,6 +22,9 @@ class RecordingKeyUnavailable implements Exception {
 
 enum StartChoice { retry, offline, online }
 
+/// What the driver was doing when verification was requested.
+enum VerificationAction { connect, checkZone, goOnline, upload, recheck }
+
 class Grant {
   Grant._(this.audience, this.keyAlias, this.provider, this.credentials,
       this.expiresAt);

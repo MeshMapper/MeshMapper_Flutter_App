@@ -44,6 +44,7 @@ import '../services/api_queue_service.dart';
 import '../utils/coverage_refresh.dart';
 import '../utils/debouncer.dart';
 import '../utils/mvt_cells.dart';
+import '../utils/connection_messages.dart';
 import '../utils/store_links.dart';
 import '../services/api_service.dart';
 import 'repeater_list_state.dart';
@@ -1071,7 +1072,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   AuthStore? _installationStore;
   GrantCoordinator? _grants;
   GrantCoordinator? get grants => _grants?.current == true ? _grants : null;
-  Future<StartChoice?> Function(GrantFailure, bool, StoreLink?)?
+  Future<StartChoice?> Function(GrantFailure, VerificationAction, StoreLink?)?
       verificationPrompt;
   bool _verifying = false;
   bool get verifying => _verifying;
@@ -5573,10 +5574,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           accuracyMeters: authFix?.accuracy,
         ),
         current: sameAttempt,
-        allowOffline: !_isAutoReconnecting,
+        action: VerificationAction.connect,
         interactive: !_isAutoReconnecting,
       );
-      if (result?['reason'] == 'upload_paused' ||
+      if (result?['reason'] == 'network_error' ||
+          result?['reason'] == 'upload_paused' ||
           result?['reason'] == 'record_offline') {
         return result;
       }
@@ -5613,7 +5615,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         return {
           'success': false,
           'reason': 'network_error',
-          'message': 'Unable to reach the MeshMapper server',
+          'message': serverUnreachable,
         };
       }
 
@@ -5669,10 +5671,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           accuracyMeters: authFix?.accuracy,
         ),
         current: sameAttempt,
-        allowOffline: !_isAutoReconnecting,
+        action: VerificationAction.connect,
         interactive: !_isAutoReconnecting,
       );
-      if (registerResult?['reason'] == 'upload_paused' ||
+      if (registerResult?['reason'] == 'network_error' ||
+          registerResult?['reason'] == 'upload_paused' ||
           registerResult?['reason'] == 'record_offline') {
         return registerResult;
       }
@@ -5683,7 +5686,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         return {
           'success': false,
           'reason': 'network_error',
-          'message': 'Unable to reach the MeshMapper server',
+          'message': serverUnreachable,
         };
       }
 
@@ -11228,10 +11231,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       appVersion: _appVersion,
       radioFreq: liveRadioConfig ?? _lastRadioConfig,
     );
-    if (result == null) {
+    if (result == null || result['reason'] == 'network_error') {
       debugError('[APP] Cannot switch to online mode: zone check got no '
           'answer');
-      return _getErrorMessage('network_error', null);
+      throw unavailable;
     }
     if (result['success'] != true) {
       final reason = result['reason'] as String?;
@@ -11293,17 +11296,28 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           offlineMode &&
           generation == _connectGeneration &&
           _serverOperations.connectionCurrent(revision);
-      final zoneRefusal = await _goOnlineZonePreflight();
-      if (zoneRefusal != null) {
-        _modeSwitchError = zoneRefusal;
-        return (success: false, error: _modeSwitchError);
+      // A retry here must repeat the zone check, before opening a drive.
+      final attempt = _verificationAttempt;
+      bool checking() => current() && attempt == _verificationAttempt;
+      while (checking()) {
+        try {
+          final zoneRefusal = await _goOnlineZonePreflight();
+          if (zoneRefusal == null) break;
+          _modeSwitchError = zoneRefusal;
+          return (success: false, error: _modeSwitchError);
+        } on GrantFailure catch (failure) {
+          final choice = await _promptVerification(
+              failure, checking, VerificationAction.checkZone);
+          if (choice != StartChoice.retry) return (success: false, error: null);
+        }
       }
+      if (!checking()) return (success: false, error: null);
 
-      final access = await _verifyAccess(current: current, allowOffline: false);
+      final access = await _verifyAccess(
+          current: current, action: VerificationAction.goOnline);
       if (!current() || access != StartChoice.online) {
-        _modeSwitchError =
-            'Still recording offline. Check upload access in Account settings.';
-        return (success: false, error: _modeSwitchError);
+        // The verification dialog already explained why we stayed offline.
+        return (success: false, error: null);
       }
 
       _authorizedBy = grants;
@@ -11344,7 +11358,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         _modeSwitchError = _inZone == false
             ? goOnlineOutsideZoneMessage(_nearestZone,
                 isImperial: _preferences.isImperial)
-            : 'Could not determine your zone. Check GPS and internet connection.';
+            : zoneCheckErrorReason == 'network'
+                ? serverUnreachable
+                : 'Could not determine your zone. Check GPS and internet connection.';
         return (success: false, error: _modeSwitchError);
       }
 
@@ -11378,10 +11394,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           accuracyMeters: authFix.accuracy,
         ),
         current: sameAttempt,
+        action: VerificationAction.goOnline,
       );
       if (result?['reason'] == 'upload_paused') {
-        _modeSwitchError = result?['message'] as String?;
-        return (success: false, error: _modeSwitchError);
+        return (success: false, error: null);
       }
 
       // Check for maintenance mode
@@ -11410,7 +11426,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       } else if (result == null) {
         // API unreachable (null = network/timeout error)
         debugError('[APP] API unreachable - network error');
-        _modeSwitchError = 'Unable to reach the MeshMapper server';
+        _modeSwitchError = serverUnreachable;
         return (success: false, error: _modeSwitchError);
       } else {
         // Stage 1 failed — check if Stage 2 is worth attempting
@@ -11460,14 +11476,18 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
             accuracyMeters: authFix.accuracy,
           ),
           current: sameAttempt,
+          action: VerificationAction.goOnline,
         );
 
         if (registerResult == null) {
           debugError('[APP] Stage 2 failed: network error (API unreachable)');
-          _modeSwitchError = 'Unable to reach the MeshMapper server';
+          _modeSwitchError = serverUnreachable;
           return (success: false, error: _modeSwitchError);
         }
 
+        if (registerResult['reason'] == 'upload_paused') {
+          return (success: false, error: null);
+        }
         if (registerResult['success'] != true) {
           final serverReason =
               registerResult['reason'] as String? ?? 'registration_failed';
@@ -11916,7 +11936,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           identical(
               session, _offlineSessionService.getSession(session.filename));
       if (!valid()) throw const OfflineSessionChanged();
-      final access = await _verifyAccess(current: valid, allowOffline: false);
+      final access = await _verifyAccess(
+          current: valid, action: VerificationAction.upload);
       final auth = grants;
       if (!valid()) throw const OfflineSessionChanged();
       if (access != StartChoice.online || auth == null) {
@@ -11961,7 +11982,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
               grants == auth &&
               identical(upload.session,
                   _offlineSessionService.getSession(session.filename)),
-          saved: true,
+          action: VerificationAction.upload,
           updateCallback: update != null);
       if (response?['reason'] == 'outofdate') {
         if (update != null) {
@@ -12037,7 +12058,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       return OfflineUploadResult.invalidSession;
     }
 
-    final access = await _verifyAccess(current: valid, allowOffline: false);
+    final access =
+        await _verifyAccess(current: valid, action: VerificationAction.upload);
     owner = grants;
     epoch = owner?.authorityEpoch;
     checkUpload();
@@ -12095,7 +12117,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           shouldStoreSession: valid,
         ),
         current: sameRecording,
-        saved: true,
+        action: VerificationAction.upload,
         updateCallback: onUpdateRequired != null,
       );
       if (authResult != null) {
@@ -12157,7 +12179,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
             shouldStoreSession: valid,
           ),
           current: sameRecording,
-          saved: true,
+          action: VerificationAction.upload,
           updateCallback: onUpdateRequired != null,
         );
 
@@ -12919,14 +12941,14 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     Future<Map<String, dynamic>?> Function() send, {
     required bool Function() current,
     bool interactive = true,
-    bool allowOffline = false,
-    bool saved = false,
+    required VerificationAction action,
     bool updateCallback = false,
   }) async {
+    final saved = action == VerificationAction.upload;
     const paused = {
       'success': false,
       'reason': 'upload_paused',
-      'message': 'Uploads paused. Check upload access in Account settings.',
+      'message': 'Upload access wasn’t verified. Try again when you’re ready.',
     };
     final auth = grants;
     final attempt = _verificationAttempt;
@@ -12957,10 +12979,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         if (saved && update && updateCallback) {
           return {'success': false, 'reason': 'outofdate'};
         }
-        final choice =
-            await _promptVerification(failure, stillCurrent, allowOffline);
+        final choice = await _promptVerification(failure, stillCurrent, action);
         if (!stillCurrent()) return paused;
-        if (allowOffline && choice == StartChoice.offline) {
+        if (action == VerificationAction.connect &&
+            choice == StartChoice.offline) {
           _meshCoreConnection?.onRequestAuth = null;
           _setOfflineModeSimple(true);
           return {'success': false, 'reason': 'record_offline'};
@@ -12969,6 +12991,14 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           return {'success': false, 'reason': 'outofdate'};
         }
         if (choice != StartChoice.retry || auth.retryAfter != null) {
+          if (action == VerificationAction.connect &&
+              failure.status == AuthStatus.verificationUnavailable) {
+            return {
+              'success': false,
+              'reason': 'network_error',
+              'message': verificationUnavailable,
+            };
+          }
           return paused;
         }
         retryProof = auth.needsRecovery;
@@ -12978,7 +13008,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           try {
             await auth.verifyAgain();
           } on GrantFailure catch (next) {
-            if (active()) await _promptVerification(next, active, false);
+            if (active()) {
+              await _promptVerification(
+                  next, active, VerificationAction.recheck);
+            }
           }
           return paused;
         }
@@ -12987,26 +13020,25 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     return paused;
   }
 
-  Future<StartChoice?> _promptVerification(
-      GrantFailure failure, bool Function() current, bool allowOffline) async {
+  Future<StartChoice?> _promptVerification(GrantFailure failure,
+      bool Function() current, VerificationAction action) async {
     if (!current()) return null;
     final update = failure.status == AuthStatus.updateRequired ||
             failure.status == AuthStatus.buildBlocked
         ? await _buildAppUpdateRequirement('Update required', null)
         : null;
     if (!current()) return null;
-    return verificationPrompt?.call(failure, allowOffline, update?.link);
+    return verificationPrompt?.call(failure, action, update?.link);
   }
 
   Future<StartChoice?> _verifyAccess({
     required bool Function() current,
-    required bool allowOffline,
+    required VerificationAction action,
     bool interactive = true,
   }) async {
     if (kIsWeb) return StartChoice.online;
-    Future<StartChoice?> prompt(GrantFailure failure) async => interactive
-        ? _promptVerification(failure, current, allowOffline)
-        : null;
+    Future<StartChoice?> prompt(GrantFailure failure) async =>
+        interactive ? _promptVerification(failure, current, action) : null;
     while (current()) {
       if (grants == null) await _reloadInstallationStore();
       if (!current()) return null;
@@ -13016,7 +13048,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
             prompt: prompt,
             current: current,
             timeout: _verificationTimeout,
-            allowOffline: allowOffline);
+            allowOffline: interactive && action == VerificationAction.connect);
       }
       final choice = await prompt(unavailable);
       if (choice != StartChoice.retry) return choice;
@@ -13052,7 +13084,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     try {
       final choice = await _verifyAccess(
           current: current,
-          allowOffline: !reconnecting,
+          action: VerificationAction.connect,
           interactive: !reconnecting);
       if (!current() || _refuseConnectIfAirborne()) return false;
       if (choice == StartChoice.offline && !reconnecting) {
@@ -13387,7 +13419,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       case 'maintenance':
         return 'Service is under maintenance. Try again later.';
       case 'network_error':
-        return 'Unable to connect to the MeshMapper server. Please check your internet connection and try again.';
+        return serverUnreachable;
       case 'clock_error':
         return serverMessage ??
             'Device clock error. Power-cycle your device to reset it.';
@@ -13922,7 +13954,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
             '(retry in ${retrySeconds}s)');
         _scheduleZoneCheckRetry(
           seconds: retrySeconds,
-          error: 'Verify your internet connection',
+          error: serverUnreachable,
           reason: 'network',
         );
         return;

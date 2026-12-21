@@ -12,6 +12,24 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  for (final state in [_NetworkErrorState(), _ZoneUnavailableState()]) {
+    testWidgets('server reachability at ${state.runtimeType}', (tester) async {
+      addTearDown(state.dispose);
+      await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+        value: state,
+        child: const MaterialApp(home: ConnectionScreen()),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('Connection interrupted'), findsOneWidget);
+      expect(find.textContaining('Check your connection'), findsOneWidget);
+      expect(find.textContaining('No Internet'), findsNothing);
+      expect(find.text('Uploads paused'), findsNothing);
+      if (state is _ZoneUnavailableState) {
+        expect(find.widgetWithText(FilledButton, 'Go Offline'), findsOneWidget);
+      }
+    });
+  }
+
   testWidgets('waiting for GPS offers a retry before checking the zone',
       (tester) async {
     final appState = _WaitingForGpsState();
@@ -270,4 +288,20 @@ class _WaitingForGpsState extends _ConnectedAppState {
   Future<void> restartGpsAfterPermission({bool keepTracking = false}) async {
     restarts++;
   }
+}
+
+class _NetworkErrorState extends _PairingErrorState {
+  @override
+  bool get isNetworkError => true;
+}
+
+class _ZoneUnavailableState extends _WaitingForGpsState {
+  @override
+  GpsStatus get gpsStatus => GpsStatus.locked;
+  @override
+  String get zoneCheckError => 'Timeout';
+  @override
+  String get zoneCheckErrorReason => 'network';
+  @override
+  int get zoneCheckRetryCountdown => 15;
 }

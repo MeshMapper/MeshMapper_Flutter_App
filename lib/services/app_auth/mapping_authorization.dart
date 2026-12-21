@@ -276,6 +276,13 @@ class MappingAuthorization {
         rethrow;
       }
       if (!current() || !auth.sameOwner(grant)) throw unavailable;
+      // A gateway timeout can have a valid JSON body. It is not a radio
+      // registration failure. Keep the normal retry delay handling for 503.
+      if ((route == 'auth' || body['action'] == 'offline_chunk') &&
+          (response.statusCode == 408 ||
+              response.statusCode >= 500 && response.statusCode != 503)) {
+        throw unavailable;
+      }
       final result = response.statusCode == 429 || response.statusCode == 503
           ? const <String, Object?>{}
           : authJsonObject(utf8.decode(response.bodyBytes));

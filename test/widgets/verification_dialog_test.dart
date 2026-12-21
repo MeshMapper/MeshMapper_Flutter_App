@@ -29,7 +29,8 @@ void main() {
         .pumpWidget(MaterialApp(navigatorKey: key, home: const Scaffold()));
     final result = showVerificationDialog(
         key.currentState!.overlay!.context, blocked,
-        allowOffline: true, account: () => fail('no account fallback'));
+        action: VerificationAction.connect,
+        account: () => fail('no account fallback'));
     await tester.pumpAndSettle();
     expect(drafts, isEmpty);
     expect(find.textContaining('copy of MeshMapper'), findsOneWidget);
@@ -75,7 +76,7 @@ void main() {
       });
       final result = showVerificationDialog(
           key.currentState!.overlay!.context, blocked,
-          allowOffline: false);
+          action: VerificationAction.upload);
       await tester.pumpAndSettle();
       expect(find.text('Go Offline'), findsNothing);
       await tester.tap(find.text('Request review by email'));
@@ -114,7 +115,7 @@ void main() {
     ]) {
       final result = showVerificationDialog(
           key.currentState!.overlay!.context, GrantFailure(status),
-          allowOffline: true);
+          action: VerificationAction.connect);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       expect(find.text('Request review by email'), findsOneWidget);
@@ -139,10 +140,10 @@ void main() {
         .pumpWidget(MaterialApp(navigatorKey: key, home: const Scaffold()));
     final prompt = showVerificationDialog(
         key.currentState!.overlay!.context, unavailable,
-        allowOffline: true);
+        action: VerificationAction.connect);
     await tester.pumpAndSettle();
     expect(find.text('Retry verification'), findsOneWidget);
-    expect(find.text('Uploads paused'), findsOneWidget);
+    expect(find.text('Connection interrupted'), findsOneWidget);
     expect(find.textContaining('Check your connection'), findsOneWidget);
     expect(find.textContaining('Offline Sessions'), findsOneWidget);
     expect(find.text('Request review by email'), findsNothing);
@@ -157,16 +158,70 @@ void main() {
     expect(await prompt, StartChoice.offline);
     final upload = showVerificationDialog(
         key.currentState!.overlay!.context, unavailable,
-        allowOffline: false);
+        action: VerificationAction.upload);
     await tester.pumpAndSettle();
     expect(find.text('Go Offline'), findsNothing);
     expect(find.textContaining('Offline Sessions'), findsNothing);
-    expect(find.widgetWithText(FilledButton, 'Retry verification'),
+    expect(find.text('Connection interrupted'), findsOneWidget);
+    expect(find.textContaining('confirm your upload'), findsOneWidget);
+    expect(find.textContaining('Retrying won’t create duplicates'),
         findsOneWidget);
-    await tester.tap(find.byTooltip('Close'));
+    expect(find.text('Request review by email'), findsNothing);
+    await tester.tap(find.widgetWithText(FilledButton, 'Retry upload'));
     await tester.pumpAndSettle();
-    expect(await upload, isNull);
+    expect(await upload, StartChoice.retry);
   });
+  testWidgets('only reviewable restrictions look like a block', (tester) async {
+    const restrictions = {
+      AuthStatus.installRevoked,
+      AuthStatus.radioRevoked,
+      AuthStatus.accountSuspended,
+      AuthStatus.approvalDeclined,
+    };
+    for (final status in AuthStatus.values) {
+      await tester.pumpWidget(MaterialApp(
+          home: VerificationDialog(
+              key: UniqueKey(),
+              failure: GrantFailure(status),
+              action: VerificationAction.connect)));
+      final expected =
+          restrictions.contains(status) ? findsOneWidget : findsNothing;
+      expect(find.text('Uploads paused'), expected, reason: status.name);
+      expect(find.text('Request review by email'), expected,
+          reason: status.name);
+      expect(
+          find.text('Connection interrupted'),
+          status == AuthStatus.verificationUnavailable
+              ? findsOneWidget
+              : findsNothing,
+          reason: status.name);
+    }
+  });
+
+  testWidgets('zone timeout offers a zone retry without an access warning',
+      (tester) async {
+    await tester.pumpWidget(const MaterialApp(
+        home: VerificationDialog(
+            failure: unavailable, action: VerificationAction.checkZone)));
+    expect(find.text('Connection interrupted'), findsOneWidget);
+    expect(find.textContaining('reach MeshMapper'), findsOneWidget);
+    expect(find.text('Offline mode stays on.'), findsOneWidget);
+    expect(find.text('Retry zone check'), findsOneWidget);
+    expect(find.text('Uploads paused'), findsNothing);
+  });
+
+  testWidgets('going online never promises a saved upload or another recording',
+      (tester) async {
+    await tester.pumpWidget(const MaterialApp(
+        home: VerificationDialog(
+            failure: unavailable, action: VerificationAction.goOnline)));
+    expect(find.text('Connection interrupted'), findsOneWidget);
+    expect(find.text('Offline mode stays on.'), findsOneWidget);
+    expect(find.text('Go Offline'), findsNothing);
+    expect(find.text('Retry upload'), findsNothing);
+    expect(find.text('Retry verification'), findsOneWidget);
+  });
+
   testWidgets('restored personal uploads go to sign-in instead of a retry loop',
       (tester) async {
     final key = GlobalKey<NavigatorState>();
@@ -176,7 +231,8 @@ void main() {
     for (final offline in [true, false]) {
       final choice = showVerificationDialog(
           key.currentState!.overlay!.context, blocked,
-          allowOffline: offline,
+          action:
+              offline ? VerificationAction.connect : VerificationAction.upload,
           requiresReauthentication: true,
           account: () => opened++);
       await tester.pumpAndSettle();
@@ -196,7 +252,8 @@ void main() {
     for (final status in [AuthStatus.proofInvalid, AuthStatus.installRevoked]) {
       await tester.pumpWidget(MaterialApp(
           home: VerificationDialog(
-              failure: GrantFailure(status), allowOffline: true)));
+              failure: GrantFailure(status),
+              action: VerificationAction.connect)));
       expect(find.text('Try again'), findsOneWidget);
       expect(find.text('Account settings'), findsNothing);
       expect(find.text('Retry verification'), findsNothing);
@@ -209,12 +266,10 @@ void main() {
     await tester.pumpWidget(MaterialApp(
         home: VerificationDialog(
             failure: const GrantFailure(AuthStatus.deviceUnsupported),
-            allowOffline: true,
+            action: VerificationAction.connect,
             account: () => opened++)));
-    expect(find.text('Uploads paused'), findsOneWidget);
-    expect(
-        find.textContaining(
-            'This phone or this build of the app cannot prove that it runs the official MeshMapper app'),
+    expect(find.text('Personal uploads'), findsOneWidget);
+    expect(find.textContaining('cannot be verified automatically'),
         findsOneWidget);
     expect(find.textContaining('Account settings'), findsWidgets);
     expect(find.text('Try again'), findsNothing);
@@ -232,14 +287,18 @@ void main() {
     const clock = "Check the phone's date and time";
     await tester.pumpWidget(const MaterialApp(
         home: VerificationDialog(
-            failure: invalidProof, allowOffline: true, clockOff: true)));
+            failure: invalidProof,
+            action: VerificationAction.connect,
+            clockOff: true)));
     expect(find.textContaining(clock), findsOneWidget);
     expect(find.textContaining('Verification failed'), findsNothing);
     expect(find.text('Try again'), findsOneWidget);
     expect(find.text('Account settings'), findsNothing);
     await tester.pumpWidget(MaterialApp(
         home: VerificationDialog(
-            key: UniqueKey(), failure: invalidProof, allowOffline: true)));
+            key: UniqueKey(),
+            failure: invalidProof,
+            action: VerificationAction.connect)));
     expect(find.textContaining('Verification failed'), findsOneWidget);
     expect(find.textContaining(clock), findsNothing);
     // The clock is no explanation for any other refusal.
@@ -247,7 +306,7 @@ void main() {
         home: VerificationDialog(
             key: UniqueKey(),
             failure: const GrantFailure(AuthStatus.installRevoked),
-            allowOffline: true,
+            action: VerificationAction.connect,
             clockOff: true)));
     expect(find.textContaining(clock), findsNothing);
   });
@@ -261,7 +320,7 @@ void main() {
         key.currentState!.overlay!.context,
         const GrantFailure(AuthStatus.rateLimited,
             retryAfter: Duration(seconds: 10)),
-        allowOffline: false);
+        action: VerificationAction.upload);
     await tester.pumpAndSettle();
     expect(find.textContaining('Retry in'), findsOneWidget);
     expect(tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
@@ -293,7 +352,7 @@ void main() {
         key.currentState!.overlay!.context,
         const GrantFailure(AuthStatus.verificationUnavailable,
             retryAfter: Duration(seconds: 3)),
-        allowOffline: true);
+        action: VerificationAction.connect);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     final offline = find.widgetWithText(FilledButton, 'Go Offline');
@@ -319,7 +378,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(
         home: VerificationDialog(
             failure: const GrantFailure(AuthStatus.updateRequired),
-            allowOffline: false,
+            action: VerificationAction.upload,
             update: StoreLinks.testFlight,
             account: () => fail('fallback'))));
     expect(find.text('Update in TestFlight'), findsOneWidget);
@@ -336,7 +395,7 @@ void main() {
     for (final status in [AuthStatus.updateRequired, AuthStatus.buildBlocked]) {
       final result = showVerificationDialog(
           key.currentState!.overlay!.context, GrantFailure(status),
-          allowOffline: true,
+          action: VerificationAction.connect,
           update: StoreLinks.testFlight,
           account: () => fail('fallback'));
       await tester.pumpAndSettle();
@@ -356,7 +415,8 @@ void main() {
         .pumpWidget(MaterialApp(navigatorKey: key, home: const Scaffold()));
     final result = showVerificationDialog(
         key.currentState!.overlay!.context, unavailable,
-        allowOffline: true, account: () => fail('automatic account fallback'));
+        action: VerificationAction.connect,
+        account: () => fail('automatic account fallback'));
     await tester.pumpAndSettle();
     expect(find.text('Account settings'), findsNothing);
     await tester.tap(find.text('Retry verification'));

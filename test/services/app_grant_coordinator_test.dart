@@ -4745,7 +4745,7 @@ void main() {
           (_, __, ___, ____) async => denial(AuthStatus.updateRequired));
       app.installerStoreReader = () async => receipt;
       StoreLink? shown;
-      app.verificationPrompt = (failure, allowOffline, link) async {
+      app.verificationPrompt = (failure, action, link) async {
         shown = link;
         return null;
       };
@@ -4988,8 +4988,8 @@ void main() {
       });
       final answer = Completer<http.Response>();
       respond = (_) => answer.future;
-      app.verificationPrompt = (failure, allowOffline, link) async {
-        expect(allowOffline, true);
+      app.verificationPrompt = (failure, action, link) async {
+        expect(action, VerificationAction.connect);
         return record ? StartChoice.offline : null;
       };
       final proceed =
@@ -5330,6 +5330,50 @@ void main() {
     expect(app.isConnected, false);
   });
 
+  for (final cancel in [false, true]) {
+    test(
+        'going online retries the zone check only while current (cancel=$cancel)',
+        () async {
+      final app = await provider((_, __, ___, ____) async => fail('no drive'),
+          connected: true, recording: true);
+      api.zoneOutages = 2;
+      app.verificationPrompt = (failure, action, _) async {
+        expect(action, VerificationAction.checkZone);
+        expect(failure.status, AuthStatus.verificationUnavailable);
+        if (cancel) app.cancelVerification();
+        return api.zoneChecks == 1 ? StartChoice.retry : null;
+      };
+      final result = await app.retryOnlineMode();
+      expect(result.success, false);
+      expect(result.error, isNull);
+      expect(api.zoneChecks, cancel ? 1 : 2);
+      expect(app.offlineMode, true);
+      expect(api.sessionId, isNull);
+    });
+  }
+
+  for (final code in [408, 502, 504]) {
+    test('HTTP $code during admission offers a connection retry', () async {
+      var sends = 0;
+      final app = await provider((_, __, ___, ____) async {
+        sends++;
+        return reply({'success': false, 'reason': 'gateway_error'}, code);
+      });
+      final prompts = <AuthStatus>[];
+      app.verificationPrompt = (failure, action, _) async {
+        expect(action, VerificationAction.connect);
+        prompts.add(failure.status);
+        return null;
+      };
+      expect(await app.authorizeConnection(ServerConfig.revision.value), true);
+      final result = await app.createAuthCallback()();
+      expect(result?['reason'], 'network_error');
+      expect(prompts, [AuthStatus.verificationUnavailable]);
+      expect(sends, 1);
+      expect(api.sessionId, isNull);
+    });
+  }
+
   for (final status in [
     AuthStatus.updateRequired,
     AuthStatus.verificationUnavailable,
@@ -5345,9 +5389,10 @@ void main() {
           return denial(status);
         });
         final prompts = <GrantFailure>[];
-        app.verificationPrompt = (failure, allowOffline, link) async {
+        app.verificationPrompt = (failure, action, link) async {
           prompts.add(failure);
-          expect(allowOffline, !manual);
+          expect(action,
+              manual ? VerificationAction.upload : VerificationAction.connect);
           expect(link != null, status == AuthStatus.updateRequired);
           return null;
         };
@@ -5394,9 +5439,9 @@ void main() {
         return denial(status);
       }, connected: true, recording: true);
       final prompts = <AuthStatus>[];
-      app.verificationPrompt = (failure, allowOffline, link) async {
+      app.verificationPrompt = (failure, action, link) async {
         prompts.add(failure.status);
-        expect(allowOffline, false);
+        expect(action, VerificationAction.goOnline);
         expect(link,
             status == AuthStatus.updateRequired ? StoreLinks.playStore : null);
         return null;
@@ -5404,9 +5449,49 @@ void main() {
       final result = await app.retryOnlineMode();
       expect(result.success, false);
       expect(prompts, [status], reason: result.error);
+      expect(result.error, isNull, reason: 'Avoid a second error dialog');
       expect(sends, 1);
       expect(app.offlineMode, true);
       expect(api.sessionId, isNull);
+    });
+  }
+
+  for (final timeout in [true, false]) {
+    test(
+        'interrupted chunk keeps the recording and offers upload retry (timeout=$timeout)',
+        () async {
+      final app = await provider((grant, route, body, id) async {
+        if (body['reason'] == 'connect') {
+          return reply({
+            'success': true,
+            'session_id': 'offline-20261217-0001',
+            'offline_mode': true,
+            'rx_allowed': true,
+            'tx_allowed': false,
+            'expires_at': time + 300
+          });
+        }
+        if (body['action'] == 'offline_chunk') {
+          if (timeout) throw TimeoutException('unanswered');
+          return reply({'success': false, 'reason': 'gateway_error'}, 502);
+        }
+        return reply({'success': true});
+      });
+      await offline.saveSession([
+        {'type': 'RX'}
+      ], deviceName: 'Radio', devicePublicKey: 'aa' * 32);
+      final original = offline.sessions.single;
+      final prompts = <AuthStatus>[];
+      app.verificationPrompt = (failure, action, _) async {
+        expect(action, VerificationAction.upload);
+        prompts.add(failure.status);
+        return null;
+      };
+      expect(await app.uploadOfflineSessionWithAuth(original.filename),
+          OfflineUploadResult.verificationRefused);
+      expect(prompts, [AuthStatus.verificationUnavailable]);
+      expect(offline.sessions.single.source, original.source);
+      expect(offline.sessions.single.uploaded, false);
     });
   }
 
@@ -5450,8 +5535,8 @@ void main() {
       {'type': 'RX'}
     ], deviceName: 'Radio', devicePublicKey: 'aa' * 32);
     final original = offline.sessions.single;
-    app.verificationPrompt = (failure, allowOffline, link) async {
-      expect(allowOffline, false);
+    app.verificationPrompt = (failure, action, link) async {
+      expect(action, VerificationAction.upload);
       expect(
           failure.retryAfter, greaterThanOrEqualTo(const Duration(seconds: 5)));
       expect(offline.sessions.single.source, original.source);
@@ -6518,8 +6603,8 @@ void main() {
       final app = await provider((_, __, ___, ____) async =>
           denial(AuthStatus.verificationUnavailable));
       final presented = Completer<void>(), choice = Completer<StartChoice>();
-      app.verificationPrompt = (_, allowOffline, __) async {
-        expect(allowOffline, true);
+      app.verificationPrompt = (_, action, __) async {
+        expect(action, VerificationAction.connect);
         presented.complete();
         return choice.future;
       };
@@ -6669,9 +6754,9 @@ void main() {
         'evidence_due_at': time + 86400
       });
     };
-    app.verificationPrompt = (failure, allowOffline, _) async {
+    app.verificationPrompt = (failure, action, _) async {
       prompts.add(failure.status);
-      expect(allowOffline, true);
+      expect(action, VerificationAction.connect);
       expect(coordinator.canConsent, false);
       expect(
           failure.retryAfter, greaterThanOrEqualTo(const Duration(seconds: 5)));
@@ -6711,7 +6796,7 @@ void main() {
     });
     expect(await app.authorizeConnection(ServerConfig.revision.value), true);
     var prompts = 0;
-    app.verificationPrompt = (failure, allowOffline, _) async {
+    app.verificationPrompt = (failure, action, _) async {
       if (++prompts == 1) {
         respond = (input) {
           if (input['purpose'] == 'recover') {
@@ -7284,14 +7369,20 @@ class _SyntheticProvider extends AppStateProvider {
 }
 
 class _SyntheticApi extends ApiService {
+  int zoneOutages = 0;
+  int zoneChecks = 0;
+
   @override
   Future<Map<String, dynamic>?> checkZoneStatus(
-          {required double lat,
-          required double lon,
-          required double accuracyMeters,
-          required String appVersion,
-          String? radioFreq}) async =>
-      {'success': true, 'in_zone': true};
+      {required double lat,
+      required double lon,
+      required double accuracyMeters,
+      required String appVersion,
+      String? radioFreq}) async {
+    zoneChecks++;
+    if (zoneChecks <= zoneOutages) return null;
+    return {'success': true, 'in_zone': true};
+  }
 
   _SyntheticApi(MappingAuthorization auth)
       : super(

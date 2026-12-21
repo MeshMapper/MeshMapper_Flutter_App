@@ -16,6 +16,7 @@ import '../services/server_config.dart';
 import '../utils/debug_logger_io.dart';
 import '../utils/distance_formatter.dart';
 import '../utils/slots_chip.dart';
+import '../utils/connection_messages.dart';
 import '../utils/store_links.dart';
 import '../services/bluetooth/bluetooth_service.dart';
 import '../services/location_consent.dart';
@@ -1535,16 +1536,16 @@ class _ConnectionScreenState extends State<ConnectionScreen>
               SizedBox(height: isLandscape ? 8 : 16),
               Text(
                 appState.isNetworkError
-                    ? 'Server Unreachable'
+                    ? connectionInterrupted
                     : appState.isAuthError
-                        ? 'Authentication Failed'
+                        ? 'Couldn’t verify access'
                         : 'Connection Failed',
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               const SizedBox(height: 8),
               Text(
                 appState.isNetworkError
-                    ? 'MeshMapper services unreachable, try again or use offline mode.'
+                    ? serverUnreachable
                     : appState.connectionError ?? 'Unknown error',
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.bodySmall,
@@ -1599,7 +1600,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
       // Network error: show wifi off indicator
     } else if (appState.zoneCheckErrorReason == 'network') {
       locationIcon = Icons.wifi_off;
-      locationText = 'No Internet';
+      locationText = 'Can’t reach server';
       locationColor = Colors.red;
       // Clock error: a stale position is a wrong phone clock, not bad GPS
     } else if (appState.zoneCheckErrorReason == 'gps_stale') {
@@ -1947,8 +1948,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
               // Primary action: Enable Offline Mode
               FilledButton.icon(
                 onPressed: () => appState.setOfflineMode(true),
-                icon: const Icon(Icons.cloud_off),
-                label: const Text('Enable Offline Mode'),
+                icon: const Icon(OfflineModeToggle.goOfflineIcon),
+                label: const Text(OfflineModeToggle.goOfflineLabel),
                 style: FilledButton.styleFrom(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
@@ -1980,7 +1981,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                     const SizedBox(width: 8),
                     Flexible(
                       child: Text(
-                        'Wardrive offline now, upload when service is restored.',
+                        'Record offline now and upload when you reconnect.',
                         style: TextStyle(
                             fontSize: 13, color: Colors.blue.shade700),
                       ),
@@ -2074,7 +2075,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                   ),
                   const SizedBox(height: 16),
                   const Text(
-                    'No Internet Connection',
+                    connectionInterrupted,
                     style: TextStyle(
                       fontSize: 20,
                       fontWeight: FontWeight.bold,
@@ -2082,7 +2083,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Unable to reach MeshMapper. Check your connection, or wardrive offline.',
+                    serverUnreachable,
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 14,
@@ -2112,8 +2113,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                   const SizedBox(height: 24),
                   FilledButton.icon(
                     onPressed: () => appState.setOfflineMode(true),
-                    icon: const Icon(Icons.cloud_off),
-                    label: const Text('Enable Offline Mode'),
+                    icon: const Icon(OfflineModeToggle.goOfflineIcon),
+                    label: const Text(OfflineModeToggle.goOfflineLabel),
                     style: FilledButton.styleFrom(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 24, vertical: 12),
@@ -2136,7 +2137,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                         const SizedBox(width: 8),
                         Flexible(
                           child: Text(
-                            'Wardrive offline now, upload when service is restored.',
+                            'Record offline now and upload when you reconnect.',
                             style: TextStyle(
                                 fontSize: 13, color: Colors.blue.shade700),
                           ),

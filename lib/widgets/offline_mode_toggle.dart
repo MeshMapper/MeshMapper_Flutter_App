@@ -61,14 +61,14 @@ class OfflineModeToggle extends StatelessWidget {
         Navigator.of(context).pop();
       }
 
-      // Show error dialog if switch failed
-      if (!result.success && context.mounted) {
+      // Verification failures already had their own dialog.
+      if (!result.success && result.error != null && context.mounted) {
         showDialog(
           context: context,
           builder: (dialogContext) => AlertDialog(
-            title: const Text('Mode Switch Failed'),
+            title: Text(newMode ? 'Couldn’t go offline' : 'Still offline'),
             content: Text(
-              result.error ?? 'An unknown error occurred',
+              result.error!,
               style: const TextStyle(fontSize: 14),
             ),
             actions: [

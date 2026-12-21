@@ -12,6 +12,7 @@ import '../../services/offline_session_export.dart';
 import '../../services/offline_session_service.dart';
 import '../../utils/debug_logger_io.dart';
 import '../../utils/share_origin.dart';
+import '../../utils/connection_messages.dart';
 import '../../utils/store_links.dart';
 import '../../widgets/update_required_panel.dart';
 import 'settings_section_card.dart';
@@ -338,11 +339,10 @@ class DataSettingsPage extends StatelessWidget {
           backgroundColor = Colors.red;
           break;
         case OfflineUploadResult.verificationRefused:
-          message = 'Uploads paused. Check upload access in Account settings.';
-          backgroundColor = Colors.orange;
-          break;
+          // The verification prompt already gave the reason and next step.
+          return;
         case OfflineUploadResult.networkError:
-          message = 'Network error - tap again to retry';
+          message = uploadUnconfirmed;
           backgroundColor = Colors.orange;
           break;
         case OfflineUploadResult.gpsRequired:

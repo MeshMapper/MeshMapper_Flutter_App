@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/providers/app_state_provider.dart';
 import 'package:mesh_mapper/screens/settings/data_settings_page.dart';
 import 'package:mesh_mapper/services/offline_session_service.dart';
+import 'package:mesh_mapper/utils/store_links.dart';
 import 'package:provider/provider.dart';
 
 class _Sessions extends ChangeNotifier implements AppStateProvider {
@@ -31,10 +32,30 @@ class _Sessions extends ChangeNotifier implements AppStateProvider {
         data: const {}),
   ];
   @override
+  Future<OfflineUploadResult> uploadOfflineSessionWithAuth(
+    String filename, {
+    void Function(String status)? onProgress,
+    ValueChanged<AppUpdateRequirement>? onUpdateRequired,
+  }) async =>
+      OfflineUploadResult.verificationRefused;
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
+  testWidgets('closing verification does not add a misleading account warning',
+      (tester) async {
+    final state = _Sessions(false);
+    addTearDown(state.dispose);
+    await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+        value: state, child: const MaterialApp(home: DataSettingsPage())));
+    await tester.tap(find.widgetWithIcon(IconButton, Icons.cloud_upload).last);
+    await tester.pumpAndSettle();
+    expect(find.byType(SnackBar), findsNothing);
+    expect(find.text('2026-12-20.json'), findsOneWidget);
+  });
+
   for (final width in [320, 390, 800]) {
     testWidgets('Offline session actions fit at $width logical pixels',
         (tester) async {

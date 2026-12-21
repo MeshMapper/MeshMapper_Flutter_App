@@ -9,8 +9,33 @@ import '../services/app_auth/enrollment_client.dart';
 import '../services/app_auth/grant_coordinator.dart';
 import '../services/app_auth/models.dart';
 import '../services/server_config.dart';
+import '../utils/connection_messages.dart';
 import '../utils/store_links.dart';
 import 'offline_mode_toggle.dart';
+
+String _title(AuthStatus status, bool clockOff) => switch (status) {
+      AuthStatus.verificationUnavailable => connectionInterrupted,
+      AuthStatus.rateLimited => 'Too many attempts',
+      AuthStatus.proofInvalid =>
+        clockOff ? 'Check your clock' : 'Verification failed',
+      AuthStatus.installRevoked ||
+      AuthStatus.radioRevoked ||
+      AuthStatus.accountSuspended ||
+      AuthStatus.approvalDeclined =>
+        'Uploads paused',
+      AuthStatus.approvalPending => 'Awaiting approval',
+      AuthStatus.signInRequired => 'Sign in required',
+      AuthStatus.consentWithdrawn => 'Upload permission needed',
+      AuthStatus.verificationUnsupported ||
+      AuthStatus.deviceUnsupported =>
+        'Personal uploads',
+      AuthStatus.buildBlocked || AuthStatus.updateRequired => 'Update required',
+      AuthStatus.operationConflict => 'Upload conflict',
+      AuthStatus.grantExpired => 'Verification expired',
+      AuthStatus.sessionExpired => 'Session expired',
+      AuthStatus.sessionRevoked => 'Session ended',
+      AuthStatus.unknown => 'Couldn’t verify access',
+    };
 
 String verificationMessage(AuthStatus status, {bool clockOff = false}) =>
     switch (status) {
@@ -31,7 +56,7 @@ String verificationMessage(AuthStatus status, {bool clockOff = false}) =>
       AuthStatus.verificationUnsupported =>
         'This installation could not be verified. You can request personal uploads in Account settings.',
       AuthStatus.deviceUnsupported =>
-        'This phone or this build of the app cannot prove that it runs the official MeshMapper app, so it cannot be verified automatically. '
+        'This phone or app version cannot be verified automatically. '
             'You can sign in and request personal uploads for this installation in Account settings. MeshMapper decides each request.',
       AuthStatus.buildBlocked ||
       AuthStatus.updateRequired =>
@@ -39,15 +64,22 @@ String verificationMessage(AuthStatus status, {bool clockOff = false}) =>
       AuthStatus.proofInvalid => clockOff
           ? "Check the phone's date and time. They differ from the server by more than a minute, "
               'so uploads cannot be verified. Turn on automatic date and time in your phone settings, then try again.'
-          : 'Verification failed. Check your device clock and app version, then try again. Contact support if this continues.',
+          : 'MeshMapper couldn’t verify this installation. Try again. If this continues, contact support.',
       AuthStatus.operationConflict =>
         'The server has a different record of this upload. Keep the recording and contact support.',
-      _ => 'Verification is temporarily unavailable.',
+      AuthStatus.verificationUnavailable => verificationUnavailable,
+      AuthStatus.rateLimited =>
+        'Wait a moment before trying to verify upload access again.',
+      AuthStatus.grantExpired => 'Verify upload access again to continue.',
+      AuthStatus.sessionExpired => 'Start a new session to continue.',
+      AuthStatus.sessionRevoked =>
+        'This session was revoked. Reconnect to check upload access.',
+      AuthStatus.unknown => 'MeshMapper couldn’t verify upload access.',
     };
 
 Future<StartChoice?> showVerificationDialog(
         BuildContext context, GrantFailure failure,
-        {required bool allowOffline,
+        {required VerificationAction action,
         StoreLink? update,
         VoidCallback? account,
         bool requiresReauthentication = false,
@@ -56,7 +88,7 @@ Future<StartChoice?> showVerificationDialog(
         context: context,
         builder: (_) => VerificationDialog(
             failure: failure,
-            allowOffline: allowOffline,
+            action: action,
             update: update,
             account: account,
             requiresReauthentication: requiresReauthentication,
@@ -66,13 +98,13 @@ class VerificationDialog extends StatefulWidget {
   const VerificationDialog(
       {super.key,
       required this.failure,
-      required this.allowOffline,
+      required this.action,
       this.update,
       this.account,
       this.requiresReauthentication = false,
       this.clockOff = false});
   final GrantFailure failure;
-  final bool allowOffline;
+  final VerificationAction action;
   final StoreLink? update;
   final VoidCallback? account;
 
@@ -139,6 +171,8 @@ class _VerificationDialogState extends State<VerificationDialog> {
   @override
   Widget build(BuildContext context) {
     final status = widget.failure.status;
+    final allowOffline = widget.action == VerificationAction.connect;
+    final uploading = widget.action == VerificationAction.upload;
     final outage = status == AuthStatus.rateLimited ||
         status == AuthStatus.verificationUnavailable;
     final resumePersonal =
@@ -165,17 +199,18 @@ class _VerificationDialogState extends State<VerificationDialog> {
     final message = switch (status) {
       AuthStatus.installRevoked when resumePersonal =>
         'Once an admin restores access, open Account settings and sign back in for uploads with the same account.',
-      AuthStatus.verificationUnavailable =>
-        'We couldn’t verify upload access. Check your connection and try again.',
-      AuthStatus.rateLimited =>
-        'Too many verification attempts. Wait a moment before trying again.',
+      AuthStatus.verificationUnavailable when uploading => uploadUnconfirmed,
+      AuthStatus.verificationUnavailable
+          when widget.action == VerificationAction.checkZone =>
+        serverUnreachable,
       _ => verificationMessage(status, clockOff: widget.clockOff),
     };
-    final retry = outage ||
-        (status == AuthStatus.installRevoked && !resumePersonal) ||
-        status == AuthStatus.proofInvalid ||
-        status == AuthStatus.updateRequired ||
-        status == AuthStatus.buildBlocked;
+    final retry = widget.action != VerificationAction.recheck &&
+        (outage ||
+            (status == AuthStatus.installRevoked && !resumePersonal) ||
+            status == AuthStatus.proofInvalid ||
+            status == AuthStatus.updateRequired ||
+            status == AuthStatus.buildBlocked);
     final openAccount = account ? widget.account : null;
     final update = widget.update;
     final hasAction = openAccount != null || update != null;
@@ -203,11 +238,27 @@ class _VerificationDialogState extends State<VerificationDialog> {
     void tryAgain() => Navigator.pop(context, StartChoice.retry);
     final seconds =
         (wait.inMicroseconds / Duration.microsecondsPerSecond).ceil();
-    final retryLabel = waiting
-        ? 'Retry in $seconds ${seconds == 1 ? 'second' : 'seconds'}'
-        : outage
-            ? 'Retry verification'
-            : 'Try again';
+    final retryLabel = switch (widget.action) {
+      _ when waiting =>
+        'Retry in $seconds ${seconds == 1 ? 'second' : 'seconds'}',
+      VerificationAction.upload when outage => 'Retry upload',
+      VerificationAction.checkZone => 'Retry zone check',
+      _ when outage => 'Retry verification',
+      _ => 'Try again',
+    };
+    final guidance = switch (widget.action) {
+      VerificationAction.connect =>
+        'Offline mode saves this drive on your phone. To upload it later, go to Settings › Data › Offline Sessions.',
+      VerificationAction.upload
+          when status == AuthStatus.verificationUnavailable =>
+        'Your recording is safe on this phone. Retrying won’t create duplicates.',
+      VerificationAction.upload =>
+        'Your recordings stay on this phone. You decide when to retry the upload.',
+      VerificationAction.checkZone ||
+      VerificationAction.goOnline =>
+        'Offline mode stays on.',
+      VerificationAction.recheck => null,
+    };
     final compact = MediaQuery.sizeOf(context).width < 355;
     return Dialog(
       backgroundColor: colors.surface,
@@ -225,7 +276,7 @@ class _VerificationDialogState extends State<VerificationDialog> {
               Expanded(
                   child: Semantics(
                 header: true,
-                child: Text('Uploads paused',
+                child: Text(_title(status, widget.clockOff),
                     style: theme.textTheme.titleLarge!.copyWith(
                         fontSize: compact ? 19 : 22,
                         fontWeight: FontWeight.w600,
@@ -270,14 +321,11 @@ class _VerificationDialogState extends State<VerificationDialog> {
                   ),
                 ),
             ],
-            Divider(color: colors.outline, height: request == null ? 32 : 24),
-            Text(
-                widget.allowOffline
-                    ? 'Offline mode saves this drive on your phone. To upload it later, go to Settings › Data › Offline Sessions.'
-                    : 'Your recordings stay on this phone. You decide when to retry the upload.',
-                style: body),
-            if (hasAction || widget.allowOffline || retry)
-              const SizedBox(height: 18),
+            if (guidance != null) ...[
+              Divider(color: colors.outline, height: request == null ? 32 : 24),
+              Text(guidance, style: body),
+            ],
+            if (hasAction || allowOffline || retry) const SizedBox(height: 18),
             if (openAccount != null)
               FilledButton(
                 style: primaryStyle,
@@ -298,7 +346,7 @@ class _VerificationDialogState extends State<VerificationDialog> {
                 },
                 child: Text(update.label, textAlign: TextAlign.center),
               ),
-            if (widget.allowOffline)
+            if (allowOffline)
               if (hasAction)
                 TextButton.icon(
                   style: TextButton.styleFrom(foregroundColor: accent),
@@ -314,7 +362,7 @@ class _VerificationDialogState extends State<VerificationDialog> {
                   label: const Text(OfflineModeToggle.goOfflineLabel),
                 ),
             if (retry)
-              if (!widget.allowOffline && !hasAction)
+              if (!allowOffline && !hasAction)
                 FilledButton(
                   style: primaryStyle,
                   onPressed: waiting ? null : tryAgain,
