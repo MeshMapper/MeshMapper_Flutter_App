@@ -12,6 +12,7 @@ import 'settings/close_app_tile.dart';
 import 'settings/data_settings_page.dart';
 import 'settings/developer_settings_page.dart';
 import 'settings/general_settings_page.dart';
+import 'settings/installation_status_page.dart';
 import 'settings/map_settings_page.dart';
 import 'settings/settings_section_card.dart';
 import 'settings/support_kofi_tile.dart';
@@ -113,6 +114,13 @@ class SettingsScreen extends StatelessWidget {
           if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS)
             const SettingsSectionCard(children: [SupportKofiTile()]),
           SettingsSectionCard(children: [
+            if (!kIsWeb)
+              _FolderTile(
+                icon: Icons.verified_outlined,
+                title: InstallationStatusPage.title,
+                subtitle: installationStatus(appState.grants),
+                builder: (_) => const InstallationStatusPage(),
+              ),
             _FolderTile(
               icon: Icons.info_outline,
               title: 'About & Support',

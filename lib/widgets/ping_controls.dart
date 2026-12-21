@@ -4,7 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../models/repeater.dart';
 import '../providers/app_state_provider.dart';
-import '../screens/settings/account_settings_page.dart';
+import '../screens/settings/installation_status_page.dart';
 import '../services/ping_service.dart';
 import '../services/repeater_admin/manage_target.dart';
 import '../services/repeater_admin/repeater_admin_models.dart';
@@ -263,12 +263,12 @@ Widget listeningControls(AppStateProvider state) {
               : () => state.toggleAutoPing(state.autoMode),
           child: const Text('Stop'),
         )
-      else if (action == ListeningAction.account)
+      else if (action == ListeningAction.installation)
         Builder(
           builder: (context) => TextButton(
             onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                builder: (_) => const AccountSettingsPage())),
-            child: const Text('Account settings'),
+                builder: (_) => const InstallationStatusPage())),
+            child: const Text(InstallationStatusPage.title),
           ),
         )
       else if (action == ListeningAction.reconnect)

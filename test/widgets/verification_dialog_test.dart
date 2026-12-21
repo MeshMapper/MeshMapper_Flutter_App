@@ -30,7 +30,7 @@ void main() {
     final result = showVerificationDialog(
         key.currentState!.overlay!.context, blocked,
         action: VerificationAction.connect,
-        account: () => fail('no account fallback'));
+        openInstallation: () => fail('no account fallback'));
     await tester.pumpAndSettle();
     expect(drafts, isEmpty);
     expect(find.textContaining('copy of MeshMapper'), findsOneWidget);
@@ -234,13 +234,14 @@ void main() {
           action:
               offline ? VerificationAction.connect : VerificationAction.upload,
           requiresReauthentication: true,
-          account: () => opened++);
+          openInstallation: () => opened++);
       await tester.pumpAndSettle();
       expect(find.textContaining('same account'), findsOneWidget);
       expect(find.text('Try again'), findsNothing);
       expect(find.text('Request review by email'), findsOneWidget);
       expect(find.text('Go Offline'), offline ? findsOneWidget : findsNothing);
-      await tester.tap(find.widgetWithText(FilledButton, 'Account settings'));
+      await tester
+          .tap(find.widgetWithText(FilledButton, 'Installation Status'));
       await tester.pumpAndSettle();
       expect(await choice, isNull);
     }
@@ -255,27 +256,28 @@ void main() {
               failure: GrantFailure(status),
               action: VerificationAction.connect)));
       expect(find.text('Try again'), findsOneWidget);
-      expect(find.text('Account settings'), findsNothing);
+      expect(find.text('Installation Status'), findsNothing);
       expect(find.text('Retry verification'), findsNothing);
     }
   });
 
-  testWidgets('a device that cannot attest is told why and sent to its account',
+  testWidgets(
+      'a device that cannot attest is told why and sent to Installation Status',
       (tester) async {
     var opened = 0;
     await tester.pumpWidget(MaterialApp(
         home: VerificationDialog(
             failure: const GrantFailure(AuthStatus.deviceUnsupported),
             action: VerificationAction.connect,
-            account: () => opened++)));
+            openInstallation: () => opened++)));
     expect(find.text('Personal uploads'), findsOneWidget);
     expect(find.textContaining('cannot be verified automatically'),
         findsOneWidget);
-    expect(find.textContaining('Account settings'), findsWidgets);
+    expect(find.text('Installation Status'), findsOneWidget);
     expect(find.text('Try again'), findsNothing);
     expect(find.text('Retry verification'), findsNothing);
     expect(find.text('Go Offline'), findsOneWidget);
-    await tester.tap(find.widgetWithText(FilledButton, 'Account settings'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Installation Status'));
     expect(opened, 1);
     expect(verificationMessage(AuthStatus.deviceUnsupported),
         isNot(verificationMessage(AuthStatus.verificationUnavailable)));
@@ -293,7 +295,7 @@ void main() {
     expect(find.textContaining(clock), findsOneWidget);
     expect(find.textContaining('Verification failed'), findsNothing);
     expect(find.text('Try again'), findsOneWidget);
-    expect(find.text('Account settings'), findsNothing);
+    expect(find.text('Installation Status'), findsNothing);
     await tester.pumpWidget(MaterialApp(
         home: VerificationDialog(
             key: UniqueKey(),
@@ -380,10 +382,10 @@ void main() {
             failure: const GrantFailure(AuthStatus.updateRequired),
             action: VerificationAction.upload,
             update: StoreLinks.testFlight,
-            account: () => fail('fallback'))));
+            openInstallation: () => fail('fallback'))));
     expect(find.text('Update in TestFlight'), findsOneWidget);
     expect(find.text('Go Offline'), findsNothing);
-    expect(find.text('Account settings'), findsNothing);
+    expect(find.text('Installation Status'), findsNothing);
     expect(find.text('Retry verification'), findsNothing);
   });
 
@@ -397,10 +399,10 @@ void main() {
           key.currentState!.overlay!.context, GrantFailure(status),
           action: VerificationAction.connect,
           update: StoreLinks.testFlight,
-          account: () => fail('fallback'));
+          openInstallation: () => fail('fallback'));
       await tester.pumpAndSettle();
       expect(find.text('Update in TestFlight'), findsOneWidget);
-      expect(find.text('Account settings'), findsNothing);
+      expect(find.text('Installation Status'), findsNothing);
       await tester.tap(find.text('Try again'));
       await tester.pumpAndSettle();
       expect(await result, StartChoice.retry, reason: status.name);
@@ -408,7 +410,7 @@ void main() {
   });
 
   testWidgets(
-      'driver can explicitly retry an outage without opening account settings',
+      'driver can explicitly retry an outage without opening Installation Status',
       (tester) async {
     final key = GlobalKey<NavigatorState>();
     await tester
@@ -416,9 +418,9 @@ void main() {
     final result = showVerificationDialog(
         key.currentState!.overlay!.context, unavailable,
         action: VerificationAction.connect,
-        account: () => fail('automatic account fallback'));
+        openInstallation: () => fail('automatic account fallback'));
     await tester.pumpAndSettle();
-    expect(find.text('Account settings'), findsNothing);
+    expect(find.text('Installation Status'), findsNothing);
     await tester.tap(find.text('Retry verification'));
     await tester.pumpAndSettle();
     expect(await result, StartChoice.retry);

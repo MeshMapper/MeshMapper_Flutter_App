@@ -13,7 +13,8 @@ import '../utils/connection_messages.dart';
 import '../utils/store_links.dart';
 import 'offline_mode_toggle.dart';
 
-String _title(AuthStatus status, bool clockOff) => switch (status) {
+String verificationTitle(AuthStatus status, {bool clockOff = false}) =>
+    switch (status) {
       AuthStatus.verificationUnavailable => connectionInterrupted,
       AuthStatus.rateLimited => 'Too many attempts',
       AuthStatus.proofInvalid =>
@@ -40,11 +41,11 @@ String _title(AuthStatus status, bool clockOff) => switch (status) {
 String verificationMessage(AuthStatus status, {bool clockOff = false}) =>
     switch (status) {
       AuthStatus.approvalPending =>
-        'Your upload request is waiting for review. Check the decision in Account settings.',
+        'Your upload request is waiting for review.',
       AuthStatus.signInRequired =>
-        'Sign in again in Account settings. Use the same account to keep your approval.',
+        'Sign in again with the same account to keep your approval.',
       AuthStatus.consentWithdrawn =>
-        'Upload permission was withdrawn. Sign in and request a new approval in Account settings.',
+        'Upload permission was withdrawn. Sign in and request a new approval.',
       AuthStatus.accountSuspended =>
         'Uploads for this account are suspended. A MeshMapper admin can review your access.',
       AuthStatus.approvalDeclined =>
@@ -54,10 +55,10 @@ String verificationMessage(AuthStatus status, {bool clockOff = false}) =>
       AuthStatus.radioRevoked =>
         'Uploads from this radio are blocked. A MeshMapper admin can review the block.',
       AuthStatus.verificationUnsupported =>
-        'This installation could not be verified. You can request personal uploads in Account settings.',
+        'This installation could not be verified. You can request personal uploads.',
       AuthStatus.deviceUnsupported =>
         'This phone or app version cannot be verified automatically. '
-            'You can sign in and request personal uploads for this installation in Account settings. MeshMapper decides each request.',
+            'Sign in to request personal uploads for this installation.',
       AuthStatus.buildBlocked ||
       AuthStatus.updateRequired =>
         'Update MeshMapper through your original app source to continue.',
@@ -81,7 +82,7 @@ Future<StartChoice?> showVerificationDialog(
         BuildContext context, GrantFailure failure,
         {required VerificationAction action,
         StoreLink? update,
-        VoidCallback? account,
+        VoidCallback? openInstallation,
         bool requiresReauthentication = false,
         bool clockOff = false}) =>
     showDialog<StartChoice>(
@@ -90,7 +91,7 @@ Future<StartChoice?> showVerificationDialog(
             failure: failure,
             action: action,
             update: update,
-            account: account,
+            openInstallation: openInstallation,
             requiresReauthentication: requiresReauthentication,
             clockOff: clockOff));
 
@@ -100,13 +101,13 @@ class VerificationDialog extends StatefulWidget {
       required this.failure,
       required this.action,
       this.update,
-      this.account,
+      this.openInstallation,
       this.requiresReauthentication = false,
       this.clockOff = false});
   final GrantFailure failure;
   final VerificationAction action;
   final StoreLink? update;
-  final VoidCallback? account;
+  final VoidCallback? openInstallation;
 
   /// An existing personal approval needs a fresh browser decision.
   final bool requiresReauthentication;
@@ -139,35 +140,6 @@ class _VerificationDialogState extends State<VerificationDialog> {
     super.dispose();
   }
 
-  // Email review works without an upload grant and carries no identifiers.
-  static const _address = ServerConfig.adminEmail;
-  bool _showAddress = false;
-  bool _copied = false;
-
-  Future<void> _email(String request) async {
-    final draft = Uri(
-      scheme: 'mailto',
-      path: _address,
-      query: 'subject=MeshMapper%20upload%20access%20review'
-          '&body=${Uri.encodeComponent(request)}',
-    );
-    try {
-      if (await launchUrl(draft, mode: LaunchMode.externalApplication)) return;
-    } on Exception {
-      // Some platforms throw when there is no mail app, others return false.
-    }
-    if (mounted) setState(() => _showAddress = true);
-  }
-
-  Future<void> _copyAddress() async {
-    try {
-      await Clipboard.setData(const ClipboardData(text: _address));
-      if (mounted) setState(() => _copied = true);
-    } on PlatformException {
-      // The visible address can still be selected by hand.
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final status = widget.failure.status;
@@ -177,7 +149,7 @@ class _VerificationDialogState extends State<VerificationDialog> {
         status == AuthStatus.verificationUnavailable;
     final resumePersonal =
         status == AuthStatus.installRevoked && widget.requiresReauthentication;
-    final account = resumePersonal ||
+    final needsSetup = resumePersonal ||
         {
           AuthStatus.verificationUnsupported,
           AuthStatus.deviceUnsupported,
@@ -186,19 +158,10 @@ class _VerificationDialogState extends State<VerificationDialog> {
           AuthStatus.consentWithdrawn
         }.contains(status);
     final wait = _until.difference(clock.now());
-    final request = switch (status) {
-      AuthStatus.installRevoked =>
-        'Please review the upload block on my copy of MeshMapper.',
-      AuthStatus.radioRevoked => 'Please review the upload block on my radio.',
-      AuthStatus.accountSuspended =>
-        'Please review the suspension of uploads on my account.',
-      AuthStatus.approvalDeclined =>
-        'Please review my declined request for upload access.',
-      _ => null,
-    };
+    final request = reviewRequest(status);
     final message = switch (status) {
       AuthStatus.installRevoked when resumePersonal =>
-        'Once an admin restores access, open Account settings and sign back in for uploads with the same account.',
+        'Once an admin restores access, sign back in for uploads with the same account.',
       AuthStatus.verificationUnavailable when uploading => uploadUnconfirmed,
       AuthStatus.verificationUnavailable
           when widget.action == VerificationAction.checkZone =>
@@ -211,14 +174,14 @@ class _VerificationDialogState extends State<VerificationDialog> {
             status == AuthStatus.proofInvalid ||
             status == AuthStatus.updateRequired ||
             status == AuthStatus.buildBlocked);
-    final openAccount = account ? widget.account : null;
+    final openSetup = needsSetup ? widget.openInstallation : null;
     final update = widget.update;
-    final hasAction = openAccount != null || update != null;
+    final hasAction = openSetup != null || update != null;
 
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final dark = colors.brightness == Brightness.dark;
-    final accent = dark ? const Color(0xFF6EE7B7) : const Color(0xFF047857);
+    final accent = verificationAccent(context);
     final body = theme.textTheme.bodyMedium!.copyWith(
         color: colors.onSurfaceVariant,
         fontSize: 15,
@@ -276,7 +239,8 @@ class _VerificationDialogState extends State<VerificationDialog> {
               Expanded(
                   child: Semantics(
                 header: true,
-                child: Text(_title(status, widget.clockOff),
+                child: Text(
+                    verificationTitle(status, clockOff: widget.clockOff),
                     style: theme.textTheme.titleLarge!.copyWith(
                         fontSize: compact ? 19 : 22,
                         fontWeight: FontWeight.w600,
@@ -294,46 +258,21 @@ class _VerificationDialogState extends State<VerificationDialog> {
             Text(message, style: body),
             if (request != null) ...[
               const SizedBox(height: 4),
-              if (_showAddress) ...[
-                const SizedBox(height: 8),
-                Text('No email app opened. Send your request to', style: body),
-                Row(children: [
-                  Expanded(
-                      child: SelectableText(_address,
-                          style: body.copyWith(
-                              color: accent, fontWeight: FontWeight.w600))),
-                  IconButton(
-                    tooltip: _copied ? 'Copied' : 'Copy email address',
-                    icon: Icon(
-                        _copied ? Icons.check_rounded : Icons.copy_rounded),
-                    onPressed: _copyAddress,
-                  ),
-                ]),
-              ] else
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    onPressed: () => _email(request),
-                    style: TextButton.styleFrom(
-                        foregroundColor: accent, padding: EdgeInsets.zero),
-                    icon: const Icon(Icons.mail_outline_rounded, size: 20),
-                    label: const Text('Request review by email'),
-                  ),
-                ),
+              UploadReviewLink(request: request, body: body),
             ],
             if (guidance != null) ...[
               Divider(color: colors.outline, height: request == null ? 32 : 24),
               Text(guidance, style: body),
             ],
             if (hasAction || allowOffline || retry) const SizedBox(height: 18),
-            if (openAccount != null)
+            if (openSetup != null)
               FilledButton(
                 style: primaryStyle,
                 onPressed: () {
                   Navigator.pop(context);
-                  openAccount();
+                  openSetup();
                 },
-                child: const Text('Account settings'),
+                child: const Text('Installation Status'),
               ),
             if (update != null)
               FilledButton(
@@ -392,5 +331,95 @@ class _VerificationDialogState extends State<VerificationDialog> {
         ),
       ),
     );
+  }
+}
+
+Color verificationAccent(BuildContext context) =>
+    Theme.of(context).brightness == Brightness.dark
+        ? const Color(0xFF6EE7B7)
+        : const Color(0xFF047857);
+
+String? reviewRequest(AuthStatus? status) => switch (status) {
+      AuthStatus.installRevoked =>
+        'Please review the upload block on my copy of MeshMapper.',
+      AuthStatus.radioRevoked => 'Please review the upload block on my radio.',
+      AuthStatus.accountSuspended =>
+        'Please review the suspension of uploads on my account.',
+      AuthStatus.approvalDeclined =>
+        'Please review my declined request for upload access.',
+      _ => null,
+    };
+
+class UploadReviewLink extends StatefulWidget {
+  const UploadReviewLink(
+      {super.key, required this.request, required this.body});
+  final String request;
+  final TextStyle body;
+
+  @override
+  State<UploadReviewLink> createState() => _UploadReviewLinkState();
+}
+
+class _UploadReviewLinkState extends State<UploadReviewLink> {
+  // Email review works without an upload grant and carries no identifiers.
+  static const _address = ServerConfig.adminEmail;
+  bool _showAddress = false;
+  bool _copied = false;
+
+  Future<void> _email(String request) async {
+    final draft = Uri(
+      scheme: 'mailto',
+      path: _address,
+      query: 'subject=MeshMapper%20upload%20access%20review'
+          '&body=${Uri.encodeComponent(request)}',
+    );
+    try {
+      if (await launchUrl(draft, mode: LaunchMode.externalApplication)) return;
+    } on Exception {
+      // Some platforms throw when there is no mail app, others return false.
+    }
+    if (mounted) setState(() => _showAddress = true);
+  }
+
+  Future<void> _copyAddress() async {
+    try {
+      await Clipboard.setData(const ClipboardData(text: _address));
+      if (mounted) setState(() => _copied = true);
+    } on PlatformException {
+      // The visible address can still be selected by hand.
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final body = widget.body;
+    final accent = verificationAccent(context);
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      if (_showAddress) ...[
+        const SizedBox(height: 8),
+        Text('No email app opened. Send your request to', style: body),
+        Row(children: [
+          Expanded(
+              child: SelectableText(_address,
+                  style: body.copyWith(
+                      color: accent, fontWeight: FontWeight.w600))),
+          IconButton(
+            tooltip: _copied ? 'Copied' : 'Copy email address',
+            icon: Icon(_copied ? Icons.check_rounded : Icons.copy_rounded),
+            onPressed: _copyAddress,
+          ),
+        ]),
+      ] else
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: () => _email(widget.request),
+            style: TextButton.styleFrom(
+                foregroundColor: accent, padding: EdgeInsets.zero),
+            icon: const Icon(Icons.mail_outline_rounded, size: 20),
+            label: const Text('Request review by email'),
+          ),
+        ),
+    ]);
   }
 }

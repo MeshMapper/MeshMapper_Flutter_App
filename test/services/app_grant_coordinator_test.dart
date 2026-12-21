@@ -16,6 +16,8 @@ import 'package:mesh_mapper/models/api_queue_item.dart';
 import 'package:mesh_mapper/models/connection_state.dart' show ConnectionStep;
 import 'package:mesh_mapper/providers/app_state_provider.dart';
 import 'package:mesh_mapper/screens/settings/account_settings_page.dart';
+import 'package:mesh_mapper/screens/settings/installation_status_page.dart';
+import 'package:mesh_mapper/screens/settings_screen.dart';
 import 'package:mesh_mapper/services/api_queue_service.dart';
 import 'package:mesh_mapper/services/api_service.dart';
 import 'package:mesh_mapper/services/app_auth/auth_store.dart';
@@ -4804,7 +4806,68 @@ void main() {
     gate.complete();
     expect(await send, false);
   });
-  testWidgets('revoked drive routes to Account settings and requires reconnect',
+  testWidgets(
+      'Installation Status is visible signed out, separate from Account',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 1100));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final app = (await tester.runAsync(() async {
+      await portal.logout();
+      return provider((_, __, ___, ____) async => fail('no drive'));
+    }))!;
+    await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+        value: app, child: const MaterialApp(home: SettingsScreen())));
+    await tester.pumpAndSettle();
+    final status = find.text('Installation Status');
+    final about = find.text('About & Support');
+    expect(find.text('Developer Tools'), findsNothing);
+    expect(
+        find.descendant(
+            of: find.ancestor(of: about, matching: find.byType(Card)),
+            matching: status),
+        findsOneWidget);
+    expect(tester.getTopLeft(status).dy, lessThan(tester.getTopLeft(about).dy));
+    expect(find.text('Not yet verified'), findsOneWidget);
+    await tester.tap(status);
+    await tester.pumpAndSettle();
+    expect(find.byType(InstallationStatusPage), findsOneWidget);
+    expect(find.text('Not yet verified'), findsOneWidget);
+    expect(find.text('Sign in to MyMeshMapper'), findsNothing);
+    expect(exchanges, isEmpty);
+    expect(browser, isEmpty);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('MeshMapper Account'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AccountSettingsPage), findsOneWidget);
+    expect(find.text('Sign in to MyMeshMapper'), findsOneWidget);
+    expect(find.text('Upload access'), findsNothing);
+    expect(status, findsNothing);
+  });
+
+  testWidgets('Installation Status distinguishes an outage from a block',
+      (tester) async {
+    final app = (await tester.runAsync(() async {
+      await portal.logout();
+      final app = await provider((_, __, ___, ____) async => fail('no drive'));
+      await require();
+      return app;
+    }))!;
+    await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+        value: app, child: const MaterialApp(home: InstallationStatusPage())));
+    expect(find.text('Verified'), findsOneWidget);
+    await tester.runAsync(
+        () => coordinator.handleStatus(AuthStatus.verificationUnavailable));
+    await tester.pumpAndSettle();
+    expect(find.text('Connection interrupted'), findsOneWidget);
+    expect(find.text('Retry verification'), findsOneWidget);
+    expect(find.text('Verified'), findsNothing);
+    expect(find.text('Request review by email'), findsNothing);
+    expect(find.text('Uploads paused'), findsNothing);
+  });
+
+  testWidgets(
+      'revoked drive routes to Installation Status and requires reconnect',
       (tester) async {
     var posts = 0;
     final app = (await tester.runAsync(() async {
@@ -4834,9 +4897,11 @@ void main() {
                     builder: (_, state, __) => listeningControls(state))))));
     expect(find.text('Retry'), findsNothing);
     expect(find.text('Record RX'), findsNothing);
-    await tester.tap(find.text('Account settings'));
+    await tester.tap(find.text('Installation Status'));
     await tester.pumpAndSettle();
-    expect(find.byType(AccountSettingsPage), findsOneWidget);
+    expect(find.byType(InstallationStatusPage), findsOneWidget);
+    expect(find.text('Uploads paused'), findsOneWidget);
+    expect(find.text('Request review by email'), findsOneWidget);
     expect(find.text('Try again'), findsOneWidget);
     await tester.runAsync(() async {
       generation += 2;
@@ -5211,8 +5276,8 @@ void main() {
         messages, contains("Uploads paused. Check the phone's date and time."));
     expect(
         messages,
-        isNot(contains(
-            'Uploads paused. Check upload access in Account settings.')));
+        isNot(
+            contains('Uploads paused. Check Settings > Installation Status.')));
   });
 
   test('the app answers a refused drive proof with one fresh admission',
@@ -6917,7 +6982,7 @@ void main() {
       return provider((_, __, ___, ____) async => fail('no drive'));
     }))!;
     await tester.pumpWidget(ChangeNotifierProvider.value(
-        value: app, child: const MaterialApp(home: AccountSettingsPage())));
+        value: app, child: const MaterialApp(home: InstallationStatusPage())));
     await tester.pumpAndSettle();
     final action = find.text('Sign back in for uploads');
     expect(action, findsOneWidget);
@@ -7125,7 +7190,8 @@ void main() {
         return provider((_, __, ___, ____) async => fail('no drive'));
       }))!;
       await tester.pumpWidget(ChangeNotifierProvider.value(
-          value: app, child: const MaterialApp(home: AccountSettingsPage())));
+          value: app,
+          child: const MaterialApp(home: InstallationStatusPage())));
       await tester.pumpAndSettle();
       final action = find.text('Sign back in for uploads');
       expect(find.textContaining('Change upload account'), findsNothing);
@@ -7189,7 +7255,7 @@ void main() {
       return provider((_, __, ___, ____) async => fail('no drive'));
     }))!;
     await tester.pumpWidget(ChangeNotifierProvider.value(
-        value: app, child: const MaterialApp(home: AccountSettingsPage())));
+        value: app, child: const MaterialApp(home: InstallationStatusPage())));
     await tester.pumpAndSettle();
     final change = find.text('Change upload account to @second');
     expect(change, findsOneWidget);
@@ -7212,7 +7278,7 @@ void main() {
   });
 
   testWidgets(
-      'the account page explains "cannot attest" and leaves the request to the driver',
+      'Installation Status explains "cannot attest" and leaves the request to the driver',
       (tester) async {
     final app = (await tester.runAsync(() async {
       attestRefusal = 'unsupported';
@@ -7220,7 +7286,7 @@ void main() {
       return provider((_, __, ___, ____) async => fail('no drive'));
     }))!;
     await tester.pumpWidget(ChangeNotifierProvider.value(
-        value: app, child: const MaterialApp(home: AccountSettingsPage())));
+        value: app, child: const MaterialApp(home: InstallationStatusPage())));
     await tester.pumpAndSettle();
     expect(find.textContaining('cannot be verified automatically'),
         findsOneWidget);
@@ -7237,7 +7303,7 @@ void main() {
     expect(exchanges, isEmpty);
   });
 
-  testWidgets('the account page names the phone clock after such a refusal',
+  testWidgets('Installation Status names the phone clock after such a refusal',
       (tester) async {
     final app = (await tester.runAsync(() async {
       final grant = await require();
@@ -7246,7 +7312,7 @@ void main() {
       return provider((_, __, ___, ____) async => fail('no drive'));
     }))!;
     await tester.pumpWidget(ChangeNotifierProvider.value(
-        value: app, child: const MaterialApp(home: AccountSettingsPage())));
+        value: app, child: const MaterialApp(home: InstallationStatusPage())));
     await tester.pumpAndSettle();
     expect(
         find.textContaining("Check the phone's date and time"), findsOneWidget);
@@ -7266,7 +7332,7 @@ void main() {
       return provider((_, __, ___, ____) async => fail('no drive'));
     }))!;
     await tester.pumpWidget(ChangeNotifierProvider.value(
-        value: app, child: const MaterialApp(home: AccountSettingsPage())));
+        value: app, child: const MaterialApp(home: InstallationStatusPage())));
     await tester.pumpAndSettle();
     expect(find.text('Sign back in for uploads'), findsOneWidget);
     expect(find.text('Personal uploads with @second'), findsNothing);
@@ -7289,7 +7355,7 @@ void main() {
       return provider((_, __, ___, ____) async => fail('no drive'));
     }))!;
     await tester.pumpWidget(ChangeNotifierProvider.value(
-        value: app, child: const MaterialApp(home: AccountSettingsPage())));
+        value: app, child: const MaterialApp(home: InstallationStatusPage())));
     await tester.pumpAndSettle();
     expect(find.text('Sign back in for uploads'), findsOneWidget);
     final change = find.text('Change upload account');
@@ -7311,7 +7377,7 @@ void main() {
       return provider((_, __, ___, ____) async => reply({}));
     }))!;
     await tester.pumpWidget(ChangeNotifierProvider.value(
-        value: app, child: const MaterialApp(home: AccountSettingsPage())));
+        value: app, child: const MaterialApp(home: InstallationStatusPage())));
     await tester.pumpAndSettle();
     final button = find.text('Sign back in for uploads');
     await tester.ensureVisible(button);
@@ -7332,7 +7398,7 @@ void main() {
       return provider((_, __, ___, ____) async => reply({}));
     }))!;
     await tester.pumpWidget(ChangeNotifierProvider.value(
-        value: app, child: const MaterialApp(home: AccountSettingsPage())));
+        value: app, child: const MaterialApp(home: InstallationStatusPage())));
     await tester.pumpAndSettle();
     expect(find.text('Sign back in for uploads'), findsNothing);
     final change = find.text('Change upload account to @second');

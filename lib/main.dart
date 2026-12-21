@@ -13,7 +13,7 @@ import 'debug/store_capture.dart';
 import 'models/noise_floor_session.dart';
 import 'providers/app_state_provider.dart';
 import 'screens/main_scaffold.dart';
-import 'screens/settings/account_settings_page.dart';
+import 'screens/settings/installation_status_page.dart';
 import 'widgets/verification_dialog.dart';
 import 'services/bluetooth/bluetooth_service.dart';
 import 'services/bluetooth/mobile_bluetooth.dart';
@@ -371,8 +371,8 @@ class _ThemedAppState extends State<_ThemedApp> {
               requiresReauthentication:
                   appState.grants?.requiresReauthentication ?? false,
               clockOff: appState.grants?.clockOff ?? false,
-              account: () => navigator.push(MaterialPageRoute<void>(
-                  builder: (_) => const AccountSettingsPage())));
+              openInstallation: () => navigator.push(MaterialPageRoute<void>(
+                  builder: (_) => const InstallationStatusPage())));
         };
 
         return MaterialApp(

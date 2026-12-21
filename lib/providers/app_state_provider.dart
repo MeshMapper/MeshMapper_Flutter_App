@@ -176,7 +176,7 @@ enum AutoMode {
       };
 }
 
-enum ListeningAction { capacity, account, reconnect }
+enum ListeningAction { capacity, installation, reconnect }
 
 /// Ping type for the top-heard overlay dots
 enum OverlayPingType { tx, disc, trace, rx }
@@ -2875,7 +2875,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       return ListeningAction.capacity;
     }
     return grants?.status != null
-        ? ListeningAction.account
+        ? ListeningAction.installation
         : ListeningAction.reconnect;
   }
 
@@ -12921,7 +12921,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       logError(
           grants?.clockOff == true
               ? "Uploads paused. Check the phone's date and time."
-              : 'Uploads paused. Check upload access in Account settings.',
+              : 'Uploads paused. Check Settings > Installation Status.',
           severity: ErrorSeverity.warning,
           autoSwitch: false);
     }

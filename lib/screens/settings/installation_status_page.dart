@@ -1,0 +1,293 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../../providers/app_state_provider.dart';
+import '../../services/app_auth/enrollment_client.dart';
+import '../../services/app_auth/grant_coordinator.dart';
+import '../../services/app_auth/models.dart';
+import '../../widgets/app_toast.dart';
+import '../../widgets/verification_dialog.dart';
+import 'portal_actions.dart';
+import 'settings_section_card.dart';
+
+/// Read the selected server's local state without starting an enrollment.
+String installationStatus(GrantCoordinator? access) {
+  if (access == null) return 'Status unavailable';
+  if (access.keyMissing) return 'Installation key missing';
+  if (access.awaitingConsent) return 'Waiting for browser confirmation';
+  if (access.status case final status?) {
+    if (status == AuthStatus.deviceUnsupported ||
+        status == AuthStatus.verificationUnsupported) {
+      return 'Personal approval needed';
+    }
+    return verificationTitle(status, clockOff: access.clockOff);
+  }
+  if (access.busy) return 'Checking upload access…';
+  if (access.needsRecovery) return 'Verification incomplete';
+  if (access.personal && access.hasApplication) {
+    return access.enrolled ? 'Personal uploads approved' : 'Awaiting approval';
+  }
+  if (access.enrolled) return 'Verified';
+  if (access.personalBuild) return 'Personal approval needed';
+  return 'Not yet verified';
+}
+
+class InstallationStatusPage extends StatelessWidget {
+  const InstallationStatusPage({super.key});
+
+  static const title = 'Installation Status';
+
+  @override
+  Widget build(BuildContext context) {
+    final appState = context.watch<AppStateProvider>();
+    return Scaffold(
+      appBar: AppBar(
+        toolbarHeight: 40,
+        title: const Text(title, style: TextStyle(fontSize: 18)),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+        children: [
+          if (appState.grants case final access?)
+            _uploadAccess(context, appState, access)
+          else
+            const SettingsSectionCard(children: [
+              ListTile(
+                leading: Icon(Icons.info_outline),
+                title: Text('Status unavailable'),
+                subtitle: Text(
+                    'MeshMapper couldn’t read the installation status. Try connecting again.'),
+              ),
+            ]),
+        ],
+      ),
+    );
+  }
+
+  Widget _uploadAccess(BuildContext context, AppStateProvider appState,
+      GrantCoordinator access) {
+    final status = access.status;
+    final name = access.accountName;
+    final user = access.portal.uploadAccount?.username;
+    final userId = access.portal.uploadAccount?.id;
+    final login = access.portal.uploadSession;
+    final enabled = !access.busy &&
+        !appState.isSwitchingServer &&
+        !appState.verifying &&
+        !appState.isConnecting;
+    final active = access.hasApplication;
+    final personal = access.personal;
+    final paused = access.needsRecovery || status != null;
+    final showConsent = access.canConsent;
+    final canReturn = access.requiresReauthentication &&
+        access.sameAccount != false &&
+        !showConsent;
+    final mayChange = enabled &&
+        !appState.isConnected &&
+        !appState.isAutoReconnecting &&
+        !appState.isUploadingOfflineSession;
+    final verified = access.enrolled &&
+        !paused &&
+        !access.keyMissing &&
+        !access.busy &&
+        !access.awaitingConsent;
+    final summary = switch (status) {
+      _ when access.keyMissing =>
+        'A new installation needs fresh verification or a new personal approval. '
+            'Your saved drives stay on this phone.',
+      _ when access.awaitingConsent =>
+        'Finish authorizing uploads in your browser or cancel this request.',
+      final reason? => verificationMessage(reason, clockOff: access.clockOff),
+      _ when access.busy => 'Checking this installation with the server.',
+      _ when access.needsRecovery => 'Try again to finish verification.',
+      _ when personal && active =>
+        'This installation uses a personal approval.',
+      _ when access.enrolled =>
+        'MeshMapper verified this installation. You can upload drives without signing in.',
+      _ when access.personalBuild =>
+        'Sign in to request personal uploads for this installation.',
+      _ =>
+        'MeshMapper checks this installation when you connect online. You can record offline at any time.',
+    };
+
+    Future<void> run(Future<void> Function() action) async {
+      try {
+        await action();
+      } on GrantFailure catch (failure) {
+        if (!context.mounted || appState.grants != access) return;
+        final delay = failure.retryAfter;
+        AppToast.error(
+            context,
+            delay == null
+                ? verificationMessage(failure.status, clockOff: access.clockOff)
+                : 'Try again in ${formatPortalBackoff(delay)}.');
+      }
+    }
+
+    Future<void> confirm(AuthPurpose purpose) async {
+      final replace = purpose == AuthPurpose.portalReplace;
+      final returning = purpose == AuthPurpose.portalReauth;
+      final rotating = purpose == AuthPurpose.rotate;
+      final title = replace
+          ? 'Change upload account?'
+          : returning
+              ? 'Resume personal uploads?'
+              : rotating
+                  ? 'Replace this installation key?'
+                  : 'Allow personal uploads?';
+      final account = user == null ? 'your signed-in account' : '@$user';
+      final explanation = replace
+          ? '$account will replace ${name == null ? "the previous upload account" : "@$name"}. '
+              'Returning to the previous account will require a new approval. '
+              'Saved drives stay local until you choose Upload.'
+          : returning
+              ? 'Sign in to the same account in your browser to keep the existing approval or pending request.'
+              : rotating
+                  ? 'Confirm the same account in your browser. The new key keeps this installation and its approval.'
+                  : 'You are asking to submit your own drives using $account. '
+                      'This privately associates your account with this installation. '
+                      'You can withdraw permission in the portal under Connected apps.';
+      final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (dialog) => AlertDialog(
+                scrollable: true,
+                title: Text(title),
+                content: Text(explanation),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(dialog),
+                      child: const Text('Cancel')),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(dialog, true),
+                      child: Text(replace
+                          ? 'Replace and continue'
+                          : 'Continue in browser')),
+                ],
+              ));
+      if (confirmed != true ||
+          !context.mounted ||
+          appState.grants != access ||
+          access.portal.uploadSession != login ||
+          access.portal.uploadAccount?.id != userId ||
+          access.portal.uploadAccount?.username != user ||
+          appState.isSwitchingServer ||
+          appState.isConnected ||
+          appState.isConnecting ||
+          appState.verifying ||
+          appState.isUploadingOfflineSession) {
+        return;
+      }
+      await run(
+          () => access.beginConsent(purpose, confirmedReplacement: replace));
+    }
+
+    final request = access.keyMissing || access.awaitingConsent
+        ? null
+        : reviewRequest(status);
+    final actions = <Widget>[
+      if (access.keyMissing)
+        TextButton(
+            onPressed:
+                mayChange ? () => run(access.startFreshInstallation) : null,
+            child: const Text('Start fresh'))
+      else if (access.awaitingConsent)
+        TextButton(
+            onPressed: enabled ? () => run(access.cancelConsent) : null,
+            child: const Text('Cancel request'))
+      else ...[
+        if (!access.requiresReauthentication &&
+            (access.needsRecovery ||
+                status == AuthStatus.approvalPending ||
+                status == AuthStatus.verificationUnavailable ||
+                status == AuthStatus.rateLimited ||
+                status == AuthStatus.proofInvalid ||
+                status == AuthStatus.installRevoked && !personal ||
+                status == AuthStatus.updateRequired ||
+                status == AuthStatus.buildBlocked ||
+                status == AuthStatus.deviceUnsupported))
+          TextButton(
+              onPressed: enabled
+                  ? () => run(() async {
+                        await access.verifyAgain();
+                      })
+                  : null,
+              child: Text(switch (status) {
+                AuthStatus.approvalPending => 'Check approval',
+                AuthStatus.verificationUnavailable ||
+                AuthStatus.rateLimited =>
+                  'Retry verification',
+                _ => 'Try again',
+              })),
+        if ((showConsent || canReturn) && !appState.isPortalLoggedIn)
+          TextButton(
+              onPressed:
+                  mayChange ? () => startPortalSignIn(context, appState) : null,
+              child: const Text('Sign in for uploads')),
+        if (showConsent && appState.isPortalLoggedIn)
+          TextButton(
+              onPressed:
+                  mayChange ? () => confirm(AuthPurpose.portalConsent) : null,
+              child: const Text('Request personal uploads')),
+        if (canReturn && appState.isPortalLoggedIn)
+          TextButton(
+              onPressed:
+                  mayChange ? () => confirm(AuthPurpose.portalReauth) : null,
+              child: const Text('Sign back in for uploads')),
+        if (access.canManageApplication &&
+            appState.isPortalLoggedIn &&
+            access.sameAccount != true)
+          TextButton(
+              onPressed:
+                  mayChange ? () => confirm(AuthPurpose.portalReplace) : null,
+              child: Text(user == null
+                  ? 'Change upload account'
+                  : 'Change upload account to @$user')),
+        if (personal && access.enrolled && active && !paused) ...[
+          TextButton(
+              onPressed: mayChange ? () => confirm(AuthPurpose.rotate) : null,
+              child: const Text('Rotate installation key')),
+          TextButton(
+              onPressed: mayChange
+                  ? () => run(() async {
+                        await access.verifyAgain(rotate: true);
+                      })
+                  : null,
+              child: const Text('Check for verified access')),
+        ],
+      ],
+    ];
+    final theme = Theme.of(context);
+    final body = theme.textTheme.bodyMedium!
+        .copyWith(color: theme.colorScheme.onSurfaceVariant, height: 1.45);
+    final accent = verificationAccent(context);
+    return SettingsSectionCard(children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Icon(verified ? Icons.verified_outlined : Icons.info_outline,
+                size: 22, color: verified ? accent : null),
+            const SizedBox(width: 10),
+            Expanded(
+                child: Text(
+                    verified && personal && name != null
+                        ? 'Personal uploads with @$name'
+                        : installationStatus(access),
+                    style: theme.textTheme.titleMedium)),
+          ]),
+          const SizedBox(height: 8),
+          Text(summary, style: body),
+          if (request != null) UploadReviewLink(request: request, body: body),
+          if (actions.isNotEmpty) ...[
+            Divider(height: 20, color: theme.dividerColor),
+            TextButtonTheme(
+                data: TextButtonThemeData(
+                    style: TextButton.styleFrom(
+                        foregroundColor: accent, padding: EdgeInsets.zero)),
+                child: Wrap(spacing: 16, children: actions)),
+          ],
+        ]),
+      ),
+    ]);
+  }
+}

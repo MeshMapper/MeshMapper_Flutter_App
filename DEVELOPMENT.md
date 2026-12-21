@@ -1734,12 +1734,16 @@ included, and never open the account path. At a first enrollment that sent
 nothing,
 `GrantCoordinator` drops the pending enrollment and keeps
 `AuthStatus.deviceUnsupported` in the checkpoint. The prompt explains the
-limit and points to Account settings, where the driver can sign in and ask
+limit and points to **Settings > Installation Status**, where the driver can sign in and ask
 for personal uploads, or use **Try again** to verify the usual way. The
 server still decides eligibility and approves each installation. On an
 enrolled installation the same code is only a failed attempt.
 
-In Account settings, confirm the intended account and complete the separate
+On mobile, **Installation Status** appears above **About & Support** even
+when signed out or when Developer Tools is locked. Opening the page reads
+the selected server’s local state without starting verification.
+
+For personal uploads, confirm the intended account and complete the separate
 browser authorization. The portal token authenticates `upload_start` only on
 the portal origin. A fresh PKCE pair, consent ID and any proposed request ID
 go into the installation checkpoint before opening the browser. Only the exact
@@ -1772,7 +1776,7 @@ can be dropped. Discard a tentative App Attest key after a confirmed
 rejection. Retrying invalid platform proof must use that same method.
 An optional upgrade also checks the current account and installation.
 If the server requires sign-in, suspends the account or revokes the
-installation, keep the original key and approval. Account settings can
+installation, keep the original key and approval. Installation Status can
 request fresh browser authorization from the same owner after review.
 Keep uploads, replacement and key rotation paused until the server
 accepts that proof. Read the saved refusal alongside `retryUpgrade`
@@ -4124,7 +4128,7 @@ All API endpoints may return maintenance mode:
 - `lib/main.dart` - App entry point, platform detection, theme
 - `lib/providers/app_state_provider.dart` - Global state management
 - `lib/screens/settings_screen.dart` - Settings tab: one row per settings folder, each opening a page under `lib/screens/settings/`
-- `lib/screens/settings/` - Settings folder pages (General, Map, Wardriving, Data, MeshMapper Account, API Endpoints, About & Support, Developer Tools) plus the shared section card and auto-ping lock banner
+- `lib/screens/settings/` - Settings folder pages (General, Map, Wardriving, Data, MeshMapper Account, API Endpoints, Installation Status, About & Support, Developer Tools) plus the shared section card and auto-ping lock banner
 - `lib/services/meshcore/connection.dart` - 9-step connection workflow, MeshCore protocol
 - `lib/services/meshcore/unified_rx_handler.dart` - Packet routing (TX vs RX)
 - `lib/services/meshcore/tx_tracker.dart` - Repeater echo detection (5s window)
