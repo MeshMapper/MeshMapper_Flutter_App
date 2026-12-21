@@ -413,7 +413,9 @@ String? compactPassiveModeLabel(
       SessionActivity.skipped => 'Skipped',
       _ => null,
     };
-    if (word != null) return _n(_sec(v), showFullText: showFullText, word: word);
+    if (word != null) {
+      return _n(_sec(v), showFullText: showFullText, word: word);
+    }
   }
   final shared = _sharedCooldown(s);
   if (shared != null && isExpandedDuringCooldown) {

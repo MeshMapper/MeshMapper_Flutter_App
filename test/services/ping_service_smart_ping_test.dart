@@ -235,8 +235,7 @@ void main() {
   test('clear and unknown both let the ping go', () {
     final gps = _FakeGps()..position = _pos();
     expect(_build(gps, RecentCoverage.clear).canPing(), PingValidation.valid);
-    expect(
-        _build(gps, RecentCoverage.unknown).canPing(), PingValidation.valid);
+    expect(_build(gps, RecentCoverage.unknown).canPing(), PingValidation.valid);
   });
 
   test('the TX validator asks about TX', () {
@@ -249,7 +248,8 @@ void main() {
 
   test('no callback means no check', () {
     final gps = _FakeGps()..position = _pos();
-    final ping = _build(gps, RecentCoverage.covered)..checkRecentCoverage = null;
+    final ping = _build(gps, RecentCoverage.covered)
+      ..checkRecentCoverage = null;
     expect(ping.canPing(), PingValidation.valid);
   });
 
@@ -1050,7 +1050,8 @@ void main() {
     ping.dispose();
   });
 
-  testWidgets('hybrid: a discovery leg clear for TX still hands over to the '
+  testWidgets(
+      'hybrid: a discovery leg clear for TX still hands over to the '
       'banked TX', (tester) async {
     final gps = _SendingGps()..position = _pos();
     final coverage = _Coverage(RecentCoverage.covered);

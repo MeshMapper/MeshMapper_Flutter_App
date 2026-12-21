@@ -408,8 +408,7 @@ class _MainScaffoldState extends State<MainScaffold> {
       'timeout' ||
       'network' =>
         'Could not reach MyMeshMapper. Check your connection',
-      'code_invalid' =>
-        'That sign-in link was already used. Please try again',
+      'code_invalid' => 'That sign-in link was already used. Please try again',
       _ => 'Sign-in did not finish. Please try again',
     };
     if (isCancel) {

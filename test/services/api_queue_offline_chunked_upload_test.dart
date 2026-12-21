@@ -85,7 +85,12 @@ void main() {
       },
     );
 
-    final expectedOrder = [row('RX', 1), row('DISC', 2), row('RX', 4), row('RX', 5)];
+    final expectedOrder = [
+      row('RX', 1),
+      row('DISC', 2),
+      row('RX', 4),
+      row('RX', 5)
+    ];
     expect(storedAtFirstChunk, expectedOrder,
         reason: 'stripped before the first chunk was sent');
     expect(result.removedScopesCount, 2);
@@ -194,7 +199,8 @@ void main() {
     expect(forwardedRows, [row('DISC', 0), row('RX', 2), row('SCOPES', 1)]);
   });
 
-  test('no SCOPES rows at all: persistRows is never called (nothing to '
+  test(
+      'no SCOPES rows at all: persistRows is never called (nothing to '
       'strip or reorder, the stored order already matches)', () async {
     var persistCalls = 0;
     final stored = [row('TX', 0), row('RX', 1)];
@@ -214,7 +220,8 @@ void main() {
     expect(result.removedScopesCount, 0);
   });
 
-  test('a stored row with a bare altitude loses it before upload and forward, '
+  test(
+      'a stored row with a bare altitude loses it before upload and forward, '
       'a labelled row keeps the trio', () async {
     final uploaded = <Map<String, dynamic>>[];
     final forwarded = <Map<String, dynamic>>[];

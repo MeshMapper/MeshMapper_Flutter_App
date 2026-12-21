@@ -23,10 +23,14 @@ void main() {
   });
 
   test('a stored value that is not a full key loads as null', () {
-    expect(UserPreferences.fromJson({'carpeaterPublicKey': '4E12AB'})
-        .carpeaterPublicKey, isNull);
-    expect(UserPreferences.fromJson({'carpeaterPublicKey': key.toLowerCase()})
-        .carpeaterPublicKey, key);
+    expect(
+        UserPreferences.fromJson({'carpeaterPublicKey': '4E12AB'})
+            .carpeaterPublicKey,
+        isNull);
+    expect(
+        UserPreferences.fromJson({'carpeaterPublicKey': key.toLowerCase()})
+            .carpeaterPublicKey,
+        key);
   });
 
   test('copyWith can clear the key', () {

@@ -126,8 +126,8 @@ void main() {
       final frame = rec.toFrame(CommandCodes.addUpdateContact);
       expect(frame.length, 1 + ContactRecord.payloadLength);
       // Name is truncated to 31 bytes plus NUL.
-      expect(ContactRecord.parse(BufferReader(frame.sublist(1))).name.length,
-          31);
+      expect(
+          ContactRecord.parse(BufferReader(frame.sublist(1))).name.length, 31);
     });
 
     test('rejects invalid public key and out path lengths before framing', () {
@@ -190,15 +190,15 @@ void main() {
       expect(transport.writes[0], [CommandCodes.getContacts, 0, 0, 0, 0]);
 
       transport.emit([ResponseCodes.contactsStart, 2, 0, 0, 0]);
-      transport.emit(
-          [ResponseCodes.contact, ...contactPayload(pubkey: key(1))]);
-      transport.emit(
-          [ResponseCodes.contact, ...contactPayload(pubkey: key(2))]);
+      transport
+          .emit([ResponseCodes.contact, ...contactPayload(pubkey: key(1))]);
+      transport
+          .emit([ResponseCodes.contact, ...contactPayload(pubkey: key(2))]);
       transport.emit([ResponseCodes.endOfContacts, 0, 0, 0, 0]);
 
       final contacts = await future;
-      expect(contacts.map((c) => c.publicKeyHex).toList(),
-          ['01' * 32, '02' * 32]);
+      expect(
+          contacts.map((c) => c.publicKeyHex).toList(), ['01' * 32, '02' * 32]);
     });
 
     test('skips a malformed CONTACT inside a contact stream', () async {
@@ -206,16 +206,16 @@ void main() {
       await transport.settle();
 
       transport.emit([ResponseCodes.contactsStart, 3, 0, 0, 0]);
-      transport.emit(
-          [ResponseCodes.contact, ...contactPayload(pubkey: key(1))]);
+      transport
+          .emit([ResponseCodes.contact, ...contactPayload(pubkey: key(1))]);
       transport.emit([ResponseCodes.contact, 1, 2, 3]);
-      transport.emit(
-          [ResponseCodes.contact, ...contactPayload(pubkey: key(2))]);
+      transport
+          .emit([ResponseCodes.contact, ...contactPayload(pubkey: key(2))]);
       transport.emit([ResponseCodes.endOfContacts, 0, 0, 0, 0]);
 
       final contacts = await future;
-      expect(contacts.map((c) => c.publicKeyHex).toList(),
-          ['01' * 32, '02' * 32]);
+      expect(
+          contacts.map((c) => c.publicKeyHex).toList(), ['01' * 32, '02' * 32]);
     });
 
     test('drops an unsolicited CONTACTS_START', () async {
@@ -234,13 +234,15 @@ void main() {
       transport.emit([ResponseCodes.contactsStart, 1, 0, 0, 0]);
       await transport.settle();
 
-      expect(lines.any((line) =>
-          line.contains('[CONN] Ignoring unsolicited CONTACTS_START')), isTrue);
+      expect(
+          lines.any((line) =>
+              line.contains('[CONN] Ignoring unsolicited CONTACTS_START')),
+          isTrue);
     });
 
     test('an unsolicited CONTACT cannot seed the contact cache', () async {
-      transport.emit(
-          [ResponseCodes.contact, ...contactPayload(pubkey: key(7))]);
+      transport
+          .emit([ResponseCodes.contact, ...contactPayload(pubkey: key(7))]);
       transport.emit([ResponseCodes.endOfContacts, 0, 0, 0, 0]);
       await transport.settle();
 
@@ -285,7 +287,8 @@ void main() {
       ]);
       transport.emit([ResponseCodes.endOfContacts, 150, 0, 0, 0]);
       final merged = await second;
-      expect(merged.map((c) => c.publicKeyHex).toList(), ['01' * 32, '02' * 32]);
+      expect(
+          merged.map((c) => c.publicKeyHex).toList(), ['01' * 32, '02' * 32]);
       expect(merged[0].routeBytes, [0x4E, 0x31, 0x92]);
 
       // An empty sync reports lastmod 0 and must not move since backwards.
@@ -362,8 +365,8 @@ void main() {
       transport.emit([ResponseCodes.contactsStart, 8, 0, 0, 0]);
       for (var i = 1; i <= 8; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 40));
-        transport.emit(
-            [ResponseCodes.contact, ...contactPayload(pubkey: key(i))]);
+        transport
+            .emit([ResponseCodes.contact, ...contactPayload(pubkey: key(i))]);
       }
       await Future<void>.delayed(const Duration(milliseconds: 40));
       transport.emit([ResponseCodes.endOfContacts, 0, 0, 0, 0]);
@@ -377,8 +380,8 @@ void main() {
           timeout: const Duration(seconds: 5));
       await transport.settle();
       transport.emit([ResponseCodes.contactsStart, 2, 0, 0, 0]);
-      transport.emit(
-          [ResponseCodes.contact, ...contactPayload(pubkey: key(1))]);
+      transport
+          .emit([ResponseCodes.contact, ...contactPayload(pubkey: key(1))]);
       await expectLater(future, throwsA(isA<TimeoutException>()));
       expect(connection.hasPendingAdminCommand, isFalse);
     });
@@ -402,8 +405,8 @@ void main() {
       }));
       for (var i = 1; i <= 20 && !done; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 30));
-        transport.emit(
-            [ResponseCodes.contact, ...contactPayload(pubkey: key(i))]);
+        transport
+            .emit([ResponseCodes.contact, ...contactPayload(pubkey: key(i))]);
       }
       await expectLater(future, throwsA(isA<TimeoutException>()));
     });
@@ -431,8 +434,7 @@ void main() {
         'a write failure clears the completer so a later abort has no '
         'listener to yell at', () async {
       transport.failWrites = true;
-      await expectLater(
-          connection.getContacts(), throwsA(isA<StateError>()));
+      await expectLater(connection.getContacts(), throwsA(isA<StateError>()));
       // If the orphaned completer were still registered, disposing here
       // would call completeError on it with nobody awaiting the future,
       // which flutter_test reports as an unhandled asynchronous error and
@@ -517,8 +519,7 @@ void main() {
       final rec = ContactRecord.newRepeater(
           publicKey: key(9), name: 'R', lat: 1, lon: 2, nowSecs: 5);
       transport.failWrites = true;
-      await expectLater(
-          connection.addContact(rec), throwsA(isA<StateError>()));
+      await expectLater(connection.addContact(rec), throwsA(isA<StateError>()));
       // Same orphan-completer hazard as getContacts: a leftover
       // _adminOkCompleter would take disposal's completeError with no
       // listener, which flutter_test reports as an unhandled asynchronous
@@ -545,8 +546,14 @@ void main() {
     List<int> sentFrame({int est = 0, int flood = 1}) => [
           ResponseCodes.sent,
           flood,
-          0x5A, 0x5A, 0x5A, 0x5A,
-          est & 0xFF, (est >> 8) & 0xFF, (est >> 16) & 0xFF, (est >> 24) & 0xFF,
+          0x5A,
+          0x5A,
+          0x5A,
+          0x5A,
+          est & 0xFF,
+          (est >> 8) & 0xFF,
+          (est >> 16) & 0xFF,
+          (est >> 24) & 0xFF,
         ];
 
     test('writes pubkey plus raw password and parses the long reply', () async {
@@ -563,10 +570,20 @@ void main() {
       await transport.settle();
       // [0x85][is_admin][prefix:6][tag:4][acl_perms][fw_level]
       transport.emit([
-        PushCodes.loginSuccess, 1,
-        0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A,
-        1, 2, 3, 4,
-        3, 2,
+        PushCodes.loginSuccess,
+        1,
+        0x5A,
+        0x5A,
+        0x5A,
+        0x5A,
+        0x5A,
+        0x5A,
+        1,
+        2,
+        3,
+        4,
+        3,
+        2,
       ]);
       final r = await future;
       expect(r.success, isTrue);
@@ -584,7 +601,8 @@ void main() {
       await transport.settle();
       transport.emit(sentFrame());
       await transport.settle();
-      transport.emit([PushCodes.loginSuccess, 1, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A]);
+      transport.emit(
+          [PushCodes.loginSuccess, 1, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A]);
       await expectLater(future, throwsA(isA<FormatException>()));
     });
 
@@ -595,9 +613,20 @@ void main() {
       transport.emit(sentFrame());
       await transport.settle();
       transport.emit([
-        PushCodes.loginSuccess, 0,
-        0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A,
-        0, 0, 0, 0, 0, 1,
+        PushCodes.loginSuccess,
+        0,
+        0x5A,
+        0x5A,
+        0x5A,
+        0x5A,
+        0x5A,
+        0x5A,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
       ]);
       final r = await future;
       expect(r.success, isTrue);
@@ -611,12 +640,14 @@ void main() {
       await transport.settle();
       transport.emit(sentFrame());
       await transport.settle();
-      transport.emit([PushCodes.loginFail, 0, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A]);
+      transport
+          .emit([PushCodes.loginFail, 0, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A]);
       final r = await future;
       expect(r.success, isFalse);
     });
 
-    test('a push for another prefix is ignored and the login times out', () async {
+    test('a push for another prefix is ignored and the login times out',
+        () async {
       final future = connection.login(pubkey, 'x',
           replyTimeout: (_) => const Duration(milliseconds: 50));
       await transport.settle();
@@ -662,10 +693,20 @@ void main() {
       transport.emit(sentFrame());
       await transport.settle();
       transport.emit([
-        PushCodes.loginSuccess, 1,
-        0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A,
-        1, 2, 3, 4,
-        3, 2,
+        PushCodes.loginSuccess,
+        1,
+        0x5A,
+        0x5A,
+        0x5A,
+        0x5A,
+        0x5A,
+        0x5A,
+        1,
+        2,
+        3,
+        4,
+        3,
+        2,
       ]);
       final r = await loginFuture;
       expect(r.success, isTrue);
@@ -784,12 +825,14 @@ void main() {
       final frame = transport.writes.single;
       expect(frame, [CommandCodes.sendBinaryReq, ...pubkey, 0x05, 0, 0]);
 
-      transport.emit([ResponseCodes.sent, 0, 0xAA, 0xBB, 0xCC, 0xDD, 0, 0, 0, 0]);
+      transport
+          .emit([ResponseCodes.sent, 0, 0xAA, 0xBB, 0xCC, 0xDD, 0, 0, 0, 0]);
       await transport.settle();
       // A response for a different tag is ignored.
       transport.emit([PushCodes.binaryResponse, 0, 1, 2, 3, 4, 9, 9]);
       await transport.settle();
-      transport.emit([PushCodes.binaryResponse, 0, 0xAA, 0xBB, 0xCC, 0xDD, 7, 8, 9]);
+      transport
+          .emit([PushCodes.binaryResponse, 0, 0xAA, 0xBB, 0xCC, 0xDD, 7, 8, 9]);
       expect(await future, [7, 8, 9]);
     });
 
@@ -862,8 +905,8 @@ void main() {
       final future = connection.sendBinaryRequest(
           pubkey, Uint8List.fromList([0x05, 0, 0]));
       await transport.settle();
-      transport.emit(
-          [ResponseCodes.sent, 0, 0xAA, 0xBB, 0xCC, 0xDD, 0, 0, 0, 0]);
+      transport
+          .emit([ResponseCodes.sent, 0, 0xAA, 0xBB, 0xCC, 0xDD, 0, 0, 0, 0]);
       await transport.settle();
 
       final failure =
@@ -967,7 +1010,15 @@ void main() {
           StatsTypes.radio,
           noise & 0xFF,
           (noise >> 8) & 0xFF,
-          0, 0, 0, 0, 0, 0, 0, 0, 0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
         ];
 
     ContactRecord newContact() => ContactRecord.newRepeater(
@@ -1054,8 +1105,7 @@ void main() {
     setUp(() {
       t = FakeCompanionTransport();
       c = MeshCoreConnection(
-          transport: t,
-          lateResponseBackstop: const Duration(milliseconds: 40));
+          transport: t, lateResponseBackstop: const Duration(milliseconds: 40));
     });
 
     tearDown(() {
@@ -1068,8 +1118,7 @@ void main() {
 
     test('hands the slot back when the owed reply never arrives', () async {
       await expectLater(
-          c.addContact(newContact(),
-              timeout: const Duration(milliseconds: 10)),
+          c.addContact(newContact(), timeout: const Duration(milliseconds: 10)),
           throwsA(isA<TimeoutException>()));
       expect(c.hasPendingAdminCommand, isTrue,
           reason: 'the slot is still held for the bare OK the radio owes');
@@ -1086,8 +1135,7 @@ void main() {
       // command's real OK eaten, that command timed out, the late state
       // re-armed, the backstop fired again, and so on down the line.
       await expectLater(
-          c.addContact(newContact(),
-              timeout: const Duration(milliseconds: 10)),
+          c.addContact(newContact(), timeout: const Duration(milliseconds: 10)),
           throwsA(isA<TimeoutException>()));
       await Future<void>.delayed(const Duration(milliseconds: 100));
 
@@ -1102,8 +1150,7 @@ void main() {
 
     test('a stray OK with nothing pending is harmless', () async {
       await expectLater(
-          c.addContact(newContact(),
-              timeout: const Duration(milliseconds: 10)),
+          c.addContact(newContact(), timeout: const Duration(milliseconds: 10)),
           throwsA(isA<TimeoutException>()));
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(c.hasPendingAdminCommand, isFalse);
@@ -1115,7 +1162,8 @@ void main() {
       expect(c.hasPendingAdminCommand, isFalse);
 
       // The lane is still usable afterwards.
-      final next = c.addContact(newContact(), timeout: const Duration(seconds: 2));
+      final next =
+          c.addContact(newContact(), timeout: const Duration(seconds: 2));
       await t.settle();
       expect(t.commandAt(1), CommandCodes.addUpdateContact);
       t.emit([ResponseCodes.ok]);

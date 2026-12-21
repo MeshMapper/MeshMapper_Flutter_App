@@ -190,7 +190,8 @@ class RepeaterMarkerStyle {
   /// [wireKey] keeps the names already baked into this app's image ids and
   /// GeoJSON properties (`dead` rather than `stale`, `dup` rather than
   /// `excluded`) so the redesign does not churn every call site.
-  static const List<RepeaterMarkerStatus> statuses = RepeaterMarkerStatus.values;
+  static const List<RepeaterMarkerStatus> statuses =
+      RepeaterMarkerStatus.values;
 
   /// The accent for [status] under the active colour-vision palette.
   ///
@@ -246,8 +247,9 @@ class RepeaterMarkerStyle {
 
   /// WCAG 2.x relative luminance of [color], ignoring alpha.
   static double relativeLuminance(Color color) {
-    double channel(double v) =>
-        v <= 0.03928 ? v / 12.92 : math.pow((v + 0.055) / 1.055, 2.4).toDouble();
+    double channel(double v) => v <= 0.03928
+        ? v / 12.92
+        : math.pow((v + 0.055) / 1.055, 2.4).toDouble();
     return 0.2126 * channel(color.r) +
         0.7152 * channel(color.g) +
         0.0722 * channel(color.b);

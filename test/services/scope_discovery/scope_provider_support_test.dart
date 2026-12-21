@@ -19,12 +19,13 @@ void main() {
   group('whether a scope refresh changes the map', () {
     test('only the scope stamps moved: no change', () {
       expect(
-          scopeRefreshChangesMap(
-              [_repeater('ab' * 32), _repeater('cd' * 32, checkedAt: 1)],
-              [
-                _repeater('ab' * 32, checkedAt: 1790000000),
-                _repeater('cd' * 32, checkedAt: 2),
-              ]),
+          scopeRefreshChangesMap([
+            _repeater('ab' * 32),
+            _repeater('cd' * 32, checkedAt: 1)
+          ], [
+            _repeater('ab' * 32, checkedAt: 1790000000),
+            _repeater('cd' * 32, checkedAt: 2),
+          ]),
           isFalse);
     });
 
@@ -34,7 +35,8 @@ void main() {
           scopeRefreshChangesMap(
               before, [before.single.copyWith(lastHeard: 1790000000)]),
           isTrue);
-      expect(scopeRefreshChangesMap(before, [before.single.copyWith(enabled: 2)]),
+      expect(
+          scopeRefreshChangesMap(before, [before.single.copyWith(enabled: 2)]),
           isTrue);
       expect(scopeRefreshChangesMap(before, [before.single.copyWith(lat: 3.0)]),
           isTrue);
@@ -60,14 +62,14 @@ void main() {
       expect(map.keys, ['AB' * 32, 'CD' * 32]);
       expect(scopeServerInfoFor(map, 'ab' * 32),
           (onList: true, checkedAt: 1790000000));
-      expect(scopeServerInfoFor(map, 'CD' * 32),
-          (onList: true, checkedAt: null));
+      expect(
+          scopeServerInfoFor(map, 'CD' * 32), (onList: true, checkedAt: null));
     });
 
     test('a ghost is not on the list', () {
       final map = scopeServerInfoMap([_repeater('ab' * 32)]);
-      expect(scopeServerInfoFor(map, 'EF' * 32),
-          (onList: false, checkedAt: null));
+      expect(
+          scopeServerInfoFor(map, 'EF' * 32), (onList: false, checkedAt: null));
       expect(scopeServerInfoFor(map, 'not a key'),
           (onList: false, checkedAt: null));
     });
@@ -77,8 +79,7 @@ void main() {
     final now = DateTime(2026, 9, 26, 12);
 
     test('due only when active and the list is missing or an hour old', () {
-      expect(
-          scopeRepeaterRefreshDue(active: false, loadedAt: null, now: now),
+      expect(scopeRepeaterRefreshDue(active: false, loadedAt: null, now: now),
           isFalse);
       expect(scopeRepeaterRefreshDue(active: true, loadedAt: null, now: now),
           isTrue);
@@ -217,7 +218,8 @@ void main() {
           isTrue);
     });
 
-    test('the mode is off: does nothing, even though scope discovery is '
+    test(
+        'the mode is off: does nothing, even though scope discovery is '
         'active', () {
       expect(
           scopePeriodicRefreshShouldRun(
@@ -225,7 +227,8 @@ void main() {
           isFalse);
     });
 
-    test('scope discovery inactive: does nothing, even with the mode '
+    test(
+        'scope discovery inactive: does nothing, even with the mode '
         'running', () {
       expect(
           scopePeriodicRefreshShouldRun(

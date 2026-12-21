@@ -95,8 +95,7 @@ void main() {
     expect(h.notes, ['my notes']);
   });
 
-  test('that path still fails when upload-complete does not confirm',
-      () async {
+  test('that path still fails when upload-complete does not confirm', () async {
     final h = build(
       uploads: [http.ClientException('connection reset'), sessionClosed],
       complete: {'success': false, 'message': 'Hash mismatch'},
@@ -136,7 +135,9 @@ void main() {
 
   test('a plain successful upload is unchanged', () async {
     final h = build(
-      uploads: [json200({'success': true})],
+      uploads: [
+        json200({'success': true})
+      ],
       complete: {'success': true},
     );
 

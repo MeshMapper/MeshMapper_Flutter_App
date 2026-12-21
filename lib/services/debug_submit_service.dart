@@ -365,151 +365,154 @@ class DebugSubmitService {
     BugReportProgressCallback? onProgress,
   }) =>
       _during(() async {
-    final totalFiles = debugFiles?.length ?? 0;
-    final hasFiles = totalFiles > 0;
+        final totalFiles = debugFiles?.length ?? 0;
+        final hasFiles = totalFiles > 0;
 
-    // Progress calculation:
-    // - Creating ticket: 0% -> 20%
-    // - Uploading files: 20% -> 90% (divided among files)
-    // - Finalizing: 90% -> 100%
+        // Progress calculation:
+        // - Creating ticket: 0% -> 20%
+        // - Uploading files: 20% -> 90% (divided among files)
+        // - Finalizing: 90% -> 100%
 
-    void reportProgress(String status, double progress, {int? currentFile}) {
-      onProgress?.call(BugReportProgress(
-        status: status,
-        progress: progress.clamp(0.0, 1.0),
-        currentFile: currentFile,
-        totalFiles: hasFiles ? totalFiles : null,
-      ));
-    }
-
-    _refusalMessage = null;
-    debugLog('[BUG REPORT] ========================================');
-    debugLog('[BUG REPORT] Starting bug report submission');
-    debugLog('[BUG REPORT] Title: $title');
-    debugLog('[BUG REPORT] Platform: $platform, Type: $ticketType');
-    debugLog('[BUG REPORT] Device ID: $deviceId');
-    debugLog('[BUG REPORT] App Version: $appVersion, OS: $devicePlatform');
-    if (hasFiles) {
-      debugLog('[BUG REPORT] Files to upload: $totalFiles');
-      for (final file in debugFiles!) {
-        final filename = file.path.split('/').last;
-        final sizeKb = (await file.length() / 1024).toStringAsFixed(1);
-        debugLog('[BUG REPORT]   - $filename ($sizeKb KB)');
-      }
-    }
-    debugLog('[BUG REPORT] ----------------------------------------');
-
-    // Step 1: Create the ticket
-    reportProgress('Creating GitHub ticket...', 0.05);
-    debugLog('[BUG REPORT] Step 1/4: Creating GitHub ticket...');
-    final ticketResult = await createTicket(
-      title: title,
-      body: body,
-      platform: platform,
-      ticketType: ticketType,
-    );
-
-    if (ticketResult == null || ticketResult['success'] != true) {
-      final error =
-          ticketResult?['message'] as String? ?? 'Failed to create ticket';
-      debugError('[BUG REPORT] FAILED: Ticket creation failed: $error');
-      debugLog('[BUG REPORT] ========================================');
-      return BugReportResult.error(error);
-    }
-
-    final issueUrl = ticketResult['issue_url'] as String?;
-    final issueNumber = ticketResult['issue_number'] as int?;
-    debugLog('[BUG REPORT] SUCCESS: Ticket created - Issue #$issueNumber');
-    debugLog('[BUG REPORT] URL: $issueUrl');
-
-    reportProgress('Ticket created: #$issueNumber', 0.20);
-
-    // Step 2-4: Upload debug files (if any)
-    int uploadedCount = 0;
-    int failedCount = 0;
-
-    if (hasFiles) {
-      debugLog('[BUG REPORT] ----------------------------------------');
-      debugLog('[BUG REPORT] Starting file uploads ($totalFiles files)...');
-
-      // Calculate progress per file (70% of progress bar divided among files)
-      final progressPerFile = 0.70 / totalFiles;
-
-      for (int i = 0; i < totalFiles; i++) {
-        final file = debugFiles![i];
-        final filename = file.path.split('/').last;
-        final fileProgress = 0.20 + (i * progressPerFile);
-
-        debugLog('[BUG REPORT] ----------------------------------------');
-        debugLog('[BUG REPORT] File ${i + 1}/$totalFiles: $filename');
-
-        reportProgress('Uploading $filename...', fileProgress,
-            currentFile: i + 1);
-
-        // Add delay before file uploads to prevent server overload
-        if (totalFiles > 1) {
-          final delayMs =
-              i == 0 ? 500 : 1000; // 500ms before first, 1s between others
-          debugLog('[BUG REPORT] Waiting ${delayMs}ms before upload...');
-          await Future.delayed(Duration(milliseconds: delayMs));
+        void reportProgress(String status, double progress,
+            {int? currentFile}) {
+          onProgress?.call(BugReportProgress(
+            status: status,
+            progress: progress.clamp(0.0, 1.0),
+            currentFile: currentFile,
+            totalFiles: hasFiles ? totalFiles : null,
+          ));
         }
 
-        final success = await _uploadSingleFile(
-          file: file,
-          deviceId: deviceId,
-          publicKey: publicKey,
-          appVersion: appVersion,
-          devicePlatform: devicePlatform,
-          issueNumber: issueNumber,
-        );
-
-        if (success) {
-          uploadedCount++;
-          debugLog('[BUG REPORT] File ${i + 1}/$totalFiles: SUCCESS');
-          reportProgress('Uploaded $filename', fileProgress + progressPerFile,
-              currentFile: i + 1);
-        } else {
-          failedCount++;
-          debugError('[BUG REPORT] File ${i + 1}/$totalFiles: FAILED');
-          reportProgress(
-              'Failed to upload $filename', fileProgress + progressPerFile,
-              currentFile: i + 1);
-          if (_refusalMessage != null) {
-            // The server refused this app; the other files would be refused
-            // the same way.
-            failedCount += totalFiles - i - 1;
-            debugWarn('[BUG REPORT] Server refused the upload; skipping the '
-                'remaining files');
-            break;
+        _refusalMessage = null;
+        debugLog('[BUG REPORT] ========================================');
+        debugLog('[BUG REPORT] Starting bug report submission');
+        debugLog('[BUG REPORT] Title: $title');
+        debugLog('[BUG REPORT] Platform: $platform, Type: $ticketType');
+        debugLog('[BUG REPORT] Device ID: $deviceId');
+        debugLog('[BUG REPORT] App Version: $appVersion, OS: $devicePlatform');
+        if (hasFiles) {
+          debugLog('[BUG REPORT] Files to upload: $totalFiles');
+          for (final file in debugFiles!) {
+            final filename = file.path.split('/').last;
+            final sizeKb = (await file.length() / 1024).toStringAsFixed(1);
+            debugLog('[BUG REPORT]   - $filename ($sizeKb KB)');
           }
         }
-      }
+        debugLog('[BUG REPORT] ----------------------------------------');
 
-      debugLog('[BUG REPORT] ----------------------------------------');
-      debugLog(
-          '[BUG REPORT] Upload summary: $uploadedCount succeeded, $failedCount failed');
-    }
+        // Step 1: Create the ticket
+        reportProgress('Creating GitHub ticket...', 0.05);
+        debugLog('[BUG REPORT] Step 1/4: Creating GitHub ticket...');
+        final ticketResult = await createTicket(
+          title: title,
+          body: body,
+          platform: platform,
+          ticketType: ticketType,
+        );
 
-    reportProgress('Finalizing...', 0.95);
+        if (ticketResult == null || ticketResult['success'] != true) {
+          final error =
+              ticketResult?['message'] as String? ?? 'Failed to create ticket';
+          debugError('[BUG REPORT] FAILED: Ticket creation failed: $error');
+          debugLog('[BUG REPORT] ========================================');
+          return BugReportResult.error(error);
+        }
 
-    debugLog('[BUG REPORT] ========================================');
-    debugLog('[BUG REPORT] Bug report submission complete');
-    debugLog('[BUG REPORT] Issue: #$issueNumber');
-    debugLog(
-        '[BUG REPORT] Files: $uploadedCount uploaded, $failedCount failed');
-    debugLog('[BUG REPORT] ========================================');
+        final issueUrl = ticketResult['issue_url'] as String?;
+        final issueNumber = ticketResult['issue_number'] as int?;
+        debugLog('[BUG REPORT] SUCCESS: Ticket created - Issue #$issueNumber');
+        debugLog('[BUG REPORT] URL: $issueUrl');
 
-    reportProgress('Complete!', 1.0);
+        reportProgress('Ticket created: #$issueNumber', 0.20);
 
-    return BugReportResult(
-      success: true,
-      issueUrl: issueUrl,
-      issueNumber: issueNumber,
-      errorMessage: _refusalMessage,
-      uploadedFileCount: uploadedCount,
-      failedFileCount: failedCount,
-    );
-  });
+        // Step 2-4: Upload debug files (if any)
+        int uploadedCount = 0;
+        int failedCount = 0;
+
+        if (hasFiles) {
+          debugLog('[BUG REPORT] ----------------------------------------');
+          debugLog('[BUG REPORT] Starting file uploads ($totalFiles files)...');
+
+          // Calculate progress per file (70% of progress bar divided among files)
+          final progressPerFile = 0.70 / totalFiles;
+
+          for (int i = 0; i < totalFiles; i++) {
+            final file = debugFiles![i];
+            final filename = file.path.split('/').last;
+            final fileProgress = 0.20 + (i * progressPerFile);
+
+            debugLog('[BUG REPORT] ----------------------------------------');
+            debugLog('[BUG REPORT] File ${i + 1}/$totalFiles: $filename');
+
+            reportProgress('Uploading $filename...', fileProgress,
+                currentFile: i + 1);
+
+            // Add delay before file uploads to prevent server overload
+            if (totalFiles > 1) {
+              final delayMs =
+                  i == 0 ? 500 : 1000; // 500ms before first, 1s between others
+              debugLog('[BUG REPORT] Waiting ${delayMs}ms before upload...');
+              await Future.delayed(Duration(milliseconds: delayMs));
+            }
+
+            final success = await _uploadSingleFile(
+              file: file,
+              deviceId: deviceId,
+              publicKey: publicKey,
+              appVersion: appVersion,
+              devicePlatform: devicePlatform,
+              issueNumber: issueNumber,
+            );
+
+            if (success) {
+              uploadedCount++;
+              debugLog('[BUG REPORT] File ${i + 1}/$totalFiles: SUCCESS');
+              reportProgress(
+                  'Uploaded $filename', fileProgress + progressPerFile,
+                  currentFile: i + 1);
+            } else {
+              failedCount++;
+              debugError('[BUG REPORT] File ${i + 1}/$totalFiles: FAILED');
+              reportProgress(
+                  'Failed to upload $filename', fileProgress + progressPerFile,
+                  currentFile: i + 1);
+              if (_refusalMessage != null) {
+                // The server refused this app; the other files would be refused
+                // the same way.
+                failedCount += totalFiles - i - 1;
+                debugWarn(
+                    '[BUG REPORT] Server refused the upload; skipping the '
+                    'remaining files');
+                break;
+              }
+            }
+          }
+
+          debugLog('[BUG REPORT] ----------------------------------------');
+          debugLog(
+              '[BUG REPORT] Upload summary: $uploadedCount succeeded, $failedCount failed');
+        }
+
+        reportProgress('Finalizing...', 0.95);
+
+        debugLog('[BUG REPORT] ========================================');
+        debugLog('[BUG REPORT] Bug report submission complete');
+        debugLog('[BUG REPORT] Issue: #$issueNumber');
+        debugLog(
+            '[BUG REPORT] Files: $uploadedCount uploaded, $failedCount failed');
+        debugLog('[BUG REPORT] ========================================');
+
+        reportProgress('Complete!', 1.0);
+
+        return BugReportResult(
+          success: true,
+          issueUrl: issueUrl,
+          issueNumber: issueNumber,
+          errorMessage: _refusalMessage,
+          uploadedFileCount: uploadedCount,
+          failedFileCount: failedCount,
+        );
+      });
 
   /// Upload a single file, splitting into chunks if it exceeds the size limit.
   ///
@@ -965,8 +968,7 @@ class DebugSubmitService {
           : UploadAttemptOutcome.failed;
     } catch (e, stackTrace) {
       if (_isTransportError(e)) {
-        debugWarn(
-            '[BUG REPORT] Upload attempt got no answer: ${_describe(e)}');
+        debugWarn('[BUG REPORT] Upload attempt got no answer: ${_describe(e)}');
         return UploadAttemptOutcome.transportError;
       }
       debugError('[BUG REPORT] Upload file exception: ${_describe(e)}');
@@ -1096,159 +1098,162 @@ class DebugSubmitService {
     BugReportProgressCallback? onProgress,
   }) =>
       _during(() async {
-    final filename = file.path.split('/').last;
+        final filename = file.path.split('/').last;
 
-    _refusalMessage = null;
-    debugLog('[DEBUG UPLOAD] ========================================');
-    debugLog('[DEBUG UPLOAD] Starting single file upload');
-    debugLog('[DEBUG UPLOAD] File: $filename');
-    debugLog('[DEBUG UPLOAD] Device ID: $deviceId');
-    debugLog('[DEBUG UPLOAD] ----------------------------------------');
+        _refusalMessage = null;
+        debugLog('[DEBUG UPLOAD] ========================================');
+        debugLog('[DEBUG UPLOAD] Starting single file upload');
+        debugLog('[DEBUG UPLOAD] File: $filename');
+        debugLog('[DEBUG UPLOAD] Device ID: $deviceId');
+        debugLog('[DEBUG UPLOAD] ----------------------------------------');
 
-    try {
-      // Split file into chunks if needed
-      final chunks = await DebugFileLogger.splitFileIntoChunks(file);
-      final totalChunks = chunks.length;
-      final isChunked = totalChunks > 1 || chunks.first.path != file.path;
-
-      if (isChunked) {
-        final fileSize = await file.length();
-        debugLog(
-            '[DEBUG UPLOAD] File (${(fileSize / 1024 / 1024).toStringAsFixed(1)} MB) split into $totalChunks chunks');
-      }
-
-      // Progress range: 0.1 to 0.9 divided across chunks
-      final progressPerChunk = 0.8 / totalChunks;
-      bool allSucceeded = true;
-
-      try {
-        for (int i = 0; i < totalChunks; i++) {
-          final chunk = chunks[i];
-          final chunkName = chunk.path.split('/').last;
-          final chunkBase = 0.1 + (i * progressPerChunk);
+        try {
+          // Split file into chunks if needed
+          final chunks = await DebugFileLogger.splitFileIntoChunks(file);
+          final totalChunks = chunks.length;
+          final isChunked = totalChunks > 1 || chunks.first.path != file.path;
 
           if (isChunked) {
-            debugLog('[DEBUG UPLOAD] Chunk ${i + 1}/$totalChunks: $chunkName');
+            final fileSize = await file.length();
+            debugLog(
+                '[DEBUG UPLOAD] File (${(fileSize / 1024 / 1024).toStringAsFixed(1)} MB) split into $totalChunks chunks');
           }
 
-          void reportChunkProgress(String status, double chunkProgress) {
-            final overallProgress =
-                chunkBase + (chunkProgress * progressPerChunk);
+          // Progress range: 0.1 to 0.9 divided across chunks
+          final progressPerChunk = 0.8 / totalChunks;
+          bool allSucceeded = true;
+
+          try {
+            for (int i = 0; i < totalChunks; i++) {
+              final chunk = chunks[i];
+              final chunkName = chunk.path.split('/').last;
+              final chunkBase = 0.1 + (i * progressPerChunk);
+
+              if (isChunked) {
+                debugLog(
+                    '[DEBUG UPLOAD] Chunk ${i + 1}/$totalChunks: $chunkName');
+              }
+
+              void reportChunkProgress(String status, double chunkProgress) {
+                final overallProgress =
+                    chunkBase + (chunkProgress * progressPerChunk);
+                onProgress?.call(BugReportProgress(
+                  status: isChunked
+                      ? '$status (part ${i + 1}/$totalChunks)'
+                      : status,
+                  progress: overallProgress.clamp(0.0, 1.0),
+                  currentFile: isChunked ? i + 1 : 1,
+                  totalFiles: isChunked ? totalChunks : 1,
+                ));
+              }
+
+              // Delay between chunks
+              if (i > 0) {
+                debugLog('[DEBUG UPLOAD] Waiting 1s before next chunk...');
+                await Future.delayed(const Duration(seconds: 1));
+              }
+
+              // Step 1: Compute hash
+              reportChunkProgress('Preparing file...', 0.0);
+              debugLog('[DEBUG UPLOAD] Computing file hash...');
+              final fileHash = await computeFileHash(chunk);
+              final chunkSize = await chunk.length();
+              final chunkSizeKb = (chunkSize / 1024).toStringAsFixed(1);
+              debugLog(
+                  '[DEBUG UPLOAD] Chunk size: $chunkSizeKb KB, Hash: ${fileHash.substring(0, 16)}...');
+
+              // Step 2: Request upload URL
+              reportChunkProgress('Requesting upload...', 0.2);
+              debugLog('[DEBUG UPLOAD] Requesting upload URL...');
+              final session = await requestUpload(
+                deviceId: deviceId,
+                publicKey: publicKey,
+                fileSizeBytes: chunkSize,
+                fileHash: fileHash,
+                appVersion: appVersion,
+                platform: devicePlatform,
+              );
+
+              if (session == null) {
+                debugError(
+                    '[DEBUG UPLOAD] FAILED: Could not get upload URL for $chunkName');
+                allSucceeded = false;
+                break;
+              }
+              debugLog('[DEBUG UPLOAD] Got upload session');
+
+              // Step 3: Upload file
+              reportChunkProgress('Uploading $chunkName...', 0.4);
+              debugLog('[DEBUG UPLOAD] Uploading file...');
+              final upload = await _uploadWithRetries(
+                session: session,
+                file: chunk,
+                tag: '[DEBUG UPLOAD]',
+              );
+
+              if (upload == _UploadStepResult.failed) {
+                debugError('[DEBUG UPLOAD] FAILED: Upload failed after '
+                    '$_uploadAttempts attempts for $chunkName');
+                allSucceeded = false;
+                break;
+              }
+
+              // Step 4: Complete upload
+              reportChunkProgress('Confirming upload...', 0.8);
+              debugLog('[DEBUG UPLOAD] Confirming upload...');
+              final completeSuccess = await completeUpload(
+                deviceId: deviceId,
+                publicKey: publicKey,
+                sessionId: session.sessionId,
+                uploadToken: session.uploadToken,
+                success: true,
+                userNotes: userNotes ?? 'Direct debug log upload',
+              );
+
+              if (!completeSuccess) {
+                // Without the server's confirmation the file is not hash-checked
+                // and its notes are not stored, so the upload did not succeed.
+                debugError('[DEBUG UPLOAD] FAILED: Server did not confirm '
+                    '$chunkName');
+                allSucceeded = false;
+                break;
+              }
+
+              debugLog('[DEBUG UPLOAD] Chunk ${i + 1}/$totalChunks complete');
+            }
+          } finally {
+            // Clean up temp chunk files
+            if (isChunked) {
+              debugLog(
+                  '[DEBUG UPLOAD] Cleaning up $totalChunks temp chunk files');
+              await DebugFileLogger.cleanupChunkFiles(chunks);
+            }
+          }
+
+          if (allSucceeded) {
             onProgress?.call(BugReportProgress(
-              status:
-                  isChunked ? '$status (part ${i + 1}/$totalChunks)' : status,
-              progress: overallProgress.clamp(0.0, 1.0),
-              currentFile: isChunked ? i + 1 : 1,
-              totalFiles: isChunked ? totalChunks : 1,
+              status: 'Complete!',
+              progress: 1.0,
+              currentFile: totalChunks,
+              totalFiles: totalChunks,
             ));
+            debugLog('[DEBUG UPLOAD] ========================================');
+            debugLog(
+                '[DEBUG UPLOAD] Upload complete: $filename${isChunked ? ' ($totalChunks chunks)' : ''}');
+            debugLog('[DEBUG UPLOAD] ========================================');
+          } else {
+            debugLog('[DEBUG UPLOAD] ========================================');
+            debugLog('[DEBUG UPLOAD] Upload FAILED: $filename');
+            debugLog('[DEBUG UPLOAD] ========================================');
           }
 
-          // Delay between chunks
-          if (i > 0) {
-            debugLog('[DEBUG UPLOAD] Waiting 1s before next chunk...');
-            await Future.delayed(const Duration(seconds: 1));
-          }
-
-          // Step 1: Compute hash
-          reportChunkProgress('Preparing file...', 0.0);
-          debugLog('[DEBUG UPLOAD] Computing file hash...');
-          final fileHash = await computeFileHash(chunk);
-          final chunkSize = await chunk.length();
-          final chunkSizeKb = (chunkSize / 1024).toStringAsFixed(1);
-          debugLog(
-              '[DEBUG UPLOAD] Chunk size: $chunkSizeKb KB, Hash: ${fileHash.substring(0, 16)}...');
-
-          // Step 2: Request upload URL
-          reportChunkProgress('Requesting upload...', 0.2);
-          debugLog('[DEBUG UPLOAD] Requesting upload URL...');
-          final session = await requestUpload(
-            deviceId: deviceId,
-            publicKey: publicKey,
-            fileSizeBytes: chunkSize,
-            fileHash: fileHash,
-            appVersion: appVersion,
-            platform: devicePlatform,
-          );
-
-          if (session == null) {
-            debugError(
-                '[DEBUG UPLOAD] FAILED: Could not get upload URL for $chunkName');
-            allSucceeded = false;
-            break;
-          }
-          debugLog('[DEBUG UPLOAD] Got upload session');
-
-          // Step 3: Upload file
-          reportChunkProgress('Uploading $chunkName...', 0.4);
-          debugLog('[DEBUG UPLOAD] Uploading file...');
-          final upload = await _uploadWithRetries(
-            session: session,
-            file: chunk,
-            tag: '[DEBUG UPLOAD]',
-          );
-
-          if (upload == _UploadStepResult.failed) {
-            debugError('[DEBUG UPLOAD] FAILED: Upload failed after '
-                '$_uploadAttempts attempts for $chunkName');
-            allSucceeded = false;
-            break;
-          }
-
-          // Step 4: Complete upload
-          reportChunkProgress('Confirming upload...', 0.8);
-          debugLog('[DEBUG UPLOAD] Confirming upload...');
-          final completeSuccess = await completeUpload(
-            deviceId: deviceId,
-            publicKey: publicKey,
-            sessionId: session.sessionId,
-            uploadToken: session.uploadToken,
-            success: true,
-            userNotes: userNotes ?? 'Direct debug log upload',
-          );
-
-          if (!completeSuccess) {
-            // Without the server's confirmation the file is not hash-checked
-            // and its notes are not stored, so the upload did not succeed.
-            debugError('[DEBUG UPLOAD] FAILED: Server did not confirm '
-                '$chunkName');
-            allSucceeded = false;
-            break;
-          }
-
-          debugLog('[DEBUG UPLOAD] Chunk ${i + 1}/$totalChunks complete');
+          return allSucceeded;
+        } catch (e, stackTrace) {
+          debugError('[DEBUG UPLOAD] Exception: $e');
+          debugError('[DEBUG UPLOAD] Stack trace: $stackTrace');
+          return false;
         }
-      } finally {
-        // Clean up temp chunk files
-        if (isChunked) {
-          debugLog('[DEBUG UPLOAD] Cleaning up $totalChunks temp chunk files');
-          await DebugFileLogger.cleanupChunkFiles(chunks);
-        }
-      }
-
-      if (allSucceeded) {
-        onProgress?.call(BugReportProgress(
-          status: 'Complete!',
-          progress: 1.0,
-          currentFile: totalChunks,
-          totalFiles: totalChunks,
-        ));
-        debugLog('[DEBUG UPLOAD] ========================================');
-        debugLog(
-            '[DEBUG UPLOAD] Upload complete: $filename${isChunked ? ' ($totalChunks chunks)' : ''}');
-        debugLog('[DEBUG UPLOAD] ========================================');
-      } else {
-        debugLog('[DEBUG UPLOAD] ========================================');
-        debugLog('[DEBUG UPLOAD] Upload FAILED: $filename');
-        debugLog('[DEBUG UPLOAD] ========================================');
-      }
-
-      return allSucceeded;
-    } catch (e, stackTrace) {
-      debugError('[DEBUG UPLOAD] Exception: $e');
-      debugError('[DEBUG UPLOAD] Stack trace: $stackTrace');
-      return false;
-    }
-  });
+      });
 
   /// Compute SHA-256 hash of a file
   Future<String> computeFileHash(File file) async {

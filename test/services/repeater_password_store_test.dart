@@ -89,7 +89,8 @@ void main() {
   final hex = 'ab' * 32;
 
   test('key naming is upper case and prefixed', () {
-    expect(SecureTokenStore.repeaterPasswordKey(hex), 'repeater_admin_pw_${'AB' * 32}');
+    expect(SecureTokenStore.repeaterPasswordKey(hex),
+        'repeater_admin_pw_${'AB' * 32}');
   });
 
   test('write, read, delete', () async {
@@ -111,19 +112,23 @@ void main() {
     expect(await store.readRepeaterPassword(hex), isNull);
   });
 
-  test('the key normalizes a 0x or ! prefix like every other public key', () async {
+  test('the key normalizes a 0x or ! prefix like every other public key',
+      () async {
     final storage = _MapStorage();
     final store = SecureTokenStore(storage: storage);
     await store.writeRepeaterPassword('!$hex', 'hunter2');
-    expect(await store.readRepeaterPassword('0x${hex.toUpperCase()}'), 'hunter2');
+    expect(
+        await store.readRepeaterPassword('0x${hex.toUpperCase()}'), 'hunter2');
     await store.deleteRepeaterPassword(hex);
     expect(await store.readRepeaterPassword(hex), isNull);
   });
 
-  test('redactedKeyForLog keeps only the first 8 characters of a repeater key', () {
+  test('redactedKeyForLog keeps only the first 8 characters of a repeater key',
+      () {
     expect(SecureTokenStore.redactedKeyForLog('repeater_admin_pw_${'AB' * 32}'),
         'repeater_admin_pw_ABABABAB');
-    expect(SecureTokenStore.redactedKeyForLog('portal_app_token'), 'portal_app_token');
+    expect(SecureTokenStore.redactedKeyForLog('portal_app_token'),
+        'portal_app_token');
   });
 
   test('a failed repeater password read leaves the rest of the store alone',

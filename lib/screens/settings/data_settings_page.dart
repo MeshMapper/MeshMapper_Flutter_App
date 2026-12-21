@@ -62,13 +62,13 @@ class DataSettingsPage extends StatelessWidget {
               ListTile(
                 leading: const Icon(Icons.hourglass_bottom),
                 title: const Text('Unconfirmed Uploads'),
-                subtitle: Text(
-                    'Sent but not confirmed: ${appState.heldUploadCount}. '
-                    'Kept on this phone and checked with the server when '
-                    'the radio and account that sent them connect again. '
-                    'Removed unchecked after 90 days, or when the account '
-                    'or the upload key of this app changes. Clearing the '
-                    'queue while that radio is connected discards them.'),
+                subtitle:
+                    Text('Sent but not confirmed: ${appState.heldUploadCount}. '
+                        'Kept on this phone and checked with the server when '
+                        'the radio and account that sent them connect again. '
+                        'Removed unchecked after 90 days, or when the account '
+                        'or the upload key of this app changes. Clearing the '
+                        'queue while that radio is connected discards them.'),
               ),
             ListTile(
               leading: const Icon(Icons.delete_sweep),
@@ -84,7 +84,8 @@ class DataSettingsPage extends StatelessWidget {
               ListTile(
                 leading: const Icon(Icons.warning_amber, color: Colors.orange),
                 title: const Text('Session changes are only in memory'),
-                subtitle: const Text('Keep MeshMapper open until saving succeeds.'),
+                subtitle:
+                    const Text('Keep MeshMapper open until saving succeeds.'),
                 trailing: TextButton(
                   onPressed: () async {
                     final saved = await appState.retrySessionSave();
@@ -291,7 +292,8 @@ class DataSettingsPage extends StatelessWidget {
           backgroundColor = Colors.orange;
           break;
         case OfflineUploadResult.sessionChanged:
-          message = 'The drive or server changed. Check the session before retrying.';
+          message =
+              'The drive or server changed. Check the session before retrying.';
           backgroundColor = Colors.orange;
           break;
         case OfflineUploadResult.storageError:
@@ -321,7 +323,8 @@ class DataSettingsPage extends StatelessWidget {
                 requirement: update!,
                 onUpdate: (link) async {
                   try {
-                    await launchUrl(link.uri, mode: LaunchMode.externalApplication);
+                    await launchUrl(link.uri,
+                        mode: LaunchMode.externalApplication);
                   } catch (e) {
                     debugWarn('[UI] Opening update link failed: $e');
                   }

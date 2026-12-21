@@ -27,8 +27,7 @@ void main() {
       prefsGetter: () => preferences,
       client: MockClient((request) async {
         final body = json.decode(request.body) as Map<String, dynamic>;
-        sent.complete(
-            (body['data'] as List).cast<Map<String, dynamic>>());
+        sent.complete((body['data'] as List).cast<Map<String, dynamic>>());
         return http.Response('{}', 200);
       }),
     )
@@ -56,7 +55,9 @@ void main() {
         ...sharingPreference,
       });
       final forwarded = build(preferences);
-      forwarded.svc.forwardPings([{'type': 'TX'}]);
+      forwarded.svc.forwardPings([
+        {'type': 'TX'}
+      ]);
       final items = await forwarded.sent.timeout(const Duration(seconds: 5));
       expect(items.single, {
         'type': 'TX',
@@ -64,8 +65,8 @@ void main() {
         if (sharesContact) 'contact': 'D873B1F2',
       });
 
-      final saved = jsonDecode(jsonEncode(preferences.toJson()))
-          as Map<String, dynamic>;
+      final saved =
+          jsonDecode(jsonEncode(preferences.toJson())) as Map<String, dynamic>;
       expect(saved['customApiIncludeContact'], sharesContact);
       expect(saved['customApiEnabled'], isTrue);
       expect(saved['customApiUrl'], 'https://example.test/wardrive');
@@ -73,11 +74,14 @@ void main() {
 
       final restored = build(UserPreferences.fromJson(saved));
       restored.svc.forwardPings(
-        [{'type': 'TX'}],
+        [
+          {'type': 'TX'}
+        ],
         source: 'offline',
         contactOverride: 'AABBCCDD',
       );
-      final restoredItems = await restored.sent.timeout(const Duration(seconds: 5));
+      final restoredItems =
+          await restored.sent.timeout(const Duration(seconds: 5));
       expect(restoredItems.single, {
         'type': 'TX',
         'iata': 'YOW',
@@ -104,8 +108,20 @@ void main() {
   test('radio_freq is kept on every forwarded item', () async {
     final t = build();
     t.svc.forwardPings([
-      {'type': 'TX', 'lat': 45.0, 'lon': -75.0, 'radio_freq': '910.525,62.5,7,5', 'auto_mode': 'active'},
-      {'type': 'DEFER', 'lat': 45.0, 'lon': -75.0, 'held': 'tx', 'radio_freq': '910.525,62.5,7,5'},
+      {
+        'type': 'TX',
+        'lat': 45.0,
+        'lon': -75.0,
+        'radio_freq': '910.525,62.5,7,5',
+        'auto_mode': 'active'
+      },
+      {
+        'type': 'DEFER',
+        'lat': 45.0,
+        'lon': -75.0,
+        'held': 'tx',
+        'radio_freq': '910.525,62.5,7,5'
+      },
     ]);
     final sent = await t.sent.timeout(const Duration(seconds: 5));
     expect(sent.length, 2);
@@ -138,7 +154,8 @@ void main() {
     });
   });
 
-  test('a SCOPES item forwards with the rest of the batch, contact and iata '
+  test(
+      'a SCOPES item forwards with the rest of the batch, contact and iata '
       'added, auto_mode absent, fields otherwise unchanged', () async {
     final t = build();
     t.svc.forwardPings([
@@ -278,8 +295,8 @@ void main() {
         for (final name in CustomApiService.privateFields) name: 'private',
       }
     ]);
-    final item = (await forwarded.sent.timeout(const Duration(seconds: 5)))
-        .single;
+    final item =
+        (await forwarded.sent.timeout(const Duration(seconds: 5))).single;
     expect(item.keys.toSet().intersection(CustomApiService.privateFields),
         isEmpty);
     expect(json.encode(item), isNot(contains('private')));

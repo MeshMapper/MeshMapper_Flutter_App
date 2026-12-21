@@ -741,8 +741,8 @@ void main() {
     expect(find.text('MyMeshMapper allows you to:'), findsOneWidget);
     expect(find.textContaining('Claim repeaters the user administers'),
         findsNothing);
-    expect(
-        find.text('Claim and manage repeaters you administer.'), findsOneWidget);
+    expect(find.text('Claim and manage repeaters you administer.'),
+        findsOneWidget);
 
     await openDetails(tester, 'How to claim a repeater');
     expect(

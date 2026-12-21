@@ -139,7 +139,8 @@ WalkRole roleFrom(String value) => switch (value) {
 
 Duration waitFrom(String value) {
   if (value.isEmpty) return const Duration(minutes: 10);
-  final minutes = RegExp(r'^[0-9]{1,2}$').hasMatch(value) ? int.parse(value) : 0;
+  final minutes =
+      RegExp(r'^[0-9]{1,2}$').hasMatch(value) ? int.parse(value) : 0;
   if (minutes < 1 || minutes > 60) {
     throw ArgumentError.value(
         value, 'MM_VERIFICATION_WAIT_MINUTES', 'use 1 to 60');
@@ -160,7 +161,8 @@ List<WalkStage> selectStages(String value) {
 }
 
 class WalkStage {
-  const WalkStage(this.id, this.role, this.instruction, this.expected, this.run);
+  const WalkStage(
+      this.id, this.role, this.instruction, this.expected, this.run);
 
   final String id;
 
@@ -246,7 +248,8 @@ class _AppView implements WalkView {
   @override
   DateTime? get lastRx => _app.rxLogEntries.lastOrNull?.timestamp;
   @override
-  int get waitingDrives => _app.offlineSessions.where((s) => !s.uploaded).length;
+  int get waitingDrives =>
+      _app.offlineSessions.where((s) => !s.uploaded).length;
   @override
   bool get appKeyPresent => ServerConfig.apiKey.isNotEmpty;
   @override
@@ -291,8 +294,8 @@ class Walk {
     if (!ok) throw WalkFailure(reason);
   }
 
-  void onDev() => need(view.onDev,
-      'The app left the dev server during the walk. Stopped.');
+  void onDev() =>
+      need(view.onDev, 'The app left the dev server during the walk. Stopped.');
 
   /// Wait for a person. Fails when [never] turns true first.
   Future<void> until(String what, bool Function() done,
@@ -385,7 +388,8 @@ Future<void> _approvalOn(Walk w) async {
 Future<void> _approvalOff(Walk w) async {
   // The provider can mount before the saved installation is available.
   // Wait only for storage, so a new approval cannot satisfy this check.
-  await w.until('the installation store to open', () => w.view.installationLoaded,
+  await w.until(
+      'the installation store to open', () => w.view.installationLoaded,
       within: const Duration(minutes: 1));
   w.need(w.clear && w.personal && w.view.approvalId != null,
       'needs the approved installation from account_approval_on');
@@ -418,8 +422,8 @@ Future<void> _trustedDeveloper(Walk w) async {
 }
 
 Future<void> _revokeAndRestore(Walk w) async {
-  await w.until('an open drive on this installation',
-      () => w.clear && w.driving);
+  await w.until(
+      'an open drive on this installation', () => w.clear && w.driving);
   final install = w.view.installId;
   await w.until('the revocation reaching the app',
       () => w.status == AuthStatus.installRevoked);
@@ -431,16 +435,16 @@ Future<void> _revokeAndRestore(Walk w) async {
   w.say('REVOCATION SEEN. Operator: restore the installation now. '
       'Owner: then verify again in the app.');
   await w.until('a fresh grant after the restore', () => w.clear);
-  w.need(w.view.installId == install,
-      'a restore must keep the same installation');
+  w.need(
+      w.view.installId == install, 'a restore must keep the same installation');
 }
 
 Future<void> _secondPhone(Walk w) async {
   await w.until('an open drive on this phone', () => w.clear && w.driving);
   w.say('Connect the second phone with the same radio now, drive for a '
       'minute, then disconnect it.');
-  await w.holds('this drive is untouched by the second phone',
-      () => w.driving && w.clear,
+  await w.holds(
+      'this drive is untouched by the second phone', () => w.driving && w.clear,
       time: const Duration(minutes: 3));
 }
 
@@ -469,16 +473,16 @@ Future<void> _upgradeMigration(Walk w) async {
 }
 
 Future<void> _lateRetry(Walk w) async {
-  await w.until('a saved drive waiting to upload',
-      () => w.view.waitingDrives > 0);
+  await w.until(
+      'a saved drive waiting to upload', () => w.view.waitingDrives > 0);
   final waiting = w.view.waitingDrives;
   w.say('Start the upload, cut the network while it runs, wait at least two '
       'minutes, restore the network and retry.');
   await w.holds('the interrupted drive is kept on the phone',
       () => w.view.waitingDrives >= waiting,
       time: const Duration(minutes: 2));
-  await w.until('the retried upload finished',
-      () => w.view.waitingDrives < waiting);
+  await w.until(
+      'the retried upload finished', () => w.view.waitingDrives < waiting);
   w.need(w.status == null, 'the upload must leave nothing held');
 }
 
@@ -700,7 +704,8 @@ Future<void> _run() async {
 void main() {
   final gate = WalkGate.decide(target);
   if (!gate.open) {
-    debugPrint(gate.refusal == null ? offNotice : '[WALK] Refused: ${gate.refusal}');
+    debugPrint(
+        gate.refusal == null ? offNotice : '[WALK] Refused: ${gate.refusal}');
     return;
   }
   unawaited(_run().catchError((Object e) {

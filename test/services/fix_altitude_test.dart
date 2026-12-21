@@ -109,16 +109,16 @@ void main() {
       expect(reportedAltitudeOrNull(_pos(altitude: 0, altitudeAccuracy: 0)),
           isNull);
       expect(reportedAltitudeOrNull(_pos(altitude: 0, altitudeAccuracy: 3)), 0);
-      expect(reportedAltitudeOrNull(_pos(altitude: 12, altitudeAccuracy: 0)),
-          12);
+      expect(
+          reportedAltitudeOrNull(_pos(altitude: 12, altitudeAccuracy: 0)), 12);
     });
   });
 
   group('resolveFixAltitude: simulator, mock, missing', () {
     test('a simulated fix is unknown on every platform', () {
       for (final p in AltitudePlatform.values) {
-        final r = resolveFixAltitude(
-            platform: p, position: _pos(), simulated: true);
+        final r =
+            resolveFixAltitude(platform: p, position: _pos(), simulated: true);
         expect(r.altitude.isKnown, isFalse, reason: '$p');
         expect(r.reason, 'simulated');
       }
@@ -151,7 +151,8 @@ void main() {
       expect(r.reason, 'no_altitude');
     });
 
-    test('an infinite accuracy is dropped but the altitude stays (Review Focus 3)',
+    test(
+        'an infinite accuracy is dropped but the altitude stays (Review Focus 3)',
         () {
       final r = resolveFixAltitude(
           platform: AltitudePlatform.ios,
@@ -221,8 +222,7 @@ void main() {
       expect(r.reason, 'no_fix');
     });
 
-    test('Android 14 matched fix carrying sea level, plugin delivered it',
-        () {
+    test('Android 14 matched fix carrying sea level, plugin delivered it', () {
       final r = resolveFixAltitude(
           platform: AltitudePlatform.android,
           position: _pos(altitude: 84.0, altitudeAccuracy: 4.0),
@@ -246,9 +246,7 @@ void main() {
           platform: AltitudePlatform.android,
           position: _pos(altitude: 84.0, altitudeAccuracy: 8.0),
           simulated: false,
-          native: _android14([
-            _fix(altitude: 120.0, hasMsl: true, msl: 84.0)
-          ]));
+          native: _android14([_fix(altitude: 120.0, hasMsl: true, msl: 84.0)]));
       expect(r.altitude.reference, AltitudeReference.msl);
       expect(r.altitude.accuracy, isNull);
     });
@@ -271,8 +269,8 @@ void main() {
           platform: AltitudePlatform.android,
           position: _pos(altitude: 120.0, altitudeAccuracy: 0.0),
           simulated: false,
-          native: _android14(
-              [_fix(altitude: 120.0, hasVerticalAccuracy: false)]));
+          native:
+              _android14([_fix(altitude: 120.0, hasVerticalAccuracy: false)]));
       expect(r.altitude.reference, AltitudeReference.ellipsoid);
       expect(r.altitude.accuracy, isNull);
     });
@@ -332,21 +330,21 @@ void main() {
   });
 
   group('resolveFixAltitude: Android, the approved matching rule', () {
-    test('an exact ellipsoid match is accepted even when the fix also carries '
+    test(
+        'an exact ellipsoid match is accepted even when the fix also carries '
         'sea level (the plugin only swaps when the fix has extras)', () {
       final r = resolveFixAltitude(
           platform: AltitudePlatform.android,
           position: _pos(altitude: 120.0, altitudeAccuracy: 8.0),
           simulated: false,
-          native: _android14([
-            _fix(altitude: 120.0, hasMsl: true, msl: 84.0)
-          ]));
+          native: _android14([_fix(altitude: 120.0, hasMsl: true, msl: 84.0)]));
       expect(r.altitude.reference, AltitudeReference.ellipsoid);
       expect(r.altitude.accuracy, 8.0);
       expect(r.reason, 'android_ellipsoid');
     });
 
-    test('two candidates share time and coordinates, only the second matches '
+    test(
+        'two candidates share time and coordinates, only the second matches '
         'the delivered value', () {
       final r = resolveFixAltitude(
           platform: AltitudePlatform.android,
@@ -390,7 +388,10 @@ void main() {
         };
 
     test('parses the channel shape and tolerates int-typed doubles', () {
-      final a = NativeAltitudeAnswer.tryFromMap({'sdk': 34, 'fixes': [fixMap()]});
+      final a = NativeAltitudeAnswer.tryFromMap({
+        'sdk': 34,
+        'fixes': [fixMap()]
+      });
       expect(a!.sdk, 34);
       expect(a.fixes.single.lon, -75.0);
       expect(a.fixes.single.altitude, 120.0);
@@ -398,11 +399,13 @@ void main() {
       expect(a.fixes.single.hasMslAccuracy, isFalse);
     });
 
-    test('a missing, zero, negative or non-integer sdk is no answer at all', () {
+    test('a missing, zero, negative or non-integer sdk is no answer at all',
+        () {
       expect(NativeAltitudeAnswer.tryFromMap(const {}), isNull);
       expect(NativeAltitudeAnswer.tryFromMap({'sdk': 0, 'fixes': []}), isNull);
       expect(NativeAltitudeAnswer.tryFromMap({'sdk': -1, 'fixes': []}), isNull);
-      expect(NativeAltitudeAnswer.tryFromMap({'sdk': 34.5, 'fixes': []}), isNull);
+      expect(
+          NativeAltitudeAnswer.tryFromMap({'sdk': 34.5, 'fixes': []}), isNull);
       expect(NativeAltitudeAnswer.tryFromMap('nope'), isNull);
     });
 
@@ -415,7 +418,11 @@ void main() {
     test('a malformed fix entry is skipped, the answer survives', () {
       final a = NativeAltitudeAnswer.tryFromMap({
         'sdk': 34,
-        'fixes': ['garbage', {'timeMs': 'x'}, fixMap()],
+        'fixes': [
+          'garbage',
+          {'timeMs': 'x'},
+          fixMap()
+        ],
       });
       expect(a!.fixes, hasLength(1));
     });
@@ -430,20 +437,29 @@ void main() {
 
     test('a flag without its value is skipped', () {
       final m = fixMap()..remove('msl');
-      final a = NativeAltitudeAnswer.tryFromMap({'sdk': 34, 'fixes': [m]});
+      final a = NativeAltitudeAnswer.tryFromMap({
+        'sdk': 34,
+        'fixes': [m]
+      });
       expect(a!.fixes, isEmpty);
     });
 
     test('a missing isMock is skipped, never assumed false', () {
       final m = fixMap()..remove('isMock');
-      final a = NativeAltitudeAnswer.tryFromMap({'sdk': 34, 'fixes': [m]});
+      final a = NativeAltitudeAnswer.tryFromMap({
+        'sdk': 34,
+        'fixes': [m]
+      });
       expect(a!.fixes, isEmpty);
     });
     test('a non-finite accuracy is dropped, the altitude is still proved', () {
       final msl = fixMap()
         ..['hasMslAccuracy'] = true
         ..['mslAccuracy'] = double.nan;
-      final a = NativeAltitudeAnswer.tryFromMap({'sdk': 34, 'fixes': [msl]});
+      final a = NativeAltitudeAnswer.tryFromMap({
+        'sdk': 34,
+        'fixes': [msl]
+      });
       expect(a!.fixes.single.hasMslAccuracy, isFalse);
       final r = resolveFixAltitude(
           platform: AltitudePlatform.android,
@@ -457,7 +473,10 @@ void main() {
       final ell = fixMap()
         ..['hasMsl'] = false
         ..['verticalAccuracy'] = double.infinity;
-      final b = NativeAltitudeAnswer.tryFromMap({'sdk': 34, 'fixes': [ell]});
+      final b = NativeAltitudeAnswer.tryFromMap({
+        'sdk': 34,
+        'fixes': [ell]
+      });
       expect(b!.fixes.single.hasVerticalAccuracy, isFalse);
       final r2 = resolveFixAltitude(
           platform: AltitudePlatform.android,
@@ -472,7 +491,10 @@ void main() {
     test('a missing accuracy behind a true flag is no accuracy, not a reject',
         () {
       final m = fixMap()..remove('verticalAccuracy');
-      final a = NativeAltitudeAnswer.tryFromMap({'sdk': 34, 'fixes': [m]});
+      final a = NativeAltitudeAnswer.tryFromMap({
+        'sdk': 34,
+        'fixes': [m]
+      });
       expect(a!.fixes.single.hasVerticalAccuracy, isFalse);
     });
   });

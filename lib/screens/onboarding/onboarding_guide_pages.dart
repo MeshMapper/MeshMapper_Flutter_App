@@ -511,7 +511,8 @@ Widget buildAntennaPage(BuildContext context) {
         color: accent,
       ),
       GuideCallout(
-        text: 'Choose Internal or External on the Map screen before starting a mode.',
+        text:
+            'Choose Internal or External on the Map screen before starting a mode.',
         icon: Icons.touch_app,
         color: accent,
       ),

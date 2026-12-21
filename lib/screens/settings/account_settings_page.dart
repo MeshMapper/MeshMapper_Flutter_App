@@ -362,16 +362,21 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
     final user = access.portal.uploadAccount?.username;
     final userId = access.portal.uploadAccount?.id;
     final login = access.portal.uploadSession;
-    final enabled = !access.busy && !appState.isSwitchingServer &&
-        !appState.verifying && !appState.isConnecting;
+    final enabled = !access.busy &&
+        !appState.isSwitchingServer &&
+        !appState.verifying &&
+        !appState.isConnecting;
     final active = access.hasApplication;
     final personal = access.personal;
     final paused = access.needsRecovery || status != null;
     final showConsent = access.canConsent;
     final canReturn = access.requiresReauthentication &&
-        access.sameAccount != false && !showConsent;
-    final mayChange = enabled && !appState.isConnected &&
-        !appState.isAutoReconnecting && !appState.isUploadingOfflineSession;
+        access.sameAccount != false &&
+        !showConsent;
+    final mayChange = enabled &&
+        !appState.isConnected &&
+        !appState.isAutoReconnecting &&
+        !appState.isUploadingOfflineSession;
     final summary = access.awaitingConsent
         ? 'Finish authorizing uploads in your browser or cancel this request.'
         : status != null
@@ -388,9 +393,11 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
       } on GrantFailure catch (failure) {
         if (!context.mounted || appState.grants != access) return;
         final delay = failure.retryAfter;
-        AppToast.error(context, delay == null
-            ? verificationMessage(failure.status, clockOff: access.clockOff)
-            : 'Try again in ${_formatBackoff(delay)}.');
+        AppToast.error(
+            context,
+            delay == null
+                ? verificationMessage(failure.status, clockOff: access.clockOff)
+                : 'Try again in ${_formatBackoff(delay)}.');
       }
     }
 
@@ -398,9 +405,13 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
       final replace = purpose == AuthPurpose.portalReplace;
       final returning = purpose == AuthPurpose.portalReauth;
       final rotating = purpose == AuthPurpose.rotate;
-      final title = replace ? 'Change upload account?' :
-          returning ? 'Resume personal uploads?' :
-          rotating ? 'Replace this installation key?' : 'Allow personal uploads?';
+      final title = replace
+          ? 'Change upload account?'
+          : returning
+              ? 'Resume personal uploads?'
+              : rotating
+                  ? 'Replace this installation key?'
+                  : 'Allow personal uploads?';
       final account = user == null ? 'your signed-in account' : '@$user';
       final explanation = replace
           ? '$account will replace ${name == null ? "the previous upload account" : "@$name"}. '
@@ -413,70 +424,121 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
                   : 'You are asking to submit your own drives using $account. '
                       'This privately associates your account with this installation. '
                       'You can withdraw permission in the portal under Connected apps.';
-      final confirmed = await showDialog<bool>(context: context, builder: (dialog) =>
-          AlertDialog(scrollable: true, title: Text(title),
-            content: Text(explanation),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Cancel')),
-              FilledButton(onPressed: () => Navigator.pop(dialog, true),
-                  child: Text(replace ? 'Replace and continue' : 'Continue in browser')),
-            ],
-          ));
-      if (confirmed != true || !context.mounted || appState.grants != access ||
-          access.portal.uploadSession != login || access.portal.uploadAccount?.id != userId ||
-          access.portal.uploadAccount?.username != user || appState.isSwitchingServer ||
-          appState.isConnected || appState.isConnecting || appState.verifying ||
+      final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (dialog) => AlertDialog(
+                scrollable: true,
+                title: Text(title),
+                content: Text(explanation),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(dialog),
+                      child: const Text('Cancel')),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(dialog, true),
+                      child: Text(replace
+                          ? 'Replace and continue'
+                          : 'Continue in browser')),
+                ],
+              ));
+      if (confirmed != true ||
+          !context.mounted ||
+          appState.grants != access ||
+          access.portal.uploadSession != login ||
+          access.portal.uploadAccount?.id != userId ||
+          access.portal.uploadAccount?.username != user ||
+          appState.isSwitchingServer ||
+          appState.isConnected ||
+          appState.isConnecting ||
+          appState.verifying ||
           appState.isUploadingOfflineSession) {
         return;
       }
-      await run(() => access.beginConsent(purpose, confirmedReplacement: replace));
+      await run(
+          () => access.beginConsent(purpose, confirmedReplacement: replace));
     }
 
     return SettingsSectionCard(title: 'Upload access', children: [
       ListTile(
-        leading: Icon(paused ? Icons.pause_circle_outline : Icons.verified_outlined),
-        title: Text(active && name != null ? 'Personal uploads with @$name' :
-            personal ? 'Personal uploads' : 'Installation verification'),
+        leading:
+            Icon(paused ? Icons.pause_circle_outline : Icons.verified_outlined),
+        title: Text(active && name != null
+            ? 'Personal uploads with @$name'
+            : personal
+                ? 'Personal uploads'
+                : 'Installation verification'),
         subtitle: Text(summary),
       ),
       if (access.keyMissing)
         ListTile(
           title: const Text('Installation key missing'),
-          subtitle: const Text('A new installation needs fresh verification or a new personal approval. '
+          subtitle: const Text(
+              'A new installation needs fresh verification or a new personal approval. '
               'Your saved drives stay on this phone.'),
           trailing: TextButton(
-              onPressed: mayChange ? () => run(access.startFreshInstallation) : null,
+              onPressed:
+                  mayChange ? () => run(access.startFreshInstallation) : null,
               child: const Text('Start fresh')),
         )
       else if (access.awaitingConsent)
-        TextButton(onPressed: enabled ? () => run(access.cancelConsent) : null,
+        TextButton(
+            onPressed: enabled ? () => run(access.cancelConsent) : null,
             child: const Text('Cancel request'))
       else ...[
         if (!access.requiresReauthentication &&
-            (access.needsRecovery || status == AuthStatus.approvalPending ||
-                status == AuthStatus.verificationUnavailable || status == AuthStatus.rateLimited ||
-                status == AuthStatus.proofInvalid || status == AuthStatus.installRevoked && !personal ||
-                status == AuthStatus.updateRequired || status == AuthStatus.buildBlocked ||
+            (access.needsRecovery ||
+                status == AuthStatus.approvalPending ||
+                status == AuthStatus.verificationUnavailable ||
+                status == AuthStatus.rateLimited ||
+                status == AuthStatus.proofInvalid ||
+                status == AuthStatus.installRevoked && !personal ||
+                status == AuthStatus.updateRequired ||
+                status == AuthStatus.buildBlocked ||
                 status == AuthStatus.deviceUnsupported))
-          TextButton(onPressed: enabled ? () => run(() async { await access.verifyAgain(); }) : null,
-              child: Text(status == AuthStatus.approvalPending ? 'Check approval' : 'Try again')),
+          TextButton(
+              onPressed: enabled
+                  ? () => run(() async {
+                        await access.verifyAgain();
+                      })
+                  : null,
+              child: Text(status == AuthStatus.approvalPending
+                  ? 'Check approval'
+                  : 'Try again')),
         if ((showConsent || canReturn) && !appState.isPortalLoggedIn)
-          TextButton(onPressed: mayChange ? () => _startPortalSignIn(context, appState) : null,
+          TextButton(
+              onPressed: mayChange
+                  ? () => _startPortalSignIn(context, appState)
+                  : null,
               child: const Text('Sign in for uploads')),
         if (showConsent && appState.isPortalLoggedIn)
-          TextButton(onPressed: mayChange ? () => confirm(AuthPurpose.portalConsent) : null,
+          TextButton(
+              onPressed:
+                  mayChange ? () => confirm(AuthPurpose.portalConsent) : null,
               child: const Text('Request personal uploads')),
         if (canReturn && appState.isPortalLoggedIn)
-          TextButton(onPressed: mayChange ? () => confirm(AuthPurpose.portalReauth) : null,
+          TextButton(
+              onPressed:
+                  mayChange ? () => confirm(AuthPurpose.portalReauth) : null,
               child: const Text('Sign back in for uploads')),
-        if (access.canManageApplication && appState.isPortalLoggedIn &&
+        if (access.canManageApplication &&
+            appState.isPortalLoggedIn &&
             access.sameAccount != true)
-          TextButton(onPressed: mayChange ? () => confirm(AuthPurpose.portalReplace) : null,
-              child: Text(user == null ? 'Change upload account' : 'Change upload account to @$user')),
+          TextButton(
+              onPressed:
+                  mayChange ? () => confirm(AuthPurpose.portalReplace) : null,
+              child: Text(user == null
+                  ? 'Change upload account'
+                  : 'Change upload account to @$user')),
         if (personal && access.enrolled && active && !paused) ...[
-          TextButton(onPressed: mayChange ? () => confirm(AuthPurpose.rotate) : null,
+          TextButton(
+              onPressed: mayChange ? () => confirm(AuthPurpose.rotate) : null,
               child: const Text('Rotate installation key')),
-          TextButton(onPressed: mayChange ? () => run(() async { await access.verifyAgain(rotate: true); }) : null,
+          TextButton(
+              onPressed: mayChange
+                  ? () => run(() async {
+                        await access.verifyAgain(rotate: true);
+                      })
+                  : null,
               child: const Text('Check for verified access')),
         ],
       ],

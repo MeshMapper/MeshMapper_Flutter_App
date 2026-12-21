@@ -158,14 +158,12 @@ List<Map<String, dynamic>> withoutUnlabelledAltitude(
 /// answer did not offer scope discovery: the server would refuse every one
 /// of them, so they are stripped before the partial-upload cleanup counts
 /// rows by how many were actually uploaded.
-List<Map<String, dynamic>> withoutScopesItems(
-    List<Map<String, dynamic>> rows) {
+List<Map<String, dynamic>> withoutScopesItems(List<Map<String, dynamic>> rows) {
   return rows.where((r) => r['type'] != 'SCOPES').toList();
 }
 
 /// Raw packets are private to the MeshMapper upload.
-List<Map<String, dynamic>> withoutAdvertItems(
-    List<Map<String, dynamic>> rows) {
+List<Map<String, dynamic>> withoutAdvertItems(List<Map<String, dynamic>> rows) {
   return rows.where((r) => r['type'] != 'ADVERT').toList();
 }
 
@@ -241,7 +239,8 @@ Future<OfflineChunkedUploadResult> runOfflineChunkedUpload(
   // Keep adverts last, even when enabled. Their transient ingest errors
   // can then retry without resubmitting any accepted coverage.
   final ordered = orderDiscBeforeScopes(withoutAdvertItems(scopesStripped));
-  final adverts = scopesStripped.where((row) => row['type'] == 'ADVERT').toList();
+  final adverts =
+      scopesStripped.where((row) => row['type'] == 'ADVERT').toList();
   final stored = [...ordered, ...adverts];
   if (adverts.isNotEmpty || rows.any((r) => r['type'] == 'SCOPES')) {
     await persistRows(stored);
@@ -323,6 +322,7 @@ class ApiQueueService {
     _offlinePings.add(row);
     await onOfflineRow?.call();
   }
+
   final List<Map<String, dynamic>> _offlinePings = [];
 
   /// Airborne block for Offline Mode. While set, accepted fixes are NOT
@@ -539,8 +539,8 @@ class ApiQueueService {
         if (batch.held && !_isUploading) {
           // The drive is still open, and a retry here can finish the batch
           // exactly once. No later read of its record can do that.
-          await _reconcile(batch).timeout(const Duration(seconds: 10),
-              onTimeout: () {});
+          await _reconcile(batch)
+              .timeout(const Duration(seconds: 10), onTimeout: () {});
           if (_owner != owner || _session != id || _terminal) {
             throw const OfflineSaveException();
           }
@@ -988,8 +988,7 @@ class ApiQueueService {
   /// Signed queues open only after an authenticated pair is known. Keep the
   /// legacy box untouched. A replacement session under this same owner may
   /// carry untagged work, never a prior transmission.
-  Future<void> _bindDrive(
-      String owner, String id, bool Function() current,
+  Future<void> _bindDrive(String owner, String id, bool Function() current,
       Map<String, dynamic> metadata) async {
     await _discarding;
     await _transfers.checkAvailable(owner);
@@ -1228,7 +1227,8 @@ class ApiQueueService {
   bool get hasLiveRecords => _rxBuffer.isNotEmpty || queueSize > 0;
 
   int get pendingLiveRecordCount =>
-      queueSize + _rxBuffer.values.fold(0, (count, items) => count + items.length);
+      queueSize +
+      _rxBuffer.values.fold(0, (count, items) => count + items.length);
 
   /// Get current queue size (Hive + in-memory fallback)
   int get queueSize => _safeRead((box) => box.length, 0) + _memoryQueue.length;
@@ -1581,10 +1581,12 @@ class ApiQueueService {
     final session = _apiService.sessionId;
     final offline = offlineMode;
     return _enqueueGuarded(item, expectedGeneration,
-        stillAllowed: () => offlineMode == offline &&
+        stillAllowed: () =>
+            offlineMode == offline &&
             session == _apiService.sessionId &&
-            (offline || (!_scheduledUploadsPaused &&
-                _apiService.advertCollectionOffered)));
+            (offline ||
+                (!_scheduledUploadsPaused &&
+                    _apiService.advertCollectionOffered)));
   }
 
   /// Queue a repeater's scope discovery answer. The public key rides in the
@@ -1639,15 +1641,14 @@ class ApiQueueService {
 
   Future<bool> _enqueueGuarded(ApiQueueItem item, int expectedGeneration,
       {bool Function()? stillAllowed}) async {
-    bool valid() => expectedGeneration == _generation &&
-        (stillAllowed?.call() ?? true);
+    bool valid() =>
+        expectedGeneration == _generation && (stillAllowed?.call() ?? true);
 
     // In offline mode, accumulate to offline pings list instead of queue
     if (offlineMode) {
       if (_dropOfflineRowIfPaused()) return false;
       if (!valid()) {
-        debugWarn(
-            '[API QUEUE] ${item.type} dropped: queue or session changed');
+        debugWarn('[API QUEUE] ${item.type} dropped: queue or session changed');
         return false;
       }
       await _record(item);
@@ -1685,7 +1686,8 @@ class ApiQueueService {
             await retryBox.add(item);
             wrote = true;
           } catch (e2) {
-            debugError('[API QUEUE] ${item.type} write failed after recovery: $e2');
+            debugError(
+                '[API QUEUE] ${item.type} write failed after recovery: $e2');
           }
         }
       }
@@ -1836,7 +1838,9 @@ class ApiQueueService {
   /// The same for ADVERT items when the server has not offered advert
   /// collection.
   Future<void> _dropDisallowedAdvertItems() => _dropDisallowedItems(
-      'ADVERT', () => _apiService.advertCollectionOffered, 'advert collection not offered');
+      'ADVERT',
+      () => _apiService.advertCollectionOffered,
+      'advert collection not offered');
 
   Future<void> _dropDisallowedItems(
       String type, bool Function()? allowedGetter, String why) async {
@@ -1859,8 +1863,7 @@ class ApiQueueService {
     final dropped = hiveItems.length + (beforeMemory - _memoryQueue.length);
 
     if (dropped > 0) {
-      debugWarn(
-          '[API QUEUE] Dropped $dropped $type item(s): $why');
+      debugWarn('[API QUEUE] Dropped $dropped $type item(s): $why');
       onQueueUpdated?.call(queueSize);
     }
   }
@@ -1989,11 +1992,15 @@ class ApiQueueService {
         allQueued: allQueued,
         batchSize: _batchSize,
       );
-      final adverts = eligible.where((item) => item.type == 'ADVERT')
-          .take(_batchSize).toList();
+      final adverts = eligible
+          .where((item) => item.type == 'ADVERT')
+          .take(_batchSize)
+          .toList();
       final sendAdverts = pingsReady.isEmpty ||
-          (!prioritizePings && adverts.isNotEmpty &&
-              eligible.indexOf(adverts.first) < eligible.indexOf(pingsReady.first));
+          (!prioritizePings &&
+              adverts.isNotEmpty &&
+              eligible.indexOf(adverts.first) <
+                  eligible.indexOf(pingsReady.first));
       final batch = _batch;
       final items = batch?.items ?? (sendAdverts ? adverts : pingsReady);
       if (batch != null &&
@@ -2249,10 +2256,13 @@ class ApiQueueService {
     await _uploadBatch(prioritizePings: true);
     // A successful mixed flush now takes two requests. Only follow up
     // when there is still an advert and the same session owns the queue.
-    if (_generation == generation && _apiService.sessionId == session &&
-        queueSize < before && queueSize > 0 &&
+    if (_generation == generation &&
+        _apiService.sessionId == session &&
+        queueSize < before &&
+        queueSize > 0 &&
         (_memoryQueue.any((item) => item.type == 'ADVERT') ||
-            _safeRead((box) => box.values.any((item) => item.type == 'ADVERT'), false))) {
+            _safeRead((box) => box.values.any((item) => item.type == 'ADVERT'),
+                false))) {
       await _uploadBatch(prioritizePings: true);
     }
   }
@@ -2442,7 +2452,8 @@ class ApiQueueService {
 
   /// A write may finish after a new row arrives or a different drive starts.
   void acknowledgeOfflinePings(List<Map<String, dynamic>> saved) {
-    if (saved.isNotEmpty && _offlinePings.length >= saved.length &&
+    if (saved.isNotEmpty &&
+        _offlinePings.length >= saved.length &&
         identical(_offlinePings.first, saved.first)) {
       _offlinePings.removeRange(0, saved.length);
     }

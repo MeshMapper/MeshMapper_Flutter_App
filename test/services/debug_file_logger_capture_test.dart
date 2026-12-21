@@ -64,7 +64,8 @@ void main() {
         '[t] LOG: [INIT] Debug logging enabled (APP-1.4.0)\n'
         '[t] LOG: [BLE] Connected\n';
     expect(DebugFileLogger.isStartupStubContent(real), isFalse);
-    const reworded = '[t] LOG: [INIT] File logging stopped: preference is off\n';
+    const reworded =
+        '[t] LOG: [INIT] File logging stopped: preference is off\n';
     expect(DebugFileLogger.isStartupStubContent(reworded), isFalse);
   });
 }

@@ -3,8 +3,13 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/services/scope_discovery/scope_regions_codec.dart';
 
-Uint8List reply(String names) => Uint8List.fromList(
-    [0x10, 0x20, 0x30, 0x40, ...utf8.encode(names)]); // 4-byte repeater clock first
+Uint8List reply(String names) => Uint8List.fromList([
+      0x10,
+      0x20,
+      0x30,
+      0x40,
+      ...utf8.encode(names)
+    ]); // 4-byte repeater clock first
 
 void main() {
   test('request is regions type with a zero-hop reply path', () {
@@ -35,7 +40,8 @@ void main() {
     expect(parseRegionsReply(reply('*PAH')), isNull);
   });
   test('token rule: - \$ digits and bytes >= A are valid', () {
-    expect(parseRegionsReply(reply('ILM-MM,a\$1,Zürich')), ['ILM-MM', 'a\$1', 'Zürich']);
+    expect(parseRegionsReply(reply('ILM-MM,a\$1,Zürich')),
+        ['ILM-MM', 'a\$1', 'Zürich']);
     expect(parseRegionsReply(reply('a.b')), isNull);
   });
   test('empty segment is malformed', () {
@@ -71,18 +77,29 @@ void main() {
   });
   test('leading byte order mark is preserved in first name', () {
     const bom = '\u{FEFF}';
-    final d = Uint8List.fromList([0, 0, 0, 0, 0xEF, 0xBB, 0xBF, 0x59, 0x4F, 0x57]); // clock + BOM + YOW
+    final d = Uint8List.fromList(
+        [0, 0, 0, 0, 0xEF, 0xBB, 0xBF, 0x59, 0x4F, 0x57]); // clock + BOM + YOW
     expect(parseRegionsReply(d), ['$bom' 'YOW']);
     expect(parseRegionsReply(d)![0].length, 4); // BOM (1 char) + YOW (3 chars)
   });
   test('BOM plus 28 ASCII letters (31 bytes) is malformed', () {
-    final d = Uint8List.fromList([0, 0, 0, 0, 0xEF, 0xBB, 0xBF, ...List.generate(28, (_) => 0x41)]); // clock + BOM + 28 A's
+    final d = Uint8List.fromList([
+      0,
+      0,
+      0,
+      0,
+      0xEF,
+      0xBB,
+      0xBF,
+      ...List.generate(28, (_) => 0x41)
+    ]); // clock + BOM + 28 A's
     expect(parseRegionsReply(d), isNull);
   });
   test('BOM plus 27 ASCII letters (30 bytes) is accepted and preserved', () {
     const bom = '\u{FEFF}';
     final letters = List.generate(27, (_) => 0x41);
-    final d = Uint8List.fromList([0, 0, 0, 0, 0xEF, 0xBB, 0xBF, ...letters]); // clock + BOM + 27 A's
+    final d = Uint8List.fromList(
+        [0, 0, 0, 0, 0xEF, 0xBB, 0xBF, ...letters]); // clock + BOM + 27 A's
     final result = parseRegionsReply(d);
     expect(result, isNotNull);
     if (result != null) {

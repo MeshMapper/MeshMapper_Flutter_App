@@ -115,8 +115,8 @@ class MappingAuthorization {
     final now = _current()?.enrollment;
     if (now == null) return null;
     return (
-      identity: _identity(
-          now.audience, now.installId, now.provider, now.approvalId),
+      identity:
+          _identity(now.audience, now.installId, now.provider, now.approvalId),
       generation: now.generation,
     );
   }
@@ -194,11 +194,18 @@ class MappingAuthorization {
     );
   }
 
-  Future<http.Response> _post(String route, Map<String, dynamic> body,
-      bool Function()? stillCurrent, String? operationId,
-      bool Function(Map<String, Object?>)? acceptSession, AuthScope scope,
-      String? text, Future<void> Function(Grant grant)? leaving,
-      Future<void> Function()? stayed, bool ended, bool openDrive) async {
+  Future<http.Response> _post(
+      String route,
+      Map<String, dynamic> body,
+      bool Function()? stillCurrent,
+      String? operationId,
+      bool Function(Map<String, Object?>)? acceptSession,
+      AuthScope scope,
+      String? text,
+      Future<void> Function(Grant grant)? leaving,
+      Future<void> Function()? stayed,
+      bool ended,
+      bool openDrive) async {
     final auth = _current();
     final send = _send;
     final signed = transport;

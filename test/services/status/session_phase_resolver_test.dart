@@ -299,8 +299,7 @@ void main() {
         ConnectionStep.deviceQuery,
         ConnectionStep.error,
       ]) {
-        expect(_resolve(_Args()..connectionStep = step).title,
-            'Disconnected',
+        expect(_resolve(_Args()..connectionStep = step).title, 'Disconnected',
             reason: 'step $step');
       }
     });
@@ -607,8 +606,7 @@ void main() {
           title: 'Discovering',
           detail: 'Looking for nearby repeaters');
       expectRow(_resolve(_Args()..operation = SessionOperation.tracing),
-          phase: LiveActivityPhase.tracing,
-          title: 'Tracing Beacon Hill');
+          phase: LiveActivityPhase.tracing, title: 'Tracing Beacon Hill');
     });
 
     test('preparing a session, from either half of the condition', () {
@@ -630,8 +628,8 @@ void main() {
 
       // The same row for a manual session and for Passive.
       expect(_resolve(_Args()..isManualSession = true).title, 'Manual mode');
-      expect(_resolve(_Args()..autoMode = AutoMode.passive).title,
-          'Passive mode');
+      expect(
+          _resolve(_Args()..autoMode = AutoMode.passive).title, 'Passive mode');
     });
   });
 

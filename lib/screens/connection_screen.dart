@@ -152,13 +152,18 @@ class _ConnectionScreenState extends State<ConnectionScreen>
   }
 
   Widget _buildBody(BuildContext context, AppStateProvider appState) {
-    if (!kIsWeb && !appState.isConnected && appState.connectionError == null &&
-        appState.grants != null && appState.verifying) {
-      return Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+    if (!kIsWeb &&
+        !appState.isConnected &&
+        appState.connectionError == null &&
+        appState.grants != null &&
+        appState.verifying) {
+      return Center(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
         const CircularProgressIndicator(),
         const SizedBox(height: 12),
         const Text('Verifying upload access'),
-        TextButton(onPressed: appState.cancelVerification,
+        TextButton(
+            onPressed: appState.cancelVerification,
             child: const Text('Cancel')),
       ]));
     }

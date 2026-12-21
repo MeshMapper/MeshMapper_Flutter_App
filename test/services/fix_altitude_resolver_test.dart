@@ -31,7 +31,8 @@ Position _pos({
       isMocked: isMocked,
     );
 
-NativeAltitudeAnswer _matching(Position p) => NativeAltitudeAnswer(sdk: 34, fixes: [
+NativeAltitudeAnswer _matching(Position p) =>
+    NativeAltitudeAnswer(sdk: 34, fixes: [
       NativeFixDescription(
         source: 'fused',
         timeMs: p.timestamp.millisecondsSinceEpoch,
@@ -79,7 +80,8 @@ void main() {
       expect(reads, 0);
     });
 
-    test('two fixes with the same timestamp and different coordinates '
+    test(
+        'two fixes with the same timestamp and different coordinates '
         'are two entries', () {
       final r = FixAltitudeResolver(platform: AltitudePlatform.ios);
       final a = _pos(lat: 45.0, altitude: 100);
@@ -92,7 +94,8 @@ void main() {
     });
 
     test('the store is capped and evicts the oldest', () {
-      final r = FixAltitudeResolver(platform: AltitudePlatform.ios, capacity: 3);
+      final r =
+          FixAltitudeResolver(platform: AltitudePlatform.ios, capacity: 3);
       final fixes = [for (var i = 0; i < 4; i++) _pos(timeMs: 1000 * (i + 1))];
       for (final f in fixes) {
         r.track(f);
@@ -104,7 +107,8 @@ void main() {
   });
 
   group('Android', () {
-    test('a fix is unknown until the native answer lands, then known '
+    test(
+        'a fix is unknown until the native answer lands, then known '
         '(Review Focus 4)', () async {
       final gate = Completer<NativeAltitudeAnswer?>();
       final p = _pos();
@@ -192,7 +196,8 @@ void main() {
       expect(r.size, 0);
     });
 
-    test('reset clears simulator entries so a real fix with the same key '
+    test(
+        'reset clears simulator entries so a real fix with the same key '
         'is resolved afresh (Review Focus 5)', () async {
       final p = _pos();
       final r = FixAltitudeResolver(
@@ -207,7 +212,8 @@ void main() {
       expect(r.generation, 1);
     });
 
-    test('eviction follows acceptance order even when reads finish out of '
+    test(
+        'eviction follows acceptance order even when reads finish out of '
         'order', () async {
       final gates = <int, Completer<NativeAltitudeAnswer?>>{};
       var calls = 0;
@@ -236,7 +242,8 @@ void main() {
       expect(r.size, 2);
     });
 
-    test('a fix evicted while its read is out and accepted again is read '
+    test(
+        'a fix evicted while its read is out and accepted again is read '
         'once and stored once', () async {
       final gates = <int, Completer<NativeAltitudeAnswer?>>{};
       var calls = 0;
@@ -296,7 +303,8 @@ void main() {
     });
   });
   group('the key is the whole fix', () {
-    test('a mocked fix with the same time and place does not borrow a known '
+    test(
+        'a mocked fix with the same time and place does not borrow a known '
         'answer', () {
       final r = FixAltitudeResolver(platform: AltitudePlatform.ios);
       final a = _pos();
@@ -307,7 +315,8 @@ void main() {
       expect(r.lookup(b).isKnown, isFalse);
     });
 
-    test('a different altitude with the same time and place is its own '
+    test(
+        'a different altitude with the same time and place is its own '
         'answer', () async {
       final a = _pos(altitude: 120.0);
       final b = _pos(altitude: 300.0);
@@ -335,7 +344,8 @@ void main() {
       expect(r.size, 2);
     });
 
-    test('a pending read is never handed to a different fix with the same '
+    test(
+        'a pending read is never handed to a different fix with the same '
         'time and place', () async {
       final gates = <int, Completer<NativeAltitudeAnswer?>>{};
       var calls = 0;

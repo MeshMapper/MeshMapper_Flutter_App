@@ -19,8 +19,10 @@ import 'package:mesh_mapper/services/api_service.dart';
 void main() {
   ApiQueueService newQueue() => ApiQueueService(apiService: ApiService());
 
-  const key1 = 'A3B2C1D4E5F6A7B8C9D0E1F2A3B4C5D6E7F8A9B0C1D2E3F4A5B6C7D8E9F0A1B2';
-  const key2 = 'B4C3D2E5F6A7B8C9D0E1F2A3B4C5D6E7F8A9B0C1D2E3F4A5B6C7D8E9F0A1B2C3';
+  const key1 =
+      'A3B2C1D4E5F6A7B8C9D0E1F2A3B4C5D6E7F8A9B0C1D2E3F4A5B6C7D8E9F0A1B2';
+  const key2 =
+      'B4C3D2E5F6A7B8C9D0E1F2A3B4C5D6E7F8A9B0C1D2E3F4A5B6C7D8E9F0A1B2C3';
 
   Future<void> enqueueDisc(ApiQueueService queue,
           {String pubkeyFull = key1, int timestamp = 1757400000}) =>
@@ -213,7 +215,8 @@ void main() {
       expect(queue.queueSize, 0);
     });
 
-    test('false for an invalid public key, nothing queued: the server '
+    test(
+        'false for an invalid public key, nothing queued: the server '
         'rejects the whole item otherwise', () async {
       final queue = newQueue();
       final ok = await queue.enqueueScopes(
@@ -243,7 +246,8 @@ void main() {
       expect(json.single['public_key'], key1);
     });
 
-    test('an explicit radioFreq is used over the getter, and the getter is '
+    test(
+        'an explicit radioFreq is used over the getter, and the getter is '
         'the fallback when none is given', () async {
       final queue = newQueue();
       queue.radioConfigGetter = () => '910.525,62.5,7,5';
@@ -308,8 +312,7 @@ void main() {
       }
     });
 
-    test('a normal Hive write succeeds and is not a memory fallback',
-        () async {
+    test('a normal Hive write succeeds and is not a memory fallback', () async {
       final dir = await Directory.systemTemp.createTemp('mm_scopes_');
       Hive.init(dir.path);
       try {
@@ -552,7 +555,8 @@ void main() {
             reason: 'nothing in memory: neither answer may be stamped');
       });
 
-      test('with no clear, a recovery on its own still refuses the retry: '
+      test(
+          'with no clear, a recovery on its own still refuses the retry: '
           'the box it wiped was the queue', () async {
         final queue = newQueue();
         final failing = _ScriptedBox(null)..failAdd = true;
@@ -567,7 +571,6 @@ void main() {
         expect(recoveredInner.length, 0);
         expect(queue.heldItems, isEmpty);
       });
-
     });
 
     group('offline mode', () {
@@ -588,8 +591,7 @@ void main() {
         expect(queue.queueSize, 0);
       });
 
-      test('the airborne pause drops it like any other offline row',
-          () async {
+      test('the airborne pause drops it like any other offline row', () async {
         final queue = offlineQueue();
         queue.setOfflineRecordingPaused(true);
         final ok = await queue.enqueueScopes(
@@ -634,7 +636,8 @@ void main() {
         ['TX', 'RX', 'DISC', 'DEFER']);
   });
 
-  test('orderDiscBeforeScopes is a stable partition, storage order does not '
+  test(
+      'orderDiscBeforeScopes is a stable partition, storage order does not '
       'matter (an export that stored a SCOPES in Hive ahead of a memory '
       'DISC must still put the DISC first)', () {
     final rows = [
@@ -712,7 +715,8 @@ void main() {
       expect(selected, [d, s]);
     });
 
-    test('a SCOPES is released when no DISC for its key remains anywhere '
+    test(
+        'a SCOPES is released when no DISC for its key remains anywhere '
         '(its DISC already went out in an earlier batch)', () {
       final s = scopes(key1);
       final selected = selectBatchWithScopesDependency(
@@ -740,12 +744,14 @@ void main() {
               '(in backoff) and is not in this batch');
     });
 
-    test('a run of 50 blocked SCOPES never crowds out the DISC items behind '
+    test(
+        'a run of 50 blocked SCOPES never crowds out the DISC items behind '
         'them', () {
       final blockedScopes =
           List.generate(50, (i) => scopes('C' * 63 + i.toString()));
-      final theirDiscs =
-          blockedScopes.map((s) => disc(s.heardRepeats, retryCount: 1)).toList();
+      final theirDiscs = blockedScopes
+          .map((s) => disc(s.heardRepeats, retryCount: 1))
+          .toList();
       final laterDisc = disc(key2);
       final eligible = [...blockedScopes, laterDisc];
       final allQueued = [...blockedScopes, ...theirDiscs, laterDisc];
@@ -761,7 +767,8 @@ void main() {
               'them still fills the batch instead of losing its slot');
     });
 
-    test('storage origin does not matter to the rule: a mix of items that '
+    test(
+        'storage origin does not matter to the rule: a mix of items that '
         'would come from Hive and from the memory fallback is treated the '
         'same', () {
       final hiveStyleDisc = disc(key1);
@@ -774,7 +781,8 @@ void main() {
       expect(selected, [hiveStyleDisc, memoryStyleScopes]);
     });
 
-    test('DISC and other non-SCOPES items are always selected regardless of '
+    test(
+        'DISC and other non-SCOPES items are always selected regardless of '
         'any SCOPES dependency', () {
       final d = disc(key1);
       final r = rx();
@@ -866,9 +874,11 @@ void main() {
       expect(t.posted.single.map((p) => p['type']).toSet(), {'DISC', 'SCOPES'});
     });
 
-    test('a batch that fails and retries re-sends its SCOPES with its DISC, '
+    test(
+        'a batch that fails and retries re-sends its SCOPES with its DISC, '
         'nothing duplicated', () async {
-      final t = await build(outcomes: [UploadOutcome.retryable, UploadOutcome.success]);
+      final t = await build(
+          outcomes: [UploadOutcome.retryable, UploadOutcome.success]);
       t.queue.scopesAllowedGetter = () => true;
       await enqueueDisc(t.queue, pubkeyFull: key1);
       await t.queue.enqueueScopes(
@@ -998,13 +1008,16 @@ void main() {
 
         // Both items are now genuinely visible: the DISC via the real
         // (still open) Hive box, the SCOPES via the memory queue.
-        expect(t.queue.heldItems.map((i) => i.type).toSet(), {'DISC', 'SCOPES'});
+        expect(
+            t.queue.heldItems.map((i) => i.type).toSet(), {'DISC', 'SCOPES'});
         expect(t.queue.heldItems.where((i) => i.isInBox).single.type, 'DISC');
-        expect(t.queue.heldItems.where((i) => !i.isInBox).single.type, 'SCOPES');
+        expect(
+            t.queue.heldItems.where((i) => !i.isInBox).single.type, 'SCOPES');
 
         await t.queue.flushQueue();
 
-        expect(t.posted.single.map((p) => p['type']).toSet(), {'DISC', 'SCOPES'});
+        expect(
+            t.posted.single.map((p) => p['type']).toSet(), {'DISC', 'SCOPES'});
       } finally {
         await Hive.close();
         await dir.delete(recursive: true);

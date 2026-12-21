@@ -63,8 +63,7 @@ class MapViewState {
       zoom: clampZoom(stored['zoom']),
       controlsMinimized: flag('controlsMinimized', false),
       controlPanelShown: flag('controlPanelShown', true),
-      landscapeMapControlsExpanded:
-          flag('landscapeMapControlsExpanded', false),
+      landscapeMapControlsExpanded: flag('landscapeMapControlsExpanded', false),
       mapControlsExpanded: flag('mapControlsExpanded', true),
     );
   }

@@ -219,8 +219,7 @@ class FixAltitudeResolver {
       _stats.proved++;
     } else {
       _stats.unproved++;
-      _stats.reasons.update(resolution.reason, (n) => n + 1,
-          ifAbsent: () => 1);
+      _stats.reasons.update(resolution.reason, (n) => n + 1, ifAbsent: () => 1);
     }
     final total = _stats.proved + _stats.unproved;
     if (total % summaryEvery == 0) {

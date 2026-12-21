@@ -145,8 +145,7 @@ Position _pos({double lat = 45.0, int ageSeconds = 0}) => Position(
       speedAccuracy: 1.0,
     );
 
-PingService _build(
-    _FakeGps gps, _FakeConnection conn, List<int> scheduled) {
+PingService _build(_FakeGps gps, _FakeConnection conn, List<int> scheduled) {
   final service = PingService(
     radioPermit: (_) => RadioPermit(() => true),
     gpsService: gps,
@@ -161,8 +160,8 @@ PingService _build(
   )..checkRecentCoverage = (lat, lon, kind) => RecentCoverage.clear;
   service.getSessionId = () => 'YOW-20261012-0001';
   service.reserveTag = (_, __) async => const IssuedTag(1, 'MM:2YVNPAr5OIw');
-  service.onAutoPingScheduled = (intervalMs, skipReason) =>
-      scheduled.add(intervalMs);
+  service.onAutoPingScheduled =
+      (intervalMs, skipReason) => scheduled.add(intervalMs);
   return service;
 }
 

@@ -470,7 +470,8 @@ class PingService {
   /// Any TX already on air drains through its normal listening window first.
   void setSessionRecoveryInProgress(bool value) {
     _sessionRecoveryInProgress = value;
-    debugLog('[SESSION] TX ${value ? 'held for session recovery' : 'released after session recovery'}');
+    debugLog(
+        '[SESSION] TX ${value ? 'held for session recovery' : 'released after session recovery'}');
     if (value) return;
     final held = _txHeldByRecovery;
     _txHeldByRecovery = false;
@@ -916,7 +917,8 @@ class PingService {
     }
 
     if (_sessionRecoveryInProgress) {
-      debugLog('[SESSION] Ignoring TX ping while session recovery is installing');
+      debugLog(
+          '[SESSION] Ignoring TX ping while session recovery is installing');
       // The interval timer that fired this attempt is one-shot, and the
       // provider only releases the gate in a finally, so a tick that lands
       // during recovery would end the lane for the rest of the session with
@@ -961,7 +963,8 @@ class PingService {
           return false;
         }
         if (_sessionRecoveryInProgress) {
-          debugLog('[SESSION] Session recovery started during fresh fix, not sending');
+          debugLog(
+              '[SESSION] Session recovery started during fresh fix, not sending');
           // Unlock before scheduling, as the validation skip path below does:
           // onAutoPingScheduled fires synchronously and a disable arriving
           // while this is still true latches as pending with no window to
@@ -2443,7 +2446,8 @@ class PingService {
   }
 
   /// Handle discovery window completion
-  Future<void> _handleDiscoveryWindowComplete(List<DiscoveredNode> nodes) async {
+  Future<void> _handleDiscoveryWindowComplete(
+      List<DiscoveredNode> nodes) async {
     _discoveryWindowCountdown.stop();
     final position = _discoveryStartPosition;
     if (position == null) {
@@ -2575,9 +2579,8 @@ class PingService {
     runner.isCurrent = () => identical(_currentScopeRunner, runner);
     _currentScopeRunner = runner;
     final discPersisted = Future.wait(discWrites).then((_) {});
-    unawaited(runner
-        .run(candidates, discPersisted: discPersisted)
-        .whenComplete(() {
+    unawaited(
+        runner.run(candidates, discPersisted: discPersisted).whenComplete(() {
       if (identical(_currentScopeRunner, runner)) _currentScopeRunner = null;
     }));
   }
@@ -2644,9 +2647,9 @@ class PingService {
     // The earliest the next discovery leg can go out: this wait when it is
     // the discovery leg, else this wait plus the wait the scheduler arms
     // before a discovery leg (a skipped TX arms it with no RX window).
-    final discoveryLegWaitMs = (_autoPingIntervalMs -
-            _discoveryListeningWindow.inMilliseconds)
-        .clamp(1000, _autoPingIntervalMs);
+    final discoveryLegWaitMs =
+        (_autoPingIntervalMs - _discoveryListeningWindow.inMilliseconds)
+            .clamp(1000, _autoPingIntervalMs);
     _earliestNextDiscoveryAt = clock.now().add(Duration(
         milliseconds: isNextDisc ? waitMs : waitMs + discoveryLegWaitMs));
 
@@ -2799,7 +2802,8 @@ class PingService {
       // No reschedule and no drain: the lane is gone, and forceDisableAutoPing
       // has already cleared any parked disable.
       if (!_autoPingEnabled || !_targetedModeEnabled) {
-        debugLog('[TRACE] Targeted mode ended during the fresh fix, not sending');
+        debugLog(
+            '[TRACE] Targeted mode ended during the fresh fix, not sending');
         _pingInProgress = false;
         return;
       }

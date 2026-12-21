@@ -29,7 +29,8 @@ void main() {
     expect(tracker.isListening, isFalse,
         reason: 'dispose must end the listening window');
     expect(completions, hasLength(1),
-        reason: 'dispose while listening fires onWindowComplete, the stop hook');
+        reason:
+            'dispose while listening fires onWindowComplete, the stop hook');
     expect(completions.single, isNull,
         reason: 'no trace response arrived, so the result is null');
   });

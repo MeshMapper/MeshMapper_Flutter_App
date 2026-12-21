@@ -189,20 +189,16 @@ void main() {
     expect(okResult.updatedAt, isNull);
     expect(okResult.administrators, isEmpty);
 
-    final failedResult = await api((_) => http.Response(
-            json.encode({'success': false, 'reason': 0}), 403))
+    final failedResult = await api((_) =>
+            http.Response(json.encode({'success': false, 'reason': 0}), 403))
         .claim('ab' * 32, {});
     expect(failedResult.ok, isFalse);
     expect(failedResult.failure, RepeaterAdminFailureKind.invalid);
   });
 
   test('every action carries the radio config at the top level', () async {
-    await api((_) => ok({'administrators': []})).claim('ab' * 32, {
-      'login': 'admin',
-      'acl': true,
-      'perms': 3,
-      'fw_level': 2
-    });
+    await api((_) => ok({'administrators': []})).claim(
+        'ab' * 32, {'login': 'admin', 'acl': true, 'perms': 3, 'fw_level': 2});
     expect(body()['radio_freq'], '910.525,62.5,7,5');
 
     await api((_) => ok({})).unclaim('ab' * 32);
@@ -238,8 +234,8 @@ void main() {
       appVersion: () => '1.4.0',
       radioConfig: () => radioConfig,
       // No verified installation is available to sign with.
-      installation: MappingAuthorization(() => null,
-          send: (_, __, body, ___) async {
+      installation:
+          MappingAuthorization(() => null, send: (_, __, body, ___) async {
         signed++;
         return ok({});
       }),

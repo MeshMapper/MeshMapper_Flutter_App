@@ -10,7 +10,8 @@ import 'package:provider/provider.dart';
 /// flag in that record, Manage stayed disabled after the radio freed up
 /// until some unrelated control change happened to rebuild the row.
 void main() {
-  testWidgets('the Trace row rebuilds when the scope radio frees up, and not '
+  testWidgets(
+      'the Trace row rebuilds when the scope radio frees up, and not '
       'on a notify that changes nothing', (tester) async {
     final state = _TraceRowState()..busy = true;
     var builds = 0;

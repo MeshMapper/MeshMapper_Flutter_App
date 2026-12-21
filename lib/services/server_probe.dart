@@ -26,7 +26,8 @@ Future<String> probeDevServer({
   List<int>? body;
   try {
     final request = http.Request(
-      'POST', Uri.https(host, '/wardrive-api.php/status'),
+      'POST',
+      Uri.https(host, '/wardrive-api.php/status'),
     )
       ..followRedirects = false
       ..headers['Content-Type'] = 'application/json'
@@ -57,9 +58,7 @@ Future<String> probeDevServer({
   }
 
   final reason = data['reason'];
-  if (status == 401 ||
-      reason == 'bad_key' ||
-      reason == 'invalid_key') {
+  if (status == 401 || reason == 'bad_key' || reason == 'invalid_key') {
     return '$host answered, but public status is unavailable there.';
   }
   if (data['maintenance'] == true) {
@@ -95,7 +94,8 @@ Future<String> probeDevServer({
 }
 
 /// The status code and body, or a null body when it is over the limit.
-Future<(int, List<int>?)> _read(http.Client client, http.Request request) async {
+Future<(int, List<int>?)> _read(
+    http.Client client, http.Request request) async {
   final response = await client.send(request);
   final body = <int>[];
   await for (final chunk in response.stream) {

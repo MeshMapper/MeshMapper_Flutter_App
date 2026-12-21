@@ -89,8 +89,8 @@ const Duration lastCompanionAnswerMargin = Duration(seconds: 3);
 /// budget before the command arrives). Never negative.
 Duration lastCompanionAnswerWindow(DateTime? expiresAt, {DateTime? now}) {
   if (expiresAt == null) return lastCompanionQuickAnswer;
-  final left = expiresAt.difference(now ?? DateTime.now()) -
-      lastCompanionAnswerMargin;
+  final left =
+      expiresAt.difference(now ?? DateTime.now()) - lastCompanionAnswerMargin;
   if (left <= Duration.zero) return Duration.zero;
   return left < lastCompanionQuickAnswer ? left : lastCompanionQuickAnswer;
 }

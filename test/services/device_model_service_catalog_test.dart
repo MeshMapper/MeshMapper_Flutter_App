@@ -118,7 +118,8 @@ void main() {
   });
 
   for (final failure in <String>['false', 'throw']) {
-    test('keeps the committed cache and publishes memory when persistence '
+    test(
+        'keeps the committed cache and publishes memory when persistence '
         'returns $failure', () async {
       final cached = DeviceCatalog.fromJson(catalogJson(1)).toJsonString();
       var firstWrite = true;

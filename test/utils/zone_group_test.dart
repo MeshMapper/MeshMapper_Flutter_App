@@ -18,7 +18,8 @@ void main() {
       expect(g.members, ['YOW', 'YUL']);
     });
 
-    test('no group key, null group, non-map zone and non-map group are no group',
+    test(
+        'no group key, null group, non-map zone and non-map group are no group',
         () {
       expect(parseZoneGroup({'code': 'YOW'}), isNull);
       expect(parseZoneGroup({'code': 'YOW', 'group': null}), isNull);
@@ -174,8 +175,7 @@ void main() {
           zoneCode: zoneCode,
         );
 
-    test('a failed handoff on a live session re-mints in the current zone',
-        () {
+    test('a failed handoff on a live session re-mints in the current zone', () {
       expect(rule(), GroupHandoffFollowUp.transfer);
       expect(rule(zoneCode: 'YQB'), GroupHandoffFollowUp.transfer,
           reason: 'a third member a later tick moved into');

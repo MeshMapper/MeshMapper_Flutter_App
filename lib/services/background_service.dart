@@ -258,7 +258,8 @@ class BackgroundServiceManager {
     required int stopGeneration,
   }) async {
     bool superseded() =>
-        startGeneration != _startGeneration || stopGeneration != _stopGeneration;
+        startGeneration != _startGeneration ||
+        stopGeneration != _stopGeneration;
 
     await Future<void>.delayed(_startStatusDelay);
     if (superseded()) return;

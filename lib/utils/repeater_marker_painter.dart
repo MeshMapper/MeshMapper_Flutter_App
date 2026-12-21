@@ -30,8 +30,7 @@ Rect paintRepeaterChip(
   required bool isNew,
 }) {
   final body = outer.deflate(RepeaterMarkerStyle.bodyInset);
-  final bodyRRect =
-      RRect.fromRectAndRadius(body, Radius.circular(bodyRadius));
+  final bodyRRect = RRect.fromRectAndRadius(body, Radius.circular(bodyRadius));
 
   // Glow in the state colour, behind everything. A new repeater's is wide
   // enough to read as emphasis on its own.
@@ -132,8 +131,8 @@ void paintRepeaterChipLabel(
 /// A circle, not a pill: hex ids like 41, CC and FD are real, so a pill
 /// reading "23" would be ambiguous with a single repeater.
 void paintRepeaterBadge(Canvas canvas, Color ring) {
-  const center = Offset(RepeaterMarkerStyle.badgeCanvas / 2,
-      RepeaterMarkerStyle.badgeCanvas / 2);
+  const center = Offset(
+      RepeaterMarkerStyle.badgeCanvas / 2, RepeaterMarkerStyle.badgeCanvas / 2);
 
   canvas.drawCircle(
     center.translate(0, RepeaterMarkerStyle.badgeShadowOffsetY),

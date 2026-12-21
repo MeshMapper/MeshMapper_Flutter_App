@@ -13,7 +13,8 @@ import 'package:mesh_mapper/services/custom_api_service.dart';
 /// keep-alive socket, the replay leaves the answers out, and so must the
 /// forward to the third-party endpoint that follows a successful upload.
 void main() {
-  const key = 'A3B2C1D4E5F6A7B8C9D0E1F2A3B4C5D6E7F8A9B0C1D2E3F4A5B6C7D8E9F0A1B2';
+  const key =
+      'A3B2C1D4E5F6A7B8C9D0E1F2A3B4C5D6E7F8A9B0C1D2E3F4A5B6C7D8E9F0A1B2';
 
   test('a replay that dropped SCOPES does not forward them either', () async {
     var offered = true;
@@ -57,12 +58,11 @@ void main() {
         return http.Response('{}', 200);
       }),
     );
-    final queue = ApiQueueService(apiService: api)
-      ..customApiService = custom;
+    final queue = ApiQueueService(apiService: api)..customApiService = custom;
     queue.scopesAllowedGetter = () => api.scopeDiscoveryOffered;
     final uploaded = <(int, List<String>)>[];
-    queue.onUploadSuccess =
-        (count, items) => uploaded.add((count, [for (final i in items) i.type]));
+    queue.onUploadSuccess = (count, items) =>
+        uploaded.add((count, [for (final i in items) i.type]));
 
     await queue.enqueueDisc(
       latitude: 45.0,
@@ -102,7 +102,8 @@ void main() {
     api.dispose();
   });
 
-  test('an uploaded TX keeps its tag for MeshMapper and is forwarded without it',
+  test(
+      'an uploaded TX keeps its tag for MeshMapper and is forwarded without it',
       () async {
     final posted = <List<dynamic>>[];
     final api = ApiService(client: MockClient((request) async {

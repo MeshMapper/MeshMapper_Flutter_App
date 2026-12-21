@@ -403,8 +403,7 @@ class MapSettingsPage extends StatelessWidget {
                       RadioListTile<String>(
                         secondary: IconTheme.merge(
                           data: IconThemeData(
-                            color:
-                                GpsMarkerColors.forStyle(style, color).body,
+                            color: GpsMarkerColors.forStyle(style, color).body,
                           ),
                           child: _gpsMarkerIcon(style),
                         ),

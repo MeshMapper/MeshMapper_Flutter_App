@@ -77,6 +77,7 @@ class _FakeConnection implements MeshCoreConnection {
     messages.add(value);
     if (submitted != null) await submitted!.future;
   }
+
   int discoveryTransmits = 0;
 
   @override

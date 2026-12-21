@@ -292,8 +292,10 @@ Future<({List<Map<String, dynamic>> pending, int tagged})> drainForDisconnect(
 }) async {
   final generation = queue.generation;
   final session = api.sessionId;
-  bool ownsQueue() => generation == queue.generation &&
-      session != null && session == api.sessionId;
+  bool ownsQueue() =>
+      generation == queue.generation &&
+      session != null &&
+      session == api.sessionId;
   const empty = (pending: <Map<String, dynamic>>[], tagged: 0);
   if (!ownsQueue()) return empty;
   queue.pauseScheduledUploads();
@@ -1037,13 +1039,18 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   AuthStore? _installationStore;
   GrantCoordinator? _grants;
   GrantCoordinator? get grants => _grants?.current == true ? _grants : null;
-  Future<StartChoice?> Function(GrantFailure, bool, StoreLink?)? verificationPrompt;
+  Future<StartChoice?> Function(GrantFailure, bool, StoreLink?)?
+      verificationPrompt;
   bool _verifying = false;
   bool get verifying => _verifying;
   bool _stoppingUploads = false;
   AuthStatus? _lastUploadStatus;
-  bool get _hasUploadAccess => kIsWeb || grants != null &&
-      identical(grants, _authorizedBy) && grants!.authorityEpoch == _authorizedEpoch;
+  bool get _hasUploadAccess =>
+      kIsWeb ||
+      grants != null &&
+          identical(grants, _authorizedBy) &&
+          grants!.authorityEpoch == _authorizedEpoch;
+
   /// Test only: replaces the signed transport under [MappingAuthorization]
   /// so the layers above it can be exercised without native keys. Release
   /// builds ignore it (see [_initialize]).
@@ -1062,10 +1069,13 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// recording remain usable. Callers must never enroll through a null handle.
   AuthStore? get installationStore {
     final store = _installationStore;
-    return store != null && store.isOpen && store.server == ServerConfig.environment
+    return store != null &&
+            store.isOpen &&
+            store.server == ServerConfig.environment
         ? store
         : null;
   }
+
   final _serverOperations = ServerOperationGuard();
   Completer<void>? _developerModeWrite;
 
@@ -1572,9 +1582,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     required bool connected,
     required bool recording,
     required Duration timeout,
-  }) : _bluetoothService = bluetooth,
-       _serverSettings = ServerSettings.live,
-       signedMappingPost = null {
+  })  : _bluetoothService = bluetooth,
+        _serverSettings = ServerSettings.live,
+        signedMappingPost = null {
     _headless = true;
     _verificationTimeout = timeout;
     _meshCoreConnection = connection;
@@ -1600,7 +1610,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   @visibleForTesting
   bool acceptConnectionStep(ConnectionStep step) {
-    if (step == ConnectionStep.connected && !canCompleteConnection) return false;
+    if (step == ConnectionStep.connected && !canCompleteConnection) {
+      return false;
+    }
     _connectionStep = step;
     return true;
   }
@@ -1609,7 +1621,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     required BluetoothService bluetoothService,
     this.signedMappingPost,
     ServerSettings initialServerSettings = ServerSettings.live,
-  }) : _serverSettings = initialServerSettings,
+  })  : _serverSettings = initialServerSettings,
         _bluetoothService = bluetoothService {
     WidgetsBinding.instance.addObserver(this);
     _initialize();
@@ -1640,8 +1652,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         if (_gpsService.isWatching) {
           _gpsStoppedByPolicy = true;
           _gpsService.stopWatching();
-          debugLog(
-              '[GPS] Stopped: app in the background with no radio ($why)');
+          debugLog('[GPS] Stopped: app in the background with no radio ($why)');
         }
       case GpsRunDecision.run:
         if (_gpsStoppedByPolicy) {
@@ -1650,9 +1661,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           // second one.
           _gpsStoppedByPolicy = false;
           _gpsInitialStartPending = false;
-          debugLog(keepTracking
-              ? '[GPS] Restarting: $why'
-              : '[GPS] Starting: $why');
+          debugLog(
+              keepTracking ? '[GPS] Restarting: $why' : '[GPS] Starting: $why');
           unawaited(restartGpsAfterPermission(keepTracking: keepTracking));
         }
       case GpsRunDecision.keep:
@@ -1986,6 +1996,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     return requirement;
   }
+
   BluetoothAdapterState get bluetoothAdapterState => _bluetoothAdapterState;
   bool get isBluetoothOn => _bluetoothAdapterState == BluetoothAdapterState.on;
   bool get isBluetoothOff =>
@@ -2220,6 +2231,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _errorsSeen = _errorsLogged;
     notifyListeners();
   }
+
   List<UnifiedPingLogEntry> get unifiedPingLogEntries => mergeUnifiedPingLog(
         tx: _txLogEntries,
         rx: _rxLogEntries,
@@ -2544,6 +2556,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (zone == null || !zone.containsKey('flood_disabled')) return null;
     return zone['flood_disabled'] == true;
   }
+
   String? get nearestZoneName => _nearestZone?['name'] as String?;
   String? get nearestZoneCode => _nearestZone?['code'] as String?;
   double? get nearestZoneDistanceKm =>
@@ -4585,7 +4598,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // Every queued item is stamped with the mode that produced it.
     _apiQueueService.autoModeGetter = () => wireAutoMode;
     _apiQueueService.radioConfigGetter = () => liveRadioConfig;
-    _apiQueueService.scopesAllowedGetter = () => _apiService.scopeDiscoveryOffered;
+    _apiQueueService.scopesAllowedGetter =
+        () => _apiService.scopeDiscoveryOffered;
 
     // MyMeshMapper portal account. Mobile only — the sign-in flow needs an
     // OS-registered URL scheme, which the web build cannot have.
@@ -5376,7 +5390,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     final serverRevision = ServerConfig.revision.value;
     final connection = _meshCoreConnection;
     final attempt = _verificationAttempt;
-    bool sameAttempt() => !_isDisposed && attempt == _verificationAttempt &&
+    bool sameAttempt() =>
+        !_isDisposed &&
+        attempt == _verificationAttempt &&
         _serverOperations.connectionCurrent(serverRevision) &&
         !authCallbackSuperseded(
           createdAtGeneration: generation,
@@ -5865,14 +5881,18 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (_refuseConnectIfAirborne()) return;
     if (await _refuseConnectIfImprecise('BLE', serverRevision)) return;
-    if (_isDisposed || _isConnecting || generation != _connectGeneration ||
+    if (_isDisposed ||
+        _isConnecting ||
+        generation != _connectGeneration ||
         attempt != _verificationAttempt ||
         !_serverOperations.beginConnection(serverRevision)) {
       return;
     }
     try {
       if (!await authorizeConnection(serverRevision) ||
-          _isDisposed || _isConnecting || generation != _connectGeneration ||
+          _isDisposed ||
+          _isConnecting ||
+          generation != _connectGeneration ||
           !_serverOperations.connectionCurrent(serverRevision) ||
           (!offlineMode && !_hasUploadAccess)) {
         return;
@@ -6148,14 +6168,18 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (_refuseConnectIfAirborne()) return;
     if (await _refuseConnectIfImprecise('TCP', serverRevision)) return;
-    if (_isDisposed || _isConnecting || generation != _connectGeneration ||
+    if (_isDisposed ||
+        _isConnecting ||
+        generation != _connectGeneration ||
         attempt != _verificationAttempt ||
         !_serverOperations.beginConnection(serverRevision)) {
       return;
     }
     try {
       if (!await authorizeConnection(serverRevision) ||
-          _isDisposed || _isConnecting || generation != _connectGeneration ||
+          _isDisposed ||
+          _isConnecting ||
+          generation != _connectGeneration ||
           !_serverOperations.connectionCurrent(serverRevision) ||
           (!offlineMode && !_hasUploadAccess)) {
         return;
@@ -6342,14 +6366,18 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (_refuseConnectIfAirborne()) return;
     if (await _refuseConnectIfImprecise('USB', serverRevision)) return;
-    if (_isDisposed || _isConnecting || generation != _connectGeneration ||
+    if (_isDisposed ||
+        _isConnecting ||
+        generation != _connectGeneration ||
         attempt != _verificationAttempt ||
         !_serverOperations.beginConnection(serverRevision)) {
       return;
     }
     try {
       if (!await authorizeConnection(serverRevision) ||
-          _isDisposed || _isConnecting || generation != _connectGeneration ||
+          _isDisposed ||
+          _isConnecting ||
+          generation != _connectGeneration ||
           !_serverOperations.connectionCurrent(serverRevision) ||
           (!offlineMode && !_hasUploadAccess)) {
         return;
@@ -6521,7 +6549,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (!_serverOperations.connectionCurrent(serverRevision) ||
         await _refuseConnectIfImprecise('serial', serverRevision) ||
-        _isDisposed || _isConnecting || generation != _connectGeneration ||
+        _isDisposed ||
+        _isConnecting ||
+        generation != _connectGeneration ||
         attempt != _verificationAttempt ||
         !_serverOperations.beginConnection(serverRevision)) {
       transport.dispose();
@@ -6529,14 +6559,18 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     try {
       if (!await authorizeConnection(serverRevision) ||
-          _isDisposed || _isConnecting || generation != _connectGeneration ||
+          _isDisposed ||
+          _isConnecting ||
+          generation != _connectGeneration ||
           !_serverOperations.connectionCurrent(serverRevision) ||
           (!offlineMode && !_hasUploadAccess)) {
         transport.dispose();
         return;
       }
-      await _connectPreparedTransport(transport, deviceId: deviceId,
-          deviceName: deviceName, serialPortPath: serialPortPath);
+      await _connectPreparedTransport(transport,
+          deviceId: deviceId,
+          deviceName: deviceName,
+          serialPortPath: serialPortPath);
     } finally {
       _serverOperations.finishConnection();
     }
@@ -6941,9 +6975,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
     };
 
-    _pingService!.checkRecentCoverage =
-        (lat, lon, kind) => _recentCoverage.isCovered(lat, lon,
-            forTx: kind == BankedPingType.tx);
+    _pingService!.checkRecentCoverage = (lat, lon, kind) =>
+        _recentCoverage.isCovered(lat, lon, forTx: kind == BankedPingType.tx);
     _pingService!.isRecentCoverageActive = () => _recentCoverage.isActive;
 
     // A marker per deferral once the phone has moved the minimum ping
@@ -7414,7 +7447,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         _devicePowerOverrides.containsKey(resolvedName)) {
       final saved = _devicePowerOverrides[resolvedName]!;
       _preferences = _preferences.copyWith(
-        powerLevel: readOutput(saved['power_dbm'],saved['powerLevel'] as num),
+        powerLevel: readOutput(saved['power_dbm'], saved['powerLevel'] as num),
         txPower: (saved['txPower'] as num).toInt(),
         autoPowerSet: false,
         powerLevelSet: true,
@@ -7806,15 +7839,19 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
       final pos = _gpsService.lastPosition;
       final radio = liveRadioConfig;
-      if (pos == null || !pos.accuracy.isFinite ||
-          !pos.latitude.isFinite || !pos.longitude.isFinite ||
-          pos.latitude.abs() > 90 || pos.longitude.abs() > 180 ||
+      if (pos == null ||
+          !pos.accuracy.isFinite ||
+          !pos.latitude.isFinite ||
+          !pos.longitude.isFinite ||
+          pos.latitude.abs() > 90 ||
+          pos.longitude.abs() > 180 ||
           _gpsService.validatePositionForPing(pos) != null) {
         return;
       }
       final packet = _advertCollector.collect(metadata, isCarpeater: (key) {
         final own = _preferences.carpeaterPublicKey;
-        return (_preferences.ignoreCarpeater && own != null &&
+        return (_preferences.ignoreCarpeater &&
+                own != null &&
                 PacketValidator.isCarpeaterIdMatch(key, own)) ||
             _regionalCarpeaterFilter.matchesKey(key);
       });
@@ -9137,7 +9174,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           !hasUnsavedSessions &&
           _preferences.closeAppAfterDisconnect &&
           Platform.isAndroid) {
-        debugLog('[APP] Auto-closing app after disconnect (preference enabled)');
+        debugLog(
+            '[APP] Auto-closing app after disconnect (preference enabled)');
         // Small delay to ensure cleanup completes. Same stop as exitApp(), for
         // a session service still running with no radio session.
         Future.delayed(const Duration(milliseconds: 500), () async {
@@ -9854,7 +9892,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         what: 'group handoff',
         fix: authFix,
       );
-      if (minted != SessionRecoveryResult.recovered) return withoutSession(minted);
+      if (minted != SessionRecoveryResult.recovered) {
+        return withoutSession(minted);
+      }
 
       // A lost release can return the same session and its original zone.
       if (_apiService.sessionId != previousId) {
@@ -10395,7 +10435,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// skips this: [_attemptReconnect] re-reads the accuracy itself, without a
   /// prompt. Starts no GPS; an Android upgrade only restarts a stream that is
   /// already running, so its fixes come in precise.
-  Future<bool> _refuseConnectIfImprecise(String entry, int serverRevision) async {
+  Future<bool> _refuseConnectIfImprecise(
+      String entry, int serverRevision) async {
     if (_isAutoReconnecting) return false;
     if (_preciseLocationCheckInFlight) {
       debugLog('[CONN] Precise location check already in progress, '
@@ -10410,8 +10451,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       final allowed = await _preciseLocationGate.allowsConnect(
         platform: PreciseLocationGate.currentPlatform,
         simulatorEnabled: _gpsService.isSimulatorEnabled,
-        canPrompt: WidgetsBinding.instance.lifecycleState ==
-            AppLifecycleState.resumed,
+        canPrompt:
+            WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
         requestFineLocation: upgrade == null
             ? null
             : () {
@@ -10420,7 +10461,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
               },
         entry: entry,
       );
-      if (_isDisposed || !_serverOperations.connectionCurrent(serverRevision)) return true;
+      if (_isDisposed || !_serverOperations.connectionCurrent(serverRevision)) {
+        return true;
+      }
       if (!allowed) {
         _connectRefusedForPreciseLocation = true;
         _preciseLocationPromptDue = true;
@@ -11102,8 +11145,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     } finally {
       // Keep live advert intake paused until the offline buffer owns new
       // records. A failed handoff resumes uploads on the original session.
-      if (isConnected && pausedSession != null &&
-          (_preferences.offlineMode || pausedSession == _apiService.sessionId)) {
+      if (isConnected &&
+          pausedSession != null &&
+          (_preferences.offlineMode ||
+              pausedSession == _apiService.sessionId)) {
         _apiQueueService.resumeScheduledUploads();
       }
       _isSwitchingMode = false;
@@ -11198,7 +11243,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
       final generation = _connectGeneration;
       final revision = ServerConfig.revision.value;
-      bool current() => !_isDisposed && isConnected && offlineMode &&
+      bool current() =>
+          !_isDisposed &&
+          isConnected &&
+          offlineMode &&
           generation == _connectGeneration &&
           _serverOperations.connectionCurrent(revision);
       final zoneRefusal = await _goOnlineZonePreflight();
@@ -11209,20 +11257,25 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
       final access = await _verifyAccess(current: current, allowOffline: false);
       if (!current() || access != StartChoice.online) {
-        _modeSwitchError = 'Still recording offline. Check upload access in Account settings.';
+        _modeSwitchError =
+            'Still recording offline. Check upload access in Account settings.';
         return (success: false, error: _modeSwitchError);
       }
 
       _authorizedBy = grants;
       _authorizedEpoch = grants?.authorityEpoch;
-      bool sameAttempt() => !_isDisposed && isConnected &&
+      bool sameAttempt() =>
+          !_isDisposed &&
+          isConnected &&
           generation == _connectGeneration &&
           _serverOperations.connectionCurrent(revision);
       bool stillAuthorized() => sameAttempt() && _hasUploadAccess;
 
       // 1. Gracefully stop auto-ping if running (waits for RX window to complete)
       await _stopAutoPingGracefully();
-      if (!stillAuthorized()) return (success: false, error: 'Upload access changed');
+      if (!stillAuthorized()) {
+        return (success: false, error: 'Upload access changed');
+      }
 
       // 2. Save accumulated offline pings as session file. The only save on
       //    this path: the stop above holds its own back so the file is written
@@ -11233,7 +11286,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
 
       // Clear offline mode before zone check so checkZoneStatus() doesn't skip the API call
-      if (!stillAuthorized()) return (success: false, error: 'Upload access changed');
+      if (!stillAuthorized()) {
+        return (success: false, error: 'Upload access changed');
+      }
       _preferences = _preferences.copyWith(offlineMode: false);
       _apiQueueService.offlineMode = false;
 
@@ -11391,7 +11446,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         result = registerResult;
       }
 
-      if (!stillAuthorized()) return (success: false, error: 'Upload access changed');
+      if (!stillAuthorized()) {
+        return (success: false, error: 'Upload access changed');
+      }
 
       // 5. Apply regional channels before completing the mode change.
       final channels = result['channels'];
@@ -11403,7 +11460,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         await ChannelService.setRegionalChannels(_regionalChannels);
       }
 
-      if (!stillAuthorized()) return (success: false, error: 'Upload access changed');
+      if (!stillAuthorized()) {
+        return (success: false, error: 'Upload access changed');
+      }
       switchSucceeded = true;
       _stopOfflineAutoSaveTimer();
       // Track session zone for zone-to-zone transfer detection
@@ -11910,11 +11969,13 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     var snapshot = session;
     GrantCoordinator? owner;
     int? epoch;
-    bool sameRecording() => !_isDisposed && _serverOperations.uploadCurrent &&
+    bool sameRecording() =>
+        !_isDisposed &&
+        _serverOperations.uploadCurrent &&
         identical(snapshot, _offlineSessionService.getSession(filename)) &&
         (owner == null || identical(grants, owner));
-    bool valid() => sameRecording() &&
-        (owner == null || epoch == owner.authorityEpoch);
+    bool valid() =>
+        sameRecording() && (owner == null || epoch == owner.authorityEpoch);
     void checkUpload() {
       if (!valid()) {
         throw const OfflineSessionChanged();
@@ -11959,7 +12020,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // matches a live session (feature parity); fall back to current values for legacy
     // sessions saved before these fields were captured.
     final uploadModel = session.deviceModel ?? 'Offline Upload';
-    final uploadPower = reportingWatts(session.powerLevel ?? _preferences.powerLevel);
+    final uploadPower =
+        reportingWatts(session.powerLevel ?? _preferences.powerLevel);
     final recordingVersion = session.appVersion ?? _appVersion;
     debugLog(
         '[OFFLINE] Authenticating for offline upload with device: $deviceName '
@@ -12143,8 +12205,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         batchSize: 50,
         persistRows: (orderedRows) async {
           checkUpload();
-          final updated = await _offlineSessionService.replacePings(
-              filename, orderedRows, expected: snapshot);
+          final updated = await _offlineSessionService
+              .replacePings(filename, orderedRows, expected: snapshot);
           if (updated == null) throw const OfflineSessionChanged();
           snapshot = updated;
         },
@@ -12250,8 +12312,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         debugWarn(
             '[OFFLINE] Partial upload: $uploadedCount uploaded, $remainingPings preserved in $filename');
         notifyListeners();
-        if (!allowAdverts && orderedPings.skip(uploadedCount)
-            .every((row) => row['type'] == 'ADVERT')) {
+        if (!allowAdverts &&
+            orderedPings
+                .skip(uploadedCount)
+                .every((row) => row['type'] == 'ADVERT')) {
           return OfflineUploadResult.advertsDeferred;
         }
         return OfflineUploadResult.partialFailure;
@@ -12266,7 +12330,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
             sessionId: offlineSessionId,
           );
         } catch (e) {
-          debugWarn('[OFFLINE] Could not release upload session: ${e.runtimeType}');
+          debugWarn(
+              '[OFFLINE] Could not release upload session: ${e.runtimeType}');
         }
       }
     }
@@ -12541,7 +12606,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _preferences = _preferences.copyWith(developerModeEnabled: true);
       return null;
     } catch (e) {
-      debugWarn('[SERVER] Developer Mode preference unavailable (${e.runtimeType})');
+      debugWarn(
+          '[SERVER] Developer Mode preference unavailable (${e.runtimeType})');
       return 'The setting could not be saved.';
     } finally {
       _developerModeWrite = null;
@@ -12573,14 +12639,18 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   String? get _serverChangeBlock {
     if (hasUnsavedSessions) return _saveWarning;
-    if (_offlineSessionService.isSaving || _finalOfflineSave != null ||
-        _disconnectCleanupDepth > 0 || _isSwitchingMode) {
+    if (_offlineSessionService.isSaving ||
+        _finalOfflineSave != null ||
+        _disconnectCleanupDepth > 0 ||
+        _isSwitchingMode) {
       return 'Wait for the drive to finish saving before changing the server.';
     }
     return serverSwitchBlockReason(
       radioConnected: isConnected,
-      connecting: _isConnecting || _connectionStep != ConnectionStep.disconnected ||
-          _isAutoReconnecting || _connectRerunPending,
+      connecting: _isConnecting ||
+          _connectionStep != ConnectionStep.disconnected ||
+          _isAutoReconnecting ||
+          _connectRerunPending,
       sessionActive:
           _apiService.hasSession || _autoPingEnabled || _autoPingStarting,
       queuedUploads: _apiQueueService.pendingLiveRecordCount,
@@ -12717,7 +12787,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _repeaterClaimsCache = RepeaterClaimsCache({});
 
     ServerConfig.use(settings.environment);
-    debugLog('[SERVER] Server changed from $from to ${ServerConfig.baseDomain}');
+    debugLog(
+        '[SERVER] Server changed from $from to ${ServerConfig.baseDomain}');
 
     try {
       await _portalAccountService.reloadForServer();
@@ -12755,8 +12826,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         grants?.radioSession != _apiService.sessionId) {
       return;
     }
-    final changed = status == AuthStatus.radioRevoked ||
-        status != _lastUploadStatus;
+    final changed =
+        status == AuthStatus.radioRevoked || status != _lastUploadStatus;
     if ((_isConnecting || _isSwitchingMode) && !canCompleteConnection) {
       _apiService.clearSession();
     }
@@ -12765,9 +12836,14 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _cancelPendingAutoPingRestore();
     }
     _lastUploadStatus = status;
-    if (changed && isConnected && !offlineMode && !_stoppingUploads &&
-        status != null && status != AuthStatus.verificationUnavailable &&
-        status != AuthStatus.rateLimited && status != AuthStatus.grantExpired) {
+    if (changed &&
+        isConnected &&
+        !offlineMode &&
+        !_stoppingUploads &&
+        status != null &&
+        status != AuthStatus.verificationUnavailable &&
+        status != AuthStatus.rateLimited &&
+        status != AuthStatus.grantExpired) {
       _stoppingUploads = true;
       _cancelPendingAutoPingRestore();
       _autoPingWasEnabled = false;
@@ -12780,7 +12856,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           grants?.clockOff == true
               ? "Uploads paused. Check the phone's date and time."
               : 'Uploads paused. Check upload access in Account settings.',
-          severity: ErrorSeverity.warning, autoSwitch: false);
+          severity: ErrorSeverity.warning,
+          autoSwitch: false);
     }
     notifyListeners();
   }
@@ -12809,8 +12886,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     };
     final auth = grants;
     final attempt = _verificationAttempt;
-    bool active() => current() && identical(grants, auth) &&
-        attempt == _verificationAttempt;
+    bool active() =>
+        current() && identical(grants, auth) && attempt == _verificationAttempt;
     var retryProof = false;
     while (active()) {
       final epoch = auth?.authorityEpoch;
@@ -12823,7 +12900,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         }
         return await send();
       } on GrantFailure catch (failure) {
-        if (!active() || !interactive || auth == null ||
+        if (!active() ||
+            !interactive ||
+            auth == null ||
             epoch != auth.authorityEpoch && auth.status != failure.status) {
           return paused;
         }
@@ -12834,7 +12913,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         if (saved && update && updateCallback) {
           return {'success': false, 'reason': 'outofdate'};
         }
-        final choice = await _promptVerification(failure, stillCurrent, allowOffline);
+        final choice =
+            await _promptVerification(failure, stillCurrent, allowOffline);
         if (!stillCurrent()) return paused;
         if (allowOffline && choice == StartChoice.offline) {
           _meshCoreConnection?.onRequestAuth = null;
@@ -12844,7 +12924,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         if (saved && update) {
           return {'success': false, 'reason': 'outofdate'};
         }
-        if (choice != StartChoice.retry || auth.retryAfter != null) return paused;
+        if (choice != StartChoice.retry || auth.retryAfter != null) {
+          return paused;
+        }
         retryProof = auth.needsRecovery;
         if (epoch != refusedAt) {
           // An explicit retry may obtain new proof, but this attempt was
@@ -12861,12 +12943,13 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     return paused;
   }
 
-  Future<StartChoice?> _promptVerification(GrantFailure failure,
-      bool Function() current, bool allowOffline) async {
+  Future<StartChoice?> _promptVerification(
+      GrantFailure failure, bool Function() current, bool allowOffline) async {
     if (!current()) return null;
     final update = failure.status == AuthStatus.updateRequired ||
-        failure.status == AuthStatus.buildBlocked
-        ? await _buildAppUpdateRequirement('Update required', null) : null;
+            failure.status == AuthStatus.buildBlocked
+        ? await _buildAppUpdateRequirement('Update required', null)
+        : null;
     if (!current()) return null;
     return verificationPrompt?.call(failure, allowOffline, update?.link);
   }
@@ -12877,14 +12960,17 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     bool interactive = true,
   }) async {
     if (kIsWeb) return StartChoice.online;
-    Future<StartChoice?> prompt(GrantFailure failure) async =>
-        interactive ? _promptVerification(failure, current, allowOffline) : null;
+    Future<StartChoice?> prompt(GrantFailure failure) async => interactive
+        ? _promptVerification(failure, current, allowOffline)
+        : null;
     while (current()) {
       if (grants == null) await _reloadInstallationStore();
       if (!current()) return null;
       final coordinator = grants;
       if (coordinator != null) {
-        return coordinator.authorizeStart(prompt: prompt, current: current,
+        return coordinator.authorizeStart(
+            prompt: prompt,
+            current: current,
             timeout: _verificationTimeout,
             allowOffline: allowOffline);
       }
@@ -12909,15 +12995,21 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     final attempt = ++_verificationAttempt;
     final generation = _connectGeneration;
     final reconnecting = _isAutoReconnecting;
-    bool current() => !_isDisposed && !_exitInProgress && !offlineMode &&
-        attempt == _verificationAttempt && generation == _connectGeneration &&
+    bool current() =>
+        !_isDisposed &&
+        !_exitInProgress &&
+        !offlineMode &&
+        attempt == _verificationAttempt &&
+        generation == _connectGeneration &&
         _isAutoReconnecting == reconnecting &&
         _serverOperations.connectionCurrent(revision);
     _verifying = true;
     notifyListeners();
     try {
-      final choice = await _verifyAccess(current: current,
-          allowOffline: !reconnecting, interactive: !reconnecting);
+      final choice = await _verifyAccess(
+          current: current,
+          allowOffline: !reconnecting,
+          interactive: !reconnecting);
       if (!current() || _refuseConnectIfAirborne()) return false;
       if (choice == StartChoice.offline && !reconnecting) {
         return _setOfflineModeSimple(true).success;
@@ -12944,7 +13036,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       String build = _appVersion;
       if (defaultTargetPlatform == TargetPlatform.android) {
         try {
-          final info = await PackageInfo.fromPlatform().timeout(const Duration(seconds: 2));
+          final info = await PackageInfo.fromPlatform()
+              .timeout(const Duration(seconds: 2));
           const stamp = String.fromEnvironment('APP_VERSION');
           build = '${info.version}/${info.buildNumber}/$stamp/'
               '${info.updateTime?.millisecondsSinceEpoch}';
@@ -12953,7 +13046,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           build = const Uuid().v4();
         }
       }
-      if (_isDisposed || epoch != _installationLoadEpoch ||
+      if (_isDisposed ||
+          epoch != _installationLoadEpoch ||
           revision != ServerConfig.revision.value) {
         await store.close();
         return;
@@ -12964,7 +13058,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _grants = GrantCoordinator(
         store: store,
         platform: defaultTargetPlatform == TargetPlatform.iOS
-            ? AuthPlatform.ios : AuthPlatform.android,
+            ? AuthPlatform.ios
+            : AuthPlatform.android,
         portal: _portalAccountService,
         build: build,
       )..addListener(_onGrantChanged);
@@ -13907,8 +14002,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         if (newZoneCode.isNotEmpty) {
           _fetchRepeatersForZone(
               newZoneCode); // fire-and-forget — don't block zone check
-          _fetchBorderPolygons(newZoneCode,
-              fix: position); // fire-and-forget
+          _fetchBorderPolygons(newZoneCode, fix: position); // fire-and-forget
         }
       } else {
         _regionBorders = [];
@@ -14785,8 +14879,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         cancel: cancel,
         hardStop: hardStop,
         refreshDays: () => scopeRefreshDays,
-        deviceKey: () =>
-            _devicePublicKey ?? _apiService.sessionId ?? deviceKey,
+        deviceKey: () => _devicePublicKey ?? _apiService.sessionId ?? deviceKey,
         sessionId: () => _apiService.sessionId,
         queueGeneration: () => _apiQueueService.generation,
         serverInfo: _scopeServerInfoFor,
@@ -14985,7 +15078,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         notifyListeners();
       }
       final next = zoneCode;
-      if (next != null && _inZone == true) unawaited(_fetchBorderPolygons(next));
+      if (next != null && _inZone == true) {
+        unawaited(_fetchBorderPolygons(next));
+      }
       return;
     }
     if (result == null) return;
@@ -15448,6 +15543,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       await restartGpsAfterPermission(keepTracking: true);
     }
   }
+
   bool _preciseLocationCheckInFlight = false;
 
   /// Set when the last connect tap was refused for approximate location.
@@ -15482,8 +15578,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     debugLog('[HIVE] Opening box "$boxName"...');
 
     try {
-      final box = await Hive.openBox(boxName, crashRecovery: !preservePreferences)
-          .timeout(timeout);
+      final box =
+          await Hive.openBox(boxName, crashRecovery: !preservePreferences)
+              .timeout(timeout);
       debugLog('[HIVE] Box "$boxName" opened successfully');
       return box;
     } on TimeoutException {
@@ -15654,19 +15751,18 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       if (json != null && json is! Map) {
         throw const FormatException('Invalid saved preferences');
       }
-      _onboardingGuideProgress =
-          OnboardingGuideProgress.fromStored(box.get(_onboardingGuideVersionKey));
+      _onboardingGuideProgress = OnboardingGuideProgress.fromStored(
+          box.get(_onboardingGuideVersionKey));
       _mapViewState = MapViewState.fromStored(box.get(_mapViewStateKey));
       debugLog('[MAP] Loaded map view: $_mapViewState');
       if (json is Map) {
         // The pre-share 6-hex prefix is wiped, not migrated: the filter needs
         // the full key now, and the user is asked for it after the next
         // connect (MainScaffold shows the prompt).
-        final stripped = UserPreferences.stripLegacyCarpeater(
-            {
-              for (final entry in json.entries)
-                if (entry.key is String) entry.key as String: entry.value,
-            });
+        final stripped = UserPreferences.stripLegacyCarpeater({
+          for (final entry in json.entries)
+            if (entry.key is String) entry.key as String: entry.value,
+        });
         _preferences = UserPreferences.fromJson(stripped.json);
         _preferencesWritable = true;
         if (stripped.wiped) {
@@ -15737,9 +15833,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Portrait: open or close the map's control column. No notify: only the
   /// map reads it, and it rebuilds itself on the tap.
-  void setMapControlsColumnExpanded(bool value) => _updateMapViewState(
-      _mapViewState.copyWith(mapControlsExpanded: value),
-      notify: false);
+  void setMapControlsColumnExpanded(bool value) =>
+      _updateMapViewState(_mapViewState.copyWith(mapControlsExpanded: value),
+          notify: false);
 
   /// Remember the zoom the camera settled at. Called by the map on camera
   /// idle outside transient views; repeats at the same zoom are dropped.
@@ -16033,7 +16129,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         }
       }
 
-      final rawCompanions = box.get(ServerConfig.scoped(_portalCompanionsField));
+      final rawCompanions =
+          box.get(ServerConfig.scoped(_portalCompanionsField));
       final rawLinked = box.get(ServerConfig.scoped(_portalLinkedPubkeysField));
       if (rawCompanions is List) {
         _portalCompanions = rawCompanions
@@ -16060,7 +16157,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         _portalCompanions = _portalAccountService.linkedPubkeys.toList();
       }
 
-      _portalOverview = PortalOverview.fromCache(box.get(ServerConfig.scoped(_portalOverviewField)));
+      _portalOverview = PortalOverview.fromCache(
+          box.get(ServerConfig.scoped(_portalOverviewField)));
       _portalAccountService.hydrateOverview(_portalOverview);
 
       final rawDeclined = box.get(ServerConfig.scoped(_portalDeclinedField));
@@ -16095,7 +16193,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       accountFields: {
         _portalAccountField: _portalAccount?.toCache(),
         _portalLinkedPubkeysField: _portalLinkedPubkeys,
-        _portalCompanionsField: _portalCompanions.map((entry) => entry.toCache()).toList(),
+        _portalCompanionsField:
+            _portalCompanions.map((entry) => entry.toCache()).toList(),
         _portalOverviewField: _portalOverview?.toCache(),
         _portalDeclinedField: _portalLinkDeclinedDevices,
       },
@@ -16104,7 +16203,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     try {
       await write;
     } catch (e) {
-      debugWarn('[ACCOUNT] Failed to save portal account state (${e.runtimeType})');
+      debugWarn(
+          '[ACCOUNT] Failed to save portal account state (${e.runtimeType})');
     }
   }
 
@@ -16374,7 +16474,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     switch (result) {
       case LinkSuccess(:final already, :final adopted):
-        debugLog('[ACCOUNT] Device linked (already=$already, adopted=$adopted)');
+        debugLog(
+            '[ACCOUNT] Device linked (already=$already, adopted=$adopted)');
         if (!_portalLinkedPubkeys.contains(pubkey)) {
           _portalLinkedPubkeys.add(pubkey);
         }
@@ -16744,8 +16845,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     );
     _startingDeferredHistory.clear();
     _noiseFloorCheckpointTimer?.cancel();
-    _noiseFloorCheckpointTimer = Timer.periodic(
-        _noiseFloorCheckpointInterval,
+    _noiseFloorCheckpointTimer = Timer.periodic(_noiseFloorCheckpointInterval,
         (_) => unawaited(_checkpointNoiseFloorSession('periodic')));
     debugLog('[GRAPH] Started $mode noise floor session');
     notifyListeners();

@@ -27,7 +27,8 @@ void main() {
     expect(tester.getSize(find.byType(DevServerBanner)).width, 390);
   });
 
-  testWidgets('cannot be dismissed: nothing in it responds to a tap, a swipe '
+  testWidgets(
+      'cannot be dismissed: nothing in it responds to a tap, a swipe '
       'or a long press', (tester) async {
     await pump(tester);
     final banner = find.byType(DevServerBanner);

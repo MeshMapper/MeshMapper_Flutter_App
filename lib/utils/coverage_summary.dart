@@ -539,11 +539,9 @@ class RepeaterStats {
   /// `_matchedPoints`), so callers can draw the repeater's coverage cells +
   /// connection lines. [fromCoverage] delegates here, so there is ONE source of
   /// matching truth.
-  static ({
-    RepeaterStats stats,
-    List<Map<String, dynamic>> matched
-  }) fromCoverageWithPoints(
-      List<Map<String, dynamic>> points, Repeater target, RepeaterLookup lookup) {
+  static ({RepeaterStats stats, List<Map<String, dynamic>> matched})
+      fromCoverageWithPoints(List<Map<String, dynamic>> points, Repeater target,
+          RepeaterLookup lookup) {
     final matchedPoints = <Map<String, dynamic>>[];
     final targetHex = target.hexId.replaceAll(_hexOnlyRe, '').toLowerCase();
     final repLat = target.lat;
@@ -939,8 +937,7 @@ List<HeardEndpoint> heardEndpointsForCell(
                   .toList();
         }
       } else {
-        candidates =
-            const <_RepInfo>[]; // no coords -> drop
+        candidates = const <_RepInfo>[]; // no coords -> drop
       }
       if ((dbm == null || dbm.isEmpty) && (status == 6 || status == 7)) {
         dbm = (_toDouble(p['remote_snr']) ?? _toDouble(p['local_snr']))

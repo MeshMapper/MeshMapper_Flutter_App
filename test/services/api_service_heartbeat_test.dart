@@ -84,8 +84,7 @@ void main() {
     fakeAsync((async) {
       // Device clock "ahead": the server's answer always looks expired.
       final built = build(
-          expiresAt: () =>
-              DateTime.now().millisecondsSinceEpoch ~/ 1000 - 100);
+          expiresAt: () => DateTime.now().millisecondsSinceEpoch ~/ 1000 - 100);
       connect(async, built.api);
 
       built.api.enableHeartbeat();
@@ -104,8 +103,7 @@ void main() {
   test('repeated scheduleHeartbeat calls do not stack concurrent chains', () {
     fakeAsync((async) {
       final built = build(
-          expiresAt: () =>
-              DateTime.now().millisecondsSinceEpoch ~/ 1000 - 100);
+          expiresAt: () => DateTime.now().millisecondsSinceEpoch ~/ 1000 - 100);
       connect(async, built.api);
 
       built.api.enableHeartbeat();
@@ -128,8 +126,7 @@ void main() {
   test('a healthy expiry still schedules the normal keepalive', () {
     fakeAsync((async) {
       final built = build(
-          expiresAt: () =>
-              DateTime.now().millisecondsSinceEpoch ~/ 1000 + 300);
+          expiresAt: () => DateTime.now().millisecondsSinceEpoch ~/ 1000 + 300);
       connect(async, built.api);
 
       built.api.enableHeartbeat();
@@ -182,8 +179,7 @@ void main() {
             return http.Response(
               json.encode({
                 'success': true,
-                'expires_at':
-                    clock.now().millisecondsSinceEpoch ~/ 1000 + 300,
+                'expires_at': clock.now().millisecondsSinceEpoch ~/ 1000 + 300,
               }),
               200,
             );

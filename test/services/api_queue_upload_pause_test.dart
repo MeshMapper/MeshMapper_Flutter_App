@@ -84,8 +84,7 @@ void main() {
     built.network.close();
   }
 
-  test('a pause holds the ping flush and the batch timer until the resume',
-      () {
+  test('a pause holds the ping flush and the batch timer until the resume', () {
     fakeAsync((async) {
       final built = build();
       connect(async, built.api, built.queue);
@@ -176,7 +175,8 @@ void main() {
     });
   });
 
-  test('waiting for an upload answers at once when idle, waits for one on '
+  test(
+      'waiting for an upload answers at once when idle, waits for one on '
       'the wire, and gives up at its bound', () {
     fakeAsync((async) {
       final built = build(uploadDelay: const Duration(seconds: 3));

@@ -115,7 +115,8 @@ void main() {
     final link = _Link();
     addTearDown(link.dispose);
     var submitted = 0;
-    final permit = RadioPermit(() => true).trackingSubmission(() => submitted++);
+    final permit =
+        RadioPermit(() => true).trackingSubmission(() => submitted++);
     // A mapping command under a permit was certainly not transmitted.
     await expectLater(permit.dispatch(() => link.write(Uint8List(1))),
         throwsA(isA<TransmissionPaused>()));

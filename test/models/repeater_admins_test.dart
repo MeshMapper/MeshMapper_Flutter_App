@@ -3,8 +3,13 @@ import 'package:mesh_mapper/models/repeater.dart';
 
 void main() {
   final base = {
-    'id': '4E', 'hex_id': 'ab' * 32, 'name': 'Hill', 'lat': 1.0, 'lon': 2.0,
-    'last_heard': 0, 'enabled': 1,
+    'id': '4E',
+    'hex_id': 'ab' * 32,
+    'name': 'Hill',
+    'lat': 1.0,
+    'lon': 2.0,
+    'last_heard': 0,
+    'enabled': 1,
   };
 
   test('an old list has no admins', () {
@@ -13,12 +18,18 @@ void main() {
   });
 
   test('admins are display names', () {
-    final r = Repeater.fromJson({...base, 'admins': ['Alice', 'Bob', 7]});
+    final r = Repeater.fromJson({
+      ...base,
+      'admins': ['Alice', 'Bob', 7]
+    });
     expect(r.admins, ['Alice', 'Bob']);
   });
 
   test('admins round trip through toJson', () {
-    final r = Repeater.fromJson({...base, 'admins': ['A']});
+    final r = Repeater.fromJson({
+      ...base,
+      'admins': ['A']
+    });
     expect(Repeater.fromJson(r.toJson()).admins, ['A']);
   });
 

@@ -687,6 +687,7 @@ class MobileBluetoothService implements BluetoothService {
         RadioPermit.current?.check();
         return characteristic.write(data, withoutResponse: false);
       }
+
       if (Platform.isAndroid) {
         await writeRetryingGattBusy(send);
       } else {

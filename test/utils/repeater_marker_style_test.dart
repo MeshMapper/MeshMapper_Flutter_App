@@ -91,10 +91,10 @@ void main() {
       // Pick a colour sitting essentially on the threshold and check the two
       // contrast ratios meet there.
       const onThreshold = Color(0xFF767676);
-      final white = RepeaterMarkerStyle.contrastRatio(
-          onThreshold, Colors.white);
-      final black = RepeaterMarkerStyle.contrastRatio(
-          onThreshold, Colors.black);
+      final white =
+          RepeaterMarkerStyle.contrastRatio(onThreshold, Colors.white);
+      final black =
+          RepeaterMarkerStyle.contrastRatio(onThreshold, Colors.black);
       expect((white - black).abs(), lessThan(0.35));
     });
   });
@@ -129,8 +129,7 @@ void main() {
 
     test('backbone gold stays light enough to read as gold, not brown', () {
       PingColors.setColorVisionType(ColorVisionType.none);
-      final gold =
-          RepeaterMarkerStyle.colorFor(RepeaterMarkerStatus.backbone);
+      final gold = RepeaterMarkerStyle.colorFor(RepeaterMarkerStatus.backbone);
       expect(gold, const Color(0xFFE8B923));
       // Below roughly L* 75 this hue turns brown, which is the bug the web
       // side fixed by lightening it. Guard the lightness, not just the hex.
@@ -210,7 +209,8 @@ void main() {
       // 6-character chip came out 84 pt wide and the cluster badge 56 pt
       // across, against 56 pt and 40 pt before it. The scale was the culprit.
       // These bounds are what "too big" looked like, so they stay pinned.
-      double rendered(double logical) => logical * RepeaterMarkerStyle.iconScale;
+      double rendered(double logical) =>
+          logical * RepeaterMarkerStyle.iconScale;
 
       final widest =
           rendered(RepeaterMarkerStyle.chipSize(6, isNew: false).width);
@@ -220,12 +220,12 @@ void main() {
       final tallest =
           rendered(RepeaterMarkerStyle.chipSize(6, isNew: true).height);
       expect(tallest, lessThanOrEqualTo(30.0),
-          reason: 'a new-repeater chip is $tallest pt tall; the old one was 28');
+          reason:
+              'a new-repeater chip is $tallest pt tall; the old one was 28');
 
-      final badgeAcross = rendered(
-          (RepeaterMarkerStyle.badgeHairlineRadius +
-                  RepeaterMarkerStyle.hairlineWidth / 2) *
-              2);
+      final badgeAcross = rendered((RepeaterMarkerStyle.badgeHairlineRadius +
+              RepeaterMarkerStyle.hairlineWidth / 2) *
+          2);
       expect(badgeAcross, lessThanOrEqualTo(42.0),
           reason: 'the badge is $badgeAcross pt across; the old one was 40');
     });
@@ -233,8 +233,10 @@ void main() {
     test('the edge is added inward, so the footprint is the spec width', () {
       // bodyInset is exactly the state line plus the hairline: the two-tone
       // edge costs nothing outside the box it is drawn in.
-      expect(RepeaterMarkerStyle.bodyInset,
-          RepeaterMarkerStyle.stateLineWidth + RepeaterMarkerStyle.hairlineWidth);
+      expect(
+          RepeaterMarkerStyle.bodyInset,
+          RepeaterMarkerStyle.stateLineWidth +
+              RepeaterMarkerStyle.hairlineWidth);
     });
   });
 
@@ -253,11 +255,10 @@ void main() {
 
     test('the widest dot row and the shadow both fit the canvas', () {
       const half = RepeaterMarkerStyle.badgeCanvas / 2;
-      final rowHalfWidth =
-          (RepeaterMarkerStyle.statuses.length - 1) *
-                  RepeaterMarkerStyle.dotPitch /
-                  2 +
-              RepeaterMarkerStyle.dotRadius;
+      final rowHalfWidth = (RepeaterMarkerStyle.statuses.length - 1) *
+              RepeaterMarkerStyle.dotPitch /
+              2 +
+          RepeaterMarkerStyle.dotRadius;
       expect(rowHalfWidth, lessThan(RepeaterMarkerStyle.dotStripWidth / 2));
       expect(
           RepeaterMarkerStyle.badgeHairlineRadius +
@@ -348,8 +349,8 @@ void main() {
     });
 
     test('the image step expression picks the strip for the mask', () {
-      final expr =
-          RepeaterMarkerStyle.presenceMaskImageExpression((mask) => 'dots$mask');
+      final expr = RepeaterMarkerStyle.presenceMaskImageExpression(
+          (mask) => 'dots$mask');
       for (final counts in _sampleCounts()) {
         expect(_eval(expr, _clusterProps(counts)),
             'dots${RepeaterMarkerStyle.presenceMask(counts)}',

@@ -163,8 +163,8 @@ Position _pos({double lat = 45.0, double lon = -75.0}) => Position(
       speedAccuracy: 1.0,
     );
 
-PingService _build(_FakeGps gps, _FakeConnection conn,
-    DiscoveryWindowTimer discoveryWindow) {
+PingService _build(
+    _FakeGps gps, _FakeConnection conn, DiscoveryWindowTimer discoveryWindow) {
   final service = PingService(
     radioPermit: (_) => RadioPermit(() => true),
     gpsService: gps,

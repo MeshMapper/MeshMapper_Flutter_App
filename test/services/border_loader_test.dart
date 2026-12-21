@@ -70,8 +70,7 @@ void main() {
       };
 
   group('without border_hash (old server)', () {
-    test('loads once per context and never asks again while loaded',
-        () async {
+    test('loads once per context and never asks again while loaded', () async {
       final first = await loader.ensure(
           contextKey: 'NZ', fetch: answer(_polygons('AKL')));
       expect(first, isNotNull);
@@ -171,8 +170,8 @@ void main() {
 
       for (var i = 0; i < 3; i++) {
         now = now.add(const Duration(minutes: 1));
-        expect(await loader.ensure(contextKey: 'NZ', fetch: answer(null)),
-            isNull);
+        expect(
+            await loader.ensure(contextKey: 'NZ', fetch: answer(null)), isNull);
         expect(await loader.ensure(contextKey: 'YOW', fetch: answer(null)),
             isNull);
       }
@@ -218,7 +217,9 @@ void main() {
           contextKey: 'NZ', borderHash: 'h1', fetch: answer(_polygons('A')));
       expect(
           await loader.ensure(
-              contextKey: 'NZ', borderHash: 'h1', fetch: answer(_polygons('A'))),
+              contextKey: 'NZ',
+              borderHash: 'h1',
+              fetch: answer(_polygons('A'))),
           isNull);
       final result = await loader.ensure(
           contextKey: 'NZ', borderHash: 'h2', fetch: answer(_polygons('B')));
@@ -380,8 +381,7 @@ void main() {
   });
 
   group('answers for another place', () {
-    test('a rejected answer is not shown, not saved, and backs off',
-        () async {
+    test('a rejected answer is not shown, not saved, and backs off', () async {
       final result = await loader.ensure(
           contextKey: 'YOW',
           borderHash: 'y',

@@ -10,8 +10,7 @@ import 'package:mesh_mapper/services/repeater_admin/repeater_admin_session.dart'
 
 import '../meshcore/fake_companion_transport.dart';
 
-final Uint8List _repeaterKey =
-    Uint8List.fromList(List<int>.filled(32, 0x5A));
+final Uint8List _repeaterKey = Uint8List.fromList(List<int>.filled(32, 0x5A));
 
 List<int> _contactPayload() {
   final writer = BufferWriter()

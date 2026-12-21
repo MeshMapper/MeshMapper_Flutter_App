@@ -92,19 +92,18 @@ class DeviceModelService {
 
   /// Sixteen bytes fixed by the saved entry: its random generation token
   /// and the exact fields that will be sent.
-  static String _operationId(Map<String, dynamic> entry) =>
-      base64Url
-          .encode(sha256
-              .convert(utf8.encode(jsonEncode([
-                'device.report',
-                '${entry['generation']}',
-                entry['manufacturer'],
-                entry['app_version'],
-                entry['firmware_version'],
-              ])))
-              .bytes
-              .sublist(0, 16))
-          .replaceAll('=', '');
+  static String _operationId(Map<String, dynamic> entry) => base64Url
+      .encode(sha256
+          .convert(utf8.encode(jsonEncode([
+            'device.report',
+            '${entry['generation']}',
+            entry['manufacturer'],
+            entry['app_version'],
+            entry['firmware_version'],
+          ])))
+          .bytes
+          .sublist(0, 16))
+      .replaceAll('=', '');
   final Future<DeviceCatalogStorage> Function() _loadStorage;
   final Duration _launchTimeout;
   final DateTime Function() _now;
@@ -450,7 +449,9 @@ class DeviceModelService {
     } catch (_) {
       return;
     }
-    if (acknowledgement == null || revision != ServerConfig.revision.value) return;
+    if (acknowledgement == null || revision != ServerConfig.revision.value) {
+      return;
+    }
     _enqueueOutbox(() async {
       if (revision != ServerConfig.revision.value) return;
       final storage = _storage;

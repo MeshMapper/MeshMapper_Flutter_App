@@ -167,9 +167,8 @@ class _UploadLogsSheetState extends State<UploadLogsSheet> {
       // made by path, so it still names the closed file, and the new current
       // is not in the returned list.
       final freshFiles = await widget.appState.prepareDebugLogsForUpload();
-      final filesToUpload = freshFiles
-          .where((f) => _selectedLogFiles.contains(f.path))
-          .toList();
+      final filesToUpload =
+          freshFiles.where((f) => _selectedLogFiles.contains(f.path)).toList();
 
       if (filesToUpload.isEmpty) {
         if (mounted) {
@@ -183,8 +182,8 @@ class _UploadLogsSheetState extends State<UploadLogsSheet> {
         return;
       }
 
-      final service = DebugSubmitService(
-          transport: widget.appState.signedTransport);
+      final service =
+          DebugSubmitService(transport: widget.appState.signedTransport);
 
       final publicKey = widget.appState.devicePublicKey ??
           widget.appState.lastConnectedPublicKey ??

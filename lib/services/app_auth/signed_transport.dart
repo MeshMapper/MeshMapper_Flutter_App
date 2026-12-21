@@ -16,8 +16,7 @@ import 'enrollment_client.dart';
 import 'grant_coordinator.dart';
 import 'models.dart';
 import 'native_keys.dart';
-import 'opening_client_stub.dart'
-    if (dart.library.io) 'opening_client_io.dart';
+import 'opening_client_stub.dart' if (dart.library.io) 'opening_client_io.dart';
 
 /// D of an absent query and of an empty body.
 const emptyBodyHash = '47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU';
@@ -89,8 +88,7 @@ const proofWindowSeconds = 60;
 /// shows nothing.
 bool clockOutsideProofWindow(String? dateHeader, int sentSeconds) {
   final server = serverDate(dateHeader);
-  return server != null &&
-      (server - sentSeconds).abs() > proofWindowSeconds;
+  return server != null && (server - sentSeconds).abs() > proofWindowSeconds;
 }
 
 /// A report, device or repeater action can be refused for what it says, be
@@ -114,10 +112,19 @@ enum _Body { json, multipart, none }
 /// permission and operation ID are fixed here, before any attempt. A retry
 /// reuses all of them and only the request proof is new.
 class PreparedOperation {
-  PreparedOperation._(this.method, this.audience, this.path, this.rawQuery,
-      this.purpose, this.operationId, Uint8List body, this.contentType,
-      this.bodyHash, this._kind,
-      {this.region, this.timeout = const Duration(seconds: 30)})
+  PreparedOperation._(
+      this.method,
+      this.audience,
+      this.path,
+      this.rawQuery,
+      this.purpose,
+      this.operationId,
+      Uint8List body,
+      this.contentType,
+      this.bodyHash,
+      this._kind,
+      {this.region,
+      this.timeout = const Duration(seconds: 30)})
       : bodyBytes = Uint8List.fromList(body).asUnmodifiableView(),
         _wire = authDigest(body),
         revision = ServerConfig.revision.value;
@@ -161,16 +168,32 @@ class PreparedOperation {
     if (!_regionCode.hasMatch(code)) throw unavailable;
     final audience = ServerConfig.regionUrl(code);
     if (fields == null) {
-      return PreparedOperation._('GET', audience, path, rawQuery,
-          AuthScope.regionRead, operationId, Uint8List(0), null, emptyBodyHash,
+      return PreparedOperation._(
+          'GET',
+          audience,
+          path,
+          rawQuery,
+          AuthScope.regionRead,
+          operationId,
+          Uint8List(0),
+          null,
+          emptyBodyHash,
           _Body.none,
           region: code);
     }
     if (fields.containsKey('key')) throw unavailable;
     final bytes = Uint8List.fromList(utf8.encode(jsonEncode(fields)));
-    return PreparedOperation._('POST', audience, path, rawQuery,
-        AuthScope.regionRead, operationId, bytes, 'application/json',
-        authDigest(bytes), _Body.json,
+    return PreparedOperation._(
+        'POST',
+        audience,
+        path,
+        rawQuery,
+        AuthScope.regionRead,
+        operationId,
+        bytes,
+        'application/json',
+        authDigest(bytes),
+        _Body.json,
         region: code);
   }
 
@@ -195,7 +218,8 @@ class PreparedOperation {
     final source = random ?? Random.secure();
     late String boundary;
     do {
-      boundary = 'mm-${authBase64Url(List.generate(18, (_) => source.nextInt(256)))}';
+      boundary =
+          'mm-${authBase64Url(List.generate(18, (_) => source.nextInt(256)))}';
     } while (_contains(file, ascii.encode('\r\n--$boundary')) ||
         _contains(file, ascii.encode('--$boundary')));
     final body = BytesBuilder(copy: false)
@@ -374,8 +398,8 @@ abstract final class RequestProof {
 
 /// A reply to one signed operation. It never prints its contents.
 class SignedResponse {
-  SignedResponse._(this.statusCode, this.bodyBytes, this.headers,
-      this.credential);
+  SignedResponse._(
+      this.statusCode, this.bodyBytes, this.headers, this.credential);
 
   final int statusCode;
   final Uint8List bodyBytes;
@@ -442,9 +466,8 @@ class SignedTransport {
   /// or the route is one the write grant exists for.
   Future<SignedResponse> send(PreparedOperation operation) async {
     try {
-      final authority = operation.purpose == AuthScope.regionRead
-          ? _regional
-          : _installation;
+      final authority =
+          operation.purpose == AuthScope.regionRead ? _regional : _installation;
       if (authority == null) throw unavailable;
       for (var round = 0;; round++) {
         final credential = await authority.credential(operation);
@@ -477,8 +500,9 @@ class SignedTransport {
       {Future<void> Function()? leaving}) {
     final authority = _installation;
     if (authority is! InstallationAuthority) throw unavailable;
-    return authority.forGrant(grant).then(
-        (credential) => deliver(credential, operation, leaving: leaving));
+    return authority
+        .forGrant(grant)
+        .then((credential) => deliver(credential, operation, leaving: leaving));
   }
 
   /// One credential, at most two attempts: a request that found its socket
@@ -522,8 +546,8 @@ class SignedTransport {
         response.statusCode >= 300 && response.statusCode < 400) {
       throw unavailable;
     }
-    return SignedResponse._(response.statusCode, response.bodyBytes,
-        response.headers, credential);
+    return SignedResponse._(
+        response.statusCode, response.bodyBytes, response.headers, credential);
   }
 }
 

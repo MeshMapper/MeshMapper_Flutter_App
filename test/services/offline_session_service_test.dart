@@ -145,8 +145,7 @@ void main() {
 
       final reloaded = OfflineSessionService();
       await reloaded.init();
-      final pings =
-          (reloaded.sessions.first.data['pings'] as List).cast<Map>();
+      final pings = (reloaded.sessions.first.data['pings'] as List).cast<Map>();
       expect(pings.single['altitude'], 84);
       expect(pings.single['altitude_ref'], 'ellipsoid');
       expect(pings.single['altitude_acc'], 9);

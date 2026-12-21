@@ -58,8 +58,7 @@ void main() {
       expect((await authed({'scope_discovery': true})).enforceScopeDiscovery,
           isTrue);
       expect(
-          (await authed({'scope_discovery': 1})).enforceScopeDiscovery,
-          isTrue);
+          (await authed({'scope_discovery': 1})).enforceScopeDiscovery, isTrue);
     });
 
     test('days: 3 reads as 7, "x" as 14, 30 as 30', () async {
@@ -68,8 +67,7 @@ void main() {
               .apiScopeRefreshDays,
           7);
       expect(
-          (await authed(
-                  {'scope_discovery': true, 'scope_refresh_days': 'x'}))
+          (await authed({'scope_discovery': true, 'scope_refresh_days': 'x'}))
               .apiScopeRefreshDays,
           14);
       expect(

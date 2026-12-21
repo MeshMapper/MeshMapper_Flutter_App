@@ -63,6 +63,7 @@ class CommandCodes {
   static const int sendRawData = 25;
   static const int sendLogin = 26;
   static const int sendStatusReq = 27;
+
   /// CMD_GET_CONTACT_BY_KEY: [30][pubkey 32] -> RESP_CODE_CONTACT or ERR NOT_FOUND.
   static const int getContactByKey = 30;
   static const int getChannel = 31;

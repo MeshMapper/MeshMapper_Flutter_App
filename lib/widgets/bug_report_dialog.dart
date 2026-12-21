@@ -150,8 +150,8 @@ class _BugReportSheetState extends State<BugReportSheet> {
     });
 
     try {
-      final service = DebugSubmitService(
-          transport: widget.appState.signedTransport);
+      final service =
+          DebugSubmitService(transport: widget.appState.signedTransport);
 
       // Get selected files. The one rotation happens here: the live log is
       // closed in place (same path) so it is complete, and the selection,
@@ -492,8 +492,7 @@ class _BugReportSheetState extends State<BugReportSheet> {
                                 sizeDisplay =
                                     '${(sizeBytes / 1024).toStringAsFixed(1)} KB';
                               }
-                              if (file.path ==
-                                  DebugFileLogger.currentLogPath) {
+                              if (file.path == DebugFileLogger.currentLogPath) {
                                 sizeDisplay = '$sizeDisplay (current)';
                               }
 

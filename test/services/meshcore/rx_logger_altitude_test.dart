@@ -76,7 +76,8 @@ void main() {
     expect(e.altitude.accuracy, 6.0);
   });
 
-  test('an unknown altitude at the first fix stays unknown even when a later '
+  test(
+      'an unknown altitude at the first fix stays unknown even when a later '
       'fix knew it', () async {
     final entries = <RxApiEntry>[];
     var fixes = 0;

@@ -95,7 +95,9 @@ class GrantCoordinator extends ChangeNotifier {
   /// Never change the retry deadline, grant or persisted access decision here.
   void Function()? onMappingRecovery(Grant grant) {
     final notice = _event;
-    if (notice == null || !_transient(notice) || retryAfter != null) return null;
+    if (notice == null || !_transient(notice) || retryAfter != null) {
+      return null;
+    }
     final revision = _noticeRevision;
     return () {
       if (revision != _noticeRevision ||
@@ -192,7 +194,10 @@ class GrantCoordinator extends ChangeNotifier {
 
   /// An update or a blocked build is a verdict on the build that was
   /// refused. A different build, such as the update itself, asks again.
-  static const _buildHolds = {AuthStatus.updateRequired, AuthStatus.buildBlocked};
+  static const _buildHolds = {
+    AuthStatus.updateRequired,
+    AuthStatus.buildBlocked
+  };
 
   bool _staleHold(Map<String, Object> journal) =>
       _buildHolds.any((status) => status.name == journal['hold']) &&

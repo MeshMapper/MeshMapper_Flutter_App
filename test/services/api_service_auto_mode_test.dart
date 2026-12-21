@@ -128,19 +128,23 @@ void main() {
     final api = ApiService(client: MockClient((request) async {
       final body = json.decode(request.body) as Map<String, dynamic>;
       if (body['offline_mode'] == true) {
-        return http.Response(json.encode({
-          'success': false,
-          'reason': 'outofdate',
-          'message': 'App version outdated. Required: v1.5.0',
-        }), 200);
+        return http.Response(
+            json.encode({
+              'success': false,
+              'reason': 'outofdate',
+              'message': 'App version outdated. Required: v1.5.0',
+            }),
+            200);
       }
-      return http.Response(json.encode({
-        'success': true,
-        'session_id': 'YOW-20260909-0001',
-        'tx_allowed': true,
-        'rx_allowed': true,
-        'expires_at': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600,
-      }), 200);
+      return http.Response(
+          json.encode({
+            'success': true,
+            'session_id': 'YOW-20260909-0001',
+            'tx_allowed': true,
+            'rx_allowed': true,
+            'expires_at': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600,
+          }),
+          200);
     }));
     await connect(api);
     final result = await api.requestAuth(

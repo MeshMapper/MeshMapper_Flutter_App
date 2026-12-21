@@ -42,8 +42,9 @@ Future<_Raster> _render(
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder);
   paint(canvas);
-  final image =
-      await recorder.endRecording().toImage(size.width.round(), size.height.round());
+  final image = await recorder
+      .endRecording()
+      .toImage(size.width.round(), size.height.round());
   final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
   image.dispose();
   return _Raster(data!, size.width.round(), size.height.round());
@@ -62,10 +63,9 @@ Matcher _isColor(Color expected, {int tolerance = 6}) =>
 /// Which of two colours a pixel is nearer, for a band that antialiases against
 /// its neighbour.
 bool _nearer(Color actual, Color target, Color other) {
-  double distance(Color c) =>
-      ((actual.r - c.r) * (actual.r - c.r) +
-          (actual.g - c.g) * (actual.g - c.g) +
-          (actual.b - c.b) * (actual.b - c.b));
+  double distance(Color c) => ((actual.r - c.r) * (actual.r - c.r) +
+      (actual.g - c.g) * (actual.g - c.g) +
+      (actual.b - c.b) * (actual.b - c.b));
   return distance(target) < distance(other);
 }
 
@@ -90,11 +90,11 @@ void main() {
         chip.width + repeaterChipGlowMargin * 2,
         chip.height + repeaterChipGlowMargin * 2,
       );
-      outer = Rect.fromLTWH(
-          repeaterChipGlowMargin, repeaterChipGlowMargin, chip.width, chip.height);
+      outer = Rect.fromLTWH(repeaterChipGlowMargin, repeaterChipGlowMargin,
+          chip.width, chip.height);
       raster = await _render(canvasSize, (canvas) {
-        bodyRect = paintRepeaterChip(canvas, outer, accent, radius,
-            isNew: false);
+        bodyRect =
+            paintRepeaterChip(canvas, outer, accent, radius, isNew: false);
       });
     });
 
@@ -210,9 +210,9 @@ void main() {
 
       // Ink appears on both sides of the label area's centre line, and the
       // label area's centre is right of the whole chip's centre by half a bar.
-      final labelCenter =
-          drawnBody.left + RepeaterMarkerStyle.barWidth +
-              (drawnBody.width - RepeaterMarkerStyle.barWidth) / 2;
+      final labelCenter = drawnBody.left +
+          RepeaterMarkerStyle.barWidth +
+          (drawnBody.width - RepeaterMarkerStyle.barWidth) / 2;
       expect(labelCenter - drawnBody.center.dx,
           closeTo(RepeaterMarkerStyle.barWidth / 2, 0.001));
 
@@ -252,8 +252,8 @@ void main() {
 
     setUp(() async {
       raster = await _render(
-        const Size(RepeaterMarkerStyle.badgeCanvas,
-            RepeaterMarkerStyle.badgeCanvas),
+        const Size(
+            RepeaterMarkerStyle.badgeCanvas, RepeaterMarkerStyle.badgeCanvas),
         (canvas) => paintRepeaterBadge(canvas, accent),
       );
     });
@@ -280,8 +280,7 @@ void main() {
 
     test('nothing opaque escapes the canvas corners', () {
       expect(raster.alphaAt(0, 0), lessThan(20));
-      expect(
-          raster.alphaAt(RepeaterMarkerStyle.badgeCanvas.round() - 1, 0),
+      expect(raster.alphaAt(RepeaterMarkerStyle.badgeCanvas.round() - 1, 0),
           lessThan(20));
     });
   });

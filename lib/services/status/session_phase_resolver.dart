@@ -46,7 +46,8 @@ String? _traceReplyDetail(String? name) =>
 
 String? _nextTraceDetail(String? name) => name == null ? null : 'To $name';
 
-String _tracingTitle(String? name) => name == null ? 'Tracing' : 'Tracing $name';
+String _tracingTitle(String? name) =>
+    name == null ? 'Tracing' : 'Tracing $name';
 
 ResolvedPhase resolveSessionPhase({
   required bool isInZoneGracePeriod,

@@ -184,7 +184,8 @@ void main() {
       expect(gps.freshCalls, 1,
           reason: 'the trace must ask the hardware for a fresh fix');
       expect(gps.activityMarks, [fresh],
-          reason: 'the trace must be stamped with the fresh fix, not the cache');
+          reason:
+              'the trace must be stamped with the fresh fix, not the cache');
       ping.dispose();
     });
   });

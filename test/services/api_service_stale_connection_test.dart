@@ -60,7 +60,8 @@ void main() {
         accuracyMeters: 9.4,
       );
 
-  test('a connect that lands on a closed keep-alive socket still gets a session',
+  test(
+      'a connect that lands on a closed keep-alive socket still gets a session',
       () async {
     final t = build(failures: 1);
 

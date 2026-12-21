@@ -160,7 +160,8 @@ void main() {
       expect(svc.loadedTileCount, 1);
       expect(svc.isCovered(lat, lon, forTx: true), RecentCoverage.covered);
       // A different cell in the same tile.
-      expect(svc.isCovered(lat + 0.003, lon, forTx: true), RecentCoverage.clear);
+      expect(
+          svc.isCovered(lat + 0.003, lon, forTx: true), RecentCoverage.clear);
       expect(fetches.calls.single.gsize, 300);
       expect(fetches.calls.single.days, 14);
       expect(fetches.calls.single.zone, 'YOW');
@@ -283,7 +284,8 @@ void main() {
     test('a session mark is covered at once, even with no tile', () {
       svc.markCovered(lat, lon, CoverageColor.green);
       expect(svc.isCovered(lat, lon, forTx: true), RecentCoverage.covered);
-      expect(svc.isCovered(lat + 0.01, lon, forTx: true), RecentCoverage.unknown);
+      expect(
+          svc.isCovered(lat + 0.01, lon, forTx: true), RecentCoverage.unknown);
     });
 
     group('flood only', () {
@@ -316,8 +318,8 @@ void main() {
       test('a cyan cell holds nothing', () async {
         floodOnly(true);
         await loadGreenAndCyan();
-        expect(svc.isCovered(lat + 0.003, lon, forTx: true),
-            RecentCoverage.clear);
+        expect(
+            svc.isCovered(lat + 0.003, lon, forTx: true), RecentCoverage.clear);
         expect(svc.isCovered(lat + 0.003, lon, forTx: false),
             RecentCoverage.clear);
       });
@@ -364,7 +366,8 @@ void main() {
       await svc.onPosition(lat, lon);
       expect(fetches.calls.single.gsize, 100);
       expect(svc.isCovered(lat, lon, forTx: true), RecentCoverage.covered);
-      expect(svc.isCovered(lat + 0.001, lon, forTx: true), RecentCoverage.clear);
+      expect(
+          svc.isCovered(lat + 0.001, lon, forTx: true), RecentCoverage.clear);
     });
 
     test('reconfiguring the window or grid clears the cache', () async {
@@ -374,8 +377,8 @@ void main() {
       svc.configure(zone: 'YOW', gridSize: 300, days: 7, enabled: true);
       expect(svc.loadedTileCount, 0);
       expect(svc.isCovered(lat, lon, forTx: true), RecentCoverage.unknown);
-      expect(svc.isCovered(lat + 0.01, lon, forTx: true),
-          RecentCoverage.unknown,
+      expect(
+          svc.isCovered(lat + 0.01, lon, forTx: true), RecentCoverage.unknown,
           reason: 'session marks belong to the old configuration');
     });
 
@@ -398,9 +401,10 @@ void main() {
           enabled: true,
           radioKey: '906.875,250,10');
       expect(svc.loadedTileCount, 0,
-          reason: 'tiles fetched under the old preset answer for the wrong layer');
-      expect(svc.isCovered(lat + 0.01, lon, forTx: true),
-          RecentCoverage.unknown,
+          reason:
+              'tiles fetched under the old preset answer for the wrong layer');
+      expect(
+          svc.isCovered(lat + 0.01, lon, forTx: true), RecentCoverage.unknown,
           reason: 'session marks belong to the old preset');
     });
 
@@ -466,7 +470,8 @@ void main() {
         expect(svc.markDeferred(lat + step, lon), isTrue);
       });
 
-      test('three fixes 100 m apart in one 300 m square report once, on the 100 m grid too',
+      test(
+          'three fixes 100 m apart in one 300 m square report once, on the 100 m grid too',
           () {
         svc.configure(zone: 'YOW', gridSize: 100, days: 14, enabled: true);
         // Anchor at the bottom-left of a 300 m cell so the three fixes stay

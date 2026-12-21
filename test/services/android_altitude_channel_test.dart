@@ -37,7 +37,8 @@ void main() {
         ],
       };
     });
-    final answer = await AndroidAltitudeChannel(channel: channel).describeLastFix();
+    final answer =
+        await AndroidAltitudeChannel(channel: channel).describeLastFix();
     expect(answer!.sdk, 34);
     expect(answer.fixes.single.msl, 84.0);
   });

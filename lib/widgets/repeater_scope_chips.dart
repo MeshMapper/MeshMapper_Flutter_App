@@ -16,7 +16,9 @@ class RepeaterScopeChips extends StatefulWidget {
   const RepeaterScopeChips({super.key, required this.chips, this.checkedAt});
 
   static bool hasCheck(int? ts) =>
-      ts != null && ts > 0 && ts <= DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      ts != null &&
+      ts > 0 &&
+      ts <= DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
   @override
   State<RepeaterScopeChips> createState() => _RepeaterScopeChipsState();
@@ -80,8 +82,7 @@ class _RepeaterScopeChipsState extends State<RepeaterScopeChips> {
     final age = RepeaterScopeChips.hasCheck(widget.checkedAt)
         ? daysAgo(widget.checkedAt).toLowerCase()
         : '';
-    final folded =
-        !_expanded && chips.length > kRepeaterScopeChipsShown;
+    final folded = !_expanded && chips.length > kRepeaterScopeChipsShown;
     final shown =
         folded ? chips.take(kRepeaterScopeChipsShown).toList() : chips;
     return Wrap(

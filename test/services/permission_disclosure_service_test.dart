@@ -133,8 +133,7 @@ void main() {
     testWidgets('Not Now skips the system prompt and is not remembered',
         (tester) async {
       expect(await tap(tester, 'Not Now'), isFalse);
-      expect(
-          await LocationConsent.hasAgreed(), isFalse);
+      expect(await LocationConsent.hasAgreed(), isFalse);
     });
 
     // The binding checks foundation overrides before tearDown runs, so each

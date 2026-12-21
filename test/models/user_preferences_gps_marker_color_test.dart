@@ -8,12 +8,10 @@ void main() {
     expect(prefs.toJson()['gpsMarkerColor'], 'default');
   });
 
-  test('a missing, null, unknown or non-string value reads as the default',
-      () {
+  test('a missing, null, unknown or non-string value reads as the default', () {
     expect(UserPreferences.fromJson({}).gpsMarkerColor, 'default');
     for (final value in [null, 'purple', '', 3, true]) {
-      expect(
-          UserPreferences.fromJson({'gpsMarkerColor': value}).gpsMarkerColor,
+      expect(UserPreferences.fromJson({'gpsMarkerColor': value}).gpsMarkerColor,
           'default',
           reason: 'stored value $value');
     }

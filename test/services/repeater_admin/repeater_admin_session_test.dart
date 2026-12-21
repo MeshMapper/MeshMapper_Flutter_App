@@ -20,7 +20,9 @@ final Uint8List otherKey = Uint8List.fromList(List<int>.filled(32, 0x11));
 /// A RESP_CODE_CONTACT payload (147 bytes after the code byte), the same
 /// layout repeater_admin_frames_test.dart round-trips.
 List<int> contactPayload(Uint8List pubkey,
-    {int outPathLen = 0xFF, List<int> outPath = const [], String name = 'Hilltop'}) {
+    {int outPathLen = 0xFF,
+    List<int> outPath = const [],
+    String name = 'Hilltop'}) {
   final w = BufferWriter();
   w.writeBytes(pubkey);
   w.writeByte(2); // ADV_TYPE_REPEATER
@@ -38,16 +40,28 @@ List<int> contactPayload(Uint8List pubkey,
 
 /// RESP_CODE_SENT [flood:1][tag:4][est_timeout_ms:u32].
 List<int> sent(List<int> tag, {int est = 0}) => [
-      ResponseCodes.sent, 1, ...tag,
-      est & 0xFF, (est >> 8) & 0xFF, (est >> 16) & 0xFF, (est >> 24) & 0xFF,
+      ResponseCodes.sent,
+      1,
+      ...tag,
+      est & 0xFF,
+      (est >> 8) & 0xFF,
+      (est >> 16) & 0xFF,
+      (est >> 24) & 0xFF,
     ];
 
 /// LOGIN_SUCCESS (14 bytes on the wire): [0x85][is_admin][prefix:6][tag:4][acl_perms][fw_level].
-List<int> loginSuccess({required bool admin, int aclPerms = 3, int fwLevel = 2}) => [
-      PushCodes.loginSuccess, admin ? 1 : 0,
+List<int> loginSuccess(
+        {required bool admin, int aclPerms = 3, int fwLevel = 2}) =>
+    [
+      PushCodes.loginSuccess,
+      admin ? 1 : 0,
       ...repeaterKey.sublist(0, 6),
-      1, 2, 3, 4,
-      aclPerms, fwLevel,
+      1,
+      2,
+      3,
+      4,
+      aclPerms,
+      fwLevel,
     ];
 
 void main() {
@@ -55,7 +69,10 @@ void main() {
   late MeshCoreConnection connection;
   late RepeaterAdminSession session;
   final target = RepeaterTarget(
-      hexId: bytesToHex(repeaterKey), name: 'Hilltop', lat: 45.26974, lon: -75.77746);
+      hexId: bytesToHex(repeaterKey),
+      name: 'Hilltop',
+      lat: 45.26974,
+      lon: -75.77746);
 
   setUp(() {
     transport = FakeCompanionTransport();
@@ -113,7 +130,8 @@ void main() {
     transport.emit(sent([0xAA, 0xAA, 0xAA, 0xAA]));
     await transport.settle();
     if (data != null) {
-      transport.emit([PushCodes.binaryResponse, 0, 0xAA, 0xAA, 0xAA, 0xAA, ...data]);
+      transport
+          .emit([PushCodes.binaryResponse, 0, 0xAA, 0xAA, 0xAA, 0xAA, ...data]);
     }
     await transport.settle();
   }
@@ -156,7 +174,9 @@ void main() {
       await answerLogin(loginSuccess(admin: true));
       expect(await future, isTrue);
       expect(commands(), [
-        CommandCodes.getContacts, CommandCodes.addUpdateContact, CommandCodes.sendLogin,
+        CommandCodes.getContacts,
+        CommandCodes.addUpdateContact,
+        CommandCodes.sendLogin,
       ]);
     });
 
@@ -167,7 +187,8 @@ void main() {
       expect(await future, isFalse);
       expect(session.state, RepeaterAdminState.failed);
       expect(session.lastError, "Your radio's contact list is full.");
-      expect(commands(), [CommandCodes.getContacts, CommandCodes.addUpdateContact]);
+      expect(commands(),
+          [CommandCodes.getContacts, CommandCodes.addUpdateContact]);
     });
 
     test('a guest reply is guest, not an error', () async {
@@ -181,7 +202,8 @@ void main() {
       expect(session.lastError, isNull);
     });
 
-    test('a wrong password is silence: the timeout names both causes', () async {
+    test('a wrong password is silence: the timeout names both causes',
+        () async {
       final future = session.login('wrong');
       await answerContacts([contactPayload(repeaterKey)]);
       await answerLogin(null);
@@ -219,7 +241,8 @@ void main() {
     test('silence on a learned route also names the route', () async {
       final future = session.login('admin-pw');
       await answerContacts([
-        contactPayload(repeaterKey, outPathLen: 0x81, outPath: [0x4E, 0x31, 0x92]),
+        contactPayload(repeaterKey,
+            outPathLen: 0x81, outPath: [0x4E, 0x31, 0x92]),
       ]);
       expect(session.describeRoute(), '4E3192');
       await answerLogin(null);
@@ -295,7 +318,8 @@ void main() {
     test('a short LOGIN_SUCCESS is the companion floor sentence', () async {
       final future = session.login('admin-pw');
       await answerContacts([contactPayload(repeaterKey)]);
-      await answerLogin([PushCodes.loginSuccess, 1, ...repeaterKey.sublist(0, 6)]);
+      await answerLogin(
+          [PushCodes.loginSuccess, 1, ...repeaterKey.sublist(0, 6)]);
       expect(await future, isFalse);
       expect(session.state, RepeaterAdminState.failed);
       expect(session.lastError, kCompanionFirmwareFloorSentence);
@@ -338,7 +362,8 @@ void main() {
       final proof = session.proof!;
       expect(proof.isProven, isTrue);
       expect(proof.aclEntries, 2);
-      expect(proof.toWire(), {'login': 'admin', 'acl': true, 'perms': 3, 'fw_level': 2});
+      expect(proof.toWire(),
+          {'login': 'admin', 'acl': true, 'perms': 3, 'fw_level': 2});
       expect(session.lastError, isNull);
       expect(session.state, RepeaterAdminState.admin);
     });
@@ -384,15 +409,15 @@ void main() {
 
       final firstReset = session.resetRoute();
       await transport.settle();
-      expect(transport.writes.last,
-          [CommandCodes.resetPath, ...repeaterKey]);
+      expect(transport.writes.last, [CommandCodes.resetPath, ...repeaterKey]);
       expect(await firstReset, isFalse);
       expect(session.lastError, 'The radio did not confirm the reset.');
       expect(session.busy, isFalse);
 
       final writesWhileReplyPending = transport.writes.length;
       expect(await session.resetRoute(), isFalse);
-      expect(session.lastError,
+      expect(
+          session.lastError,
           'The radio is still finishing the previous request. '
           'Wait for its reply, or close Manage and try again.');
       expect(await session.login('admin-pw'), isFalse,
@@ -405,8 +430,7 @@ void main() {
 
       final retry = session.resetRoute();
       await transport.settle();
-      expect(transport.writes.last,
-          [CommandCodes.resetPath, ...repeaterKey]);
+      expect(transport.writes.last, [CommandCodes.resetPath, ...repeaterKey]);
       transport.emit([ResponseCodes.ok]);
       expect(await retry, isTrue);
     });
@@ -421,8 +445,8 @@ void main() {
       expect(session.lastError, kScopeRadioBusyHint);
       // A command the lease wrote, still owed its reply after the lease
       // ends.
-      unawaited(lease!.restore(ContactRecord.parse(BufferReader(
-          Uint8List.fromList(contactPayload(repeaterKey))))));
+      unawaited(lease!.restore(ContactRecord.parse(
+          BufferReader(Uint8List.fromList(contactPayload(repeaterKey))))));
       await transport.settle();
       await lease.release();
       expect(connection.hasScopeReplyDebt, isTrue);
@@ -475,7 +499,9 @@ void main() {
       expect(session.describeRoute(), 'Direct (no hops)');
       expect(session.busy, isFalse);
       expect(commands(), [
-        CommandCodes.getContacts, CommandCodes.sendLogin, CommandCodes.getContacts,
+        CommandCodes.getContacts,
+        CommandCodes.sendLogin,
+        CommandCodes.getContacts,
       ]);
       // Nothing left stale: no third contact read follows.
       await transport.settle();
@@ -492,9 +518,12 @@ void main() {
   });
 
   group('neighbours', () {
-    List<int> page({required int total, required int returned, int fill = 1}) => [
-          total & 0xFF, total >> 8,
-          returned & 0xFF, returned >> 8,
+    List<int> page({required int total, required int returned, int fill = 1}) =>
+        [
+          total & 0xFF,
+          total >> 8,
+          returned & 0xFF,
+          returned >> 8,
           for (var i = 0; i < returned; i++) ...[
             ...List<int>.filled(8, fill + i), 10, 0, 0, 0, 0xFC, // -1.0 dB
           ],
@@ -546,7 +575,8 @@ void main() {
       expect(session.hasMoreNeighbours, isFalse);
     });
 
-    test('load more before a fetch, or with nothing more, is refused', () async {
+    test('load more before a fetch, or with nothing more, is refused',
+        () async {
       await loginAsAdmin();
       final writes = transport.writes.length;
       expect(await session.loadMoreNeighbours(), isFalse);
@@ -610,7 +640,8 @@ void main() {
       await transport.settle();
       transport.emit([ResponseCodes.err, 1]);
       expect(await future, isFalse);
-      expect(session.lastError, "This repeater's firmware cannot report neighbours.");
+      expect(session.lastError,
+          "This repeater's firmware cannot report neighbours.");
     });
 
     test('a failed load more keeps the pages already fetched', () async {
@@ -658,7 +689,8 @@ void main() {
       expect(session.lastError, 'The radio disconnected.');
     });
 
-    test('close mid-login releases busy and notifies the final state', () async {
+    test('close mid-login releases busy and notifies the final state',
+        () async {
       final notifications = <(bool, RepeaterAdminState)>[];
       session.addListener(() {
         notifications.add((session.busy, session.state));

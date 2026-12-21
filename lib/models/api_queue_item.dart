@@ -20,7 +20,8 @@ part 'api_queue_item.g.dart';
 @HiveType(typeId: 3)
 class ApiQueueItem extends HiveObject {
   @HiveField(0)
-  final String type; // 'TX', 'RX', 'DISC', 'TRACE', 'DEFER', 'SCOPES' or 'ADVERT'
+  final String
+      type; // 'TX', 'RX', 'DISC', 'TRACE', 'DEFER', 'SCOPES' or 'ADVERT'
 
   @HiveField(1)
   final double latitude;
@@ -413,16 +414,17 @@ class ApiQueueItem extends HiveObject {
     required double longitude,
     required int timestamp,
     String? radioFreq,
-  }) => ApiQueueItem(
-    type: 'ADVERT',
-    latitude: latitude,
-    longitude: longitude,
-    timestamp: DateTime.fromMillisecondsSinceEpoch(timestamp * 1000),
-    heardRepeats: packet,
-    radioFreq: radioFreq,
-    externalAntenna: false,
-    canUploadAfter: DateTime.now().millisecondsSinceEpoch,
-  );
+  }) =>
+      ApiQueueItem(
+        type: 'ADVERT',
+        latitude: latitude,
+        longitude: longitude,
+        timestamp: DateTime.fromMillisecondsSinceEpoch(timestamp * 1000),
+        heardRepeats: packet,
+        radioFreq: radioFreq,
+        externalAntenna: false,
+        canUploadAfter: DateTime.now().millisecondsSinceEpoch,
+      );
 
   /// Convert to API JSON format (matches WebClient exactly)
   /// The altitude trio, or nothing. An altitude is never emitted without its

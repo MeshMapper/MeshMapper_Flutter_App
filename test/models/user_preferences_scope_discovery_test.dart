@@ -37,8 +37,7 @@ void main() {
     final changed = prefs.copyWith(scopeDiscoveryDays: 30);
     expect(changed.scopeDiscoveryDays, 30);
     expect(changed.scopeDiscoveryEnabled, isFalse);
-    expect(
-        prefs.copyWith(scopeDiscoveryEnabled: true).scopeDiscoveryEnabled,
+    expect(prefs.copyWith(scopeDiscoveryEnabled: true).scopeDiscoveryEnabled,
         isTrue);
   });
 

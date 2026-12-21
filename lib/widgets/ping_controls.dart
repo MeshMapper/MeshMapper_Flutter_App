@@ -359,7 +359,8 @@ class PingControls extends StatelessWidget {
         final txStopping = isTxStopping(status, rf);
         final passiveStopping = isPassiveStopping(status, rf);
 
-        final hint = blockingHint(_hintFactsOf(appState), appState.pingValidation);
+        final hint =
+            blockingHint(_hintFactsOf(appState), appState.pingValidation);
         final blockingIcon = hint == null ? null : _hintIcon(hint.hint);
         final blockingColor = hint == null ? null : _hintColor(hint.hint);
 
@@ -1336,7 +1337,8 @@ class _CompactPingControlsState extends State<CompactPingControls> {
         // Build the buttons
         final sendPingButton = CompactPingActionButton(
           icon: Icons.cell_tower,
-          label: compactSendPingLabel(status, rf, showFullText: sendPingExpanded),
+          label:
+              compactSendPingLabel(status, rf, showFullText: sendPingExpanded),
           color: const Color(0xFF0EA5E9), // sky-500
           enabled: sendPingEnabled,
           isActive: sendPingActive,
@@ -1970,7 +1972,8 @@ class LandscapePingIconButton extends StatefulWidget {
   });
 
   @override
-  State<LandscapePingIconButton> createState() => _LandscapePingIconButtonState();
+  State<LandscapePingIconButton> createState() =>
+      _LandscapePingIconButtonState();
 }
 
 class _LandscapePingIconButtonState extends State<LandscapePingIconButton> {
@@ -2116,7 +2119,8 @@ class CompactPingActionButton extends StatefulWidget {
   });
 
   @override
-  State<CompactPingActionButton> createState() => _CompactPingActionButtonState();
+  State<CompactPingActionButton> createState() =>
+      _CompactPingActionButtonState();
 }
 
 class _CompactPingActionButtonState extends State<CompactPingActionButton> {
@@ -2239,8 +2243,8 @@ class _CompactPingActionButtonState extends State<CompactPingActionButton> {
     return Semantics(
       button: true,
       enabled: widget.enabled,
-      label: scopesBadgeSemanticsLabel(
-          widget.label ?? '', widget.showScopesBadge),
+      label:
+          scopesBadgeSemanticsLabel(widget.label ?? '', widget.showScopesBadge),
       child: button,
     );
   }

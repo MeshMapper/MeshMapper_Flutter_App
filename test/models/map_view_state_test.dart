@@ -18,8 +18,8 @@ void main() {
     test('nothing stored reads as the defaults', () {
       expect(MapViewState.fromStored(null), const MapViewState());
       expect(MapViewState.fromStored('junk'), const MapViewState());
-      expect(MapViewState.fromStored(<String, dynamic>{}),
-          const MapViewState());
+      expect(
+          MapViewState.fromStored(<String, dynamic>{}), const MapViewState());
     });
 
     test('a malformed field falls back to its own default only', () {

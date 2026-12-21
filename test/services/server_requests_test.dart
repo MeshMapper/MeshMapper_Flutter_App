@@ -43,8 +43,7 @@ Future<List<http.BaseRequest>> _sendEverything() async {
     radioConfig: () => null,
   ).mine();
   await DebugSubmitService(client: client, retryDelayUnit: Duration.zero)
-      .createTicket(
-          title: 't', body: 'b', platform: 'app', ticketType: 'bug');
+      .createTicket(title: 't', body: 'b', platform: 'app', ticketType: 'bug');
   return requests;
 }
 
@@ -80,8 +79,8 @@ void main() {
     );
 
     expect(sent.method, 'POST');
-    expect(sent.url.toString(),
-        'https://meshmapper.net/wardrive-api.php/status');
+    expect(
+        sent.url.toString(), 'https://meshmapper.net/wardrive-api.php/status');
     final body = json.decode(sent.body) as Map<String, dynamic>;
     final timestamp = body.remove('timestamp');
     expect(timestamp, isA<int>());
@@ -173,7 +172,8 @@ void main() {
     });
     // Built on Live, as the app builds them at launch.
     final api = ApiService(client: client);
-    final debug = DebugSubmitService(client: client, retryDelayUnit: Duration.zero);
+    final debug =
+        DebugSubmitService(client: client, retryDelayUnit: Duration.zero);
 
     ServerConfig.useDev();
     ServerConfig.devKeyForTest = _devKey;
@@ -193,8 +193,7 @@ void main() {
       'meshmapper.net',
       'meshmapper.net',
     ]);
-    expect(
-        requests.map((r) => (json.decode(r.body) as Map)['key']).toList(),
+    expect(requests.map((r) => (json.decode(r.body) as Map)['key']).toList(),
         [_devKey, _devKey, _liveKey, _liveKey]);
   });
 
@@ -207,10 +206,12 @@ void main() {
         return http.Response('', 204);
       }),
     );
-    await api.fetchRecentCoverageTile(zone: 'YOW', x: 1, y: 2, gsize: 300, days: 7);
+    await api.fetchRecentCoverageTile(
+        zone: 'YOW', x: 1, y: 2, gsize: 300, days: 7);
     ServerConfig.useDev();
     ServerConfig.devKeyForTest = _devKey;
-    await api.fetchRecentCoverageTile(zone: 'YOW', x: 1, y: 2, gsize: 300, days: 7);
+    await api.fetchRecentCoverageTile(
+        zone: 'YOW', x: 1, y: 2, gsize: 300, days: 7);
     expect(urls[0].host, 'yow.meshmapper.net');
     expect(urls[1].host, 'yow.dev.meshmapper.net');
     expect(urls[1].path, urls[0].path);
@@ -252,8 +253,7 @@ void main() {
     });
   });
 
-  test('no test or source file holds something that looks like a real key',
-      () {
+  test('no test or source file holds something that looks like a real key', () {
     // The dev server key and the live key are never written down. This
     // catches the obvious slip: a long hex or base64 secret assigned to a
     // key-named constant in this feature's files.

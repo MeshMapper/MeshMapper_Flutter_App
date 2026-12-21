@@ -275,7 +275,8 @@ void main() {
   });
 
   group('a full contact table', () {
-    test('a table-full send to a non-contact, confirmed still absent, sets '
+    test(
+        'a table-full send to a non-contact, confirmed still absent, sets '
         'the connection flag and marks the outcome', () {
       onScopeClock(ScopeRadio.new, (async, radio, conn) {
         expect(conn.scopeCannotAskNonContacts, isFalse);
@@ -303,7 +304,8 @@ void main() {
       });
     });
 
-    test('a table-full send to a non-contact, but the re-lookup now finds '
+    test(
+        'a table-full send to a non-contact, but the re-lookup now finds '
         'it, never sets the flag (the packet pool was full, not the table)',
         () {
       onScopeClock(ScopeRadio.new, (async, radio, conn) {
@@ -375,8 +377,7 @@ void main() {
       });
     });
 
-    test('once the flag is set, a saved contact is still asked normally',
-        () {
+    test('once the flag is set, a saved contact is still asked normally', () {
       onScopeClock(ScopeRadio.new, (async, radio, conn) {
         ask(async, conn, (_) {});
         radio.emit([ResponseCodes.err, ErrorCodes.notFound]);

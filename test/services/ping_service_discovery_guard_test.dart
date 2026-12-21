@@ -166,10 +166,8 @@ Position _pos({double lat = 45.0, double lon = -75.0}) => Position(
     );
 
 PingService _build(
-  _FakeGps gps,
-  _FakeConnection conn,
-  DiscoveryWindowTimer discoveryWindow,
-  {_FakeApiQueue? queue, bool withSession = false}) {
+    _FakeGps gps, _FakeConnection conn, DiscoveryWindowTimer discoveryWindow,
+    {_FakeApiQueue? queue, bool withSession = false}) {
   final service = PingService(
     radioPermit: (_) => RadioPermit(() => true),
     gpsService: gps,
@@ -383,7 +381,8 @@ void main() {
     expect(await send, isFalse);
     await tester.pump(const Duration(seconds: 8));
     expect(queue.txEnqueueCalls, 0,
-        reason: 'the pre-force wire tag must never be queued after BLE resumes');
+        reason:
+            'the pre-force wire tag must never be queued after BLE resumes');
     ping.dispose();
   });
 

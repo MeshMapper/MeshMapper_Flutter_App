@@ -89,7 +89,8 @@ void main() {
       expect(t.api.lastCarpeaterError, isNull);
     });
 
-    test('a missing field is an empty list and replaces the last one', () async {
+    test('a missing field is an empty list and replaces the last one',
+        () async {
       // One service, two answers: the second has no `carpeaters` field at all,
       // so the list the first one loaded must be gone.
       var calls = 0;

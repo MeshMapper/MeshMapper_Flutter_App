@@ -174,8 +174,8 @@ PingService _build(
   )..checkRecentCoverage = (lat, lon, kind) => coverage.answer;
   service.getSessionId = () => 'YYZ-20260916-0001';
   service.reserveTag = (_, __) async => const IssuedTag(1, 'MM:2YVNPAr5OIw');
-  service.onAutoPingScheduled = (intervalMs, skipReason) =>
-      scheduled.add(intervalMs);
+  service.onAutoPingScheduled =
+      (intervalMs, skipReason) => scheduled.add(intervalMs);
   return service;
 }
 

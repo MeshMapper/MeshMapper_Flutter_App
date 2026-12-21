@@ -81,15 +81,13 @@ void main() {
           (await authed({'smart_ping_flood_only': false}))
               .apiSmartPingFloodOnly,
           isFalse);
-      expect(
-          (await authed({'smart_ping_flood_only': 0})).apiSmartPingFloodOnly,
+      expect((await authed({'smart_ping_flood_only': 0})).apiSmartPingFloodOnly,
           isFalse);
     });
 
     test('true and a string read true', () async {
       expect(
-          (await authed({'smart_ping_flood_only': true}))
-              .apiSmartPingFloodOnly,
+          (await authed({'smart_ping_flood_only': true})).apiSmartPingFloodOnly,
           isTrue);
       expect(
           (await authed({'smart_ping_flood_only': 'false'}))

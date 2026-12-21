@@ -62,8 +62,8 @@ class _Key implements ReadKey {
       ...authDecodeBase64Url(jwk['y'] as String, length: 32)
     ]));
     final verifier = ECDSASigner(SHA256Digest())
-      ..init(false,
-          PublicKeyParameter<ECPublicKey>(ECPublicKey(point, _curve)));
+      ..init(
+          false, PublicKeyParameter<ECPublicKey>(ECPublicKey(point, _curve)));
     final raw = authDecodeBase64Url(signature, length: 64);
     BigInt integer(int at) => raw
         .sublist(at, at + 32)
@@ -140,7 +140,8 @@ class _Peer {
   /// body is not exactly that form.
   static String? manifest(http.Request request) {
     final type = request.headers['content-type'] ?? '';
-    final match = RegExp(r"^multipart/form-data; boundary=([a-zA-Z0-9'()+_,./:=?-]{1,70})$")
+    final match = RegExp(
+            r"^multipart/form-data; boundary=([a-zA-Z0-9'()+_,./:=?-]{1,70})$")
         .firstMatch(type);
     if (match == null) return null;
     final marker = latin1.encode('--${match[1]}');
@@ -196,9 +197,11 @@ class _Peer {
   String? check(http.Request request, {required String origin}) {
     final headers = request.headers;
     if (request.followRedirects) return 'redirects';
-    if (headers.keys.any((name) =>
-        const {'x-api-key', 'cookie', 'x-mm-app-token'}
-            .contains(name.toLowerCase()))) {
+    if (headers.keys.any((name) => const {
+          'x-api-key',
+          'cookie',
+          'x-mm-app-token'
+        }.contains(name.toLowerCase()))) {
       return 'credential';
     }
     final authorization = headers['authorization'] ?? '';
@@ -232,9 +235,8 @@ class _Peer {
         claims.length != 8) {
       return 'claims';
     }
-    final signed = _Key.valid(
-        jwk, Uint8List.fromList(ascii.encode('${parts[0]}.${parts[1]}')),
-        parts[2]);
+    final signed = _Key.valid(jwk,
+        Uint8List.fromList(ascii.encode('${parts[0]}.${parts[1]}')), parts[2]);
     seen.add(_Seen(request, header, claims, signed));
     if (!signed) return 'signature';
     final multipart = manifest(request);
@@ -478,11 +480,8 @@ void main() {
 
     test('a batch proof is byte identical', () async {
       final claims = batch['claims'] as Map<String, dynamic>;
-      final origin = (claims['htu'] as String)
-          .substring(
-              0,
-              (claims['htu'] as String).length -
-                  (batch['path'] as String).length);
+      final origin = (claims['htu'] as String).substring(0,
+          (claims['htu'] as String).length - (batch['path'] as String).length);
       final operation = PreparedOperation.text(
           audience: origin,
           path: batch['path'] as String,
@@ -495,7 +494,8 @@ void main() {
           operation, credential(batch, origin),
           issuedAt: claims['iat'] as int, jti: batch['jti'] as String);
       expect(proof, batch['proof']);
-      expect(proof.substring(0, proof.lastIndexOf('.')), batch['signing_input']);
+      expect(
+          proof.substring(0, proof.lastIndexOf('.')), batch['signing_input']);
       final changed = PreparedOperation.text(
           audience: origin,
           path: batch['path'] as String,
@@ -507,10 +507,8 @@ void main() {
 
     test('a debug upload manifest and proof are byte identical', () async {
       final claims = upload['claims'] as Map<String, dynamic>;
-      final origin = (claims['htu'] as String).substring(
-          0,
-          (claims['htu'] as String).length -
-              (upload['path'] as String).length);
+      final origin = (claims['htu'] as String).substring(0,
+          (claims['htu'] as String).length - (upload['path'] as String).length);
       final file = Uint8List.fromList(
           utf8.encode(upload['fields']['debug_file'] as String));
       final operation = PreparedOperation.upload(
@@ -555,12 +553,14 @@ void main() {
     expect(response.statusCode, 200);
     expect(peer.seen, hasLength(2));
     final [first, second] = peer.seen;
-    final sameBody = listEquals(first.request.bodyBytes, second.request.bodyBytes) &&
-        first.claims['body_hash'] == second.claims['body_hash'];
+    final sameBody =
+        listEquals(first.request.bodyBytes, second.request.bodyBytes) &&
+            first.claims['body_hash'] == second.claims['body_hash'];
     final sameOp = first.op == second.op && first.op == operationId(3);
     final differentJti = first.jti != second.jti;
     expect(sameBody && sameOp && differentJti, isTrue);
-    expect(first.request.headers['dpop'], isNot(second.request.headers['dpop']));
+    expect(
+        first.request.headers['dpop'], isNot(second.request.headers['dpop']));
 
     // The replay happens once. A second dead socket surfaces to the caller.
     calls = 0;
@@ -597,8 +597,10 @@ void main() {
     expect(peer.seen.first.token, isNot(peer.seen.last.token));
     expect(peer.seen.first.jti, isNot(peer.seen.last.jti));
     expect(peer.seen.first.op, peer.seen.last.op);
-    expect(listEquals(peer.seen.first.request.bodyBytes,
-        peer.seen.last.request.bodyBytes), isTrue);
+    expect(
+        listEquals(peer.seen.first.request.bodyBytes,
+            peer.seen.last.request.bodyBytes),
+        isTrue);
 
     // One renewal is enough when the new grant is accepted.
     installation = _Installation(main, android);
@@ -628,7 +630,8 @@ void main() {
         grants.add(input);
         return http.Response(
             jsonEncode({
-              'access_token': authBase64Url(List.filled(32, 100 + ++readTokens)),
+              'access_token':
+                  authBase64Url(List.filled(32, 100 + ++readTokens)),
               'expires_in': 300,
               'scopes': 'region.read',
               'audience': input['audience'],
@@ -694,8 +697,8 @@ void main() {
     final regional =
         peer.seen.where((entry) => entry.request.url.origin == region).toList();
     expect(regional, hasLength(3));
-    expect(regional.map((entry) => entry.request.method),
-        ['POST', 'GET', 'GET']);
+    expect(
+        regional.map((entry) => entry.request.method), ['POST', 'GET', 'GET']);
     expect(regional.last.claims['query_hash'],
         authDigest(utf8.encode('f_freq=910.525&f_bw=62.5&f_sf=7')));
     expect(regional.last.claims['body_hash'], emptyBodyHash);
@@ -760,7 +763,8 @@ void main() {
     expect((await sent.send(operation)).statusCode, 200);
     expect(results, [null]);
     expect(peer.seen.single.request.url.query, 'session_id=$session');
-    expect(utf8.decode(peer.seen.single.request.bodyBytes, allowMalformed: true),
+    expect(
+        utf8.decode(peer.seen.single.request.bodyBytes, allowMalformed: true),
         isNot(contains('name="key"')));
 
     // The frozen copy ignores a later change to the caller's buffer.
@@ -789,7 +793,8 @@ void main() {
   test('custom_forward_or_log', () async {
     final lines = <String>[];
     final previous = debugPrint;
-    debugPrint = (String? message, {int? wrapWidth}) => lines.add(message ?? '');
+    debugPrint =
+        (String? message, {int? wrapWidth}) => lines.add(message ?? '');
     addTearDown(() => debugPrint = previous);
     ServerConfig.useLive();
     final live = ServerConfig.siteUrl;
@@ -913,8 +918,8 @@ void main() {
             operationId: operationId(16),
             fields: const {'action': 'list'});
     for (final build in [
-      () => at('https://collector.example.invalid', '/wardrive-api.php/wardrive',
-          AuthScope.mapping),
+      () => at('https://collector.example.invalid',
+          '/wardrive-api.php/wardrive', AuthScope.mapping),
       () => at(main, '/wardrive-api.php/status', AuthScope.mapping),
       () => at(main, '/wardrive-api.php/border', AuthScope.mapping),
       () => at(main, '/wardrive-api.php/repeater', AuthScope.mapping),
@@ -1101,7 +1106,9 @@ void main() {
             now: () => clock,
             random: Random(21)));
     final reply = await sent.send(PreparedOperation.read(
-        region: 'YOW', path: '/get_repeaters.php', operationId: operationId(31)));
+        region: 'YOW',
+        path: '/get_repeaters.php',
+        operationId: operationId(31)));
     expect(reply.statusCode, 200);
     // The peer verified the proof under the key the grant was issued to.
     expect(peer.seen.single.signed, isTrue);

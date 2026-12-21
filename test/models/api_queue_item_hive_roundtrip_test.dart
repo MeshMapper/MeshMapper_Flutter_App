@@ -164,8 +164,7 @@ void main() {
     expect(tx.toApiJson().containsKey('auto_mode'), isFalse);
   });
 
-  test('the radio tag survives the adapter on a ping and on a DEFER',
-      () async {
+  test('the radio tag survives the adapter on a ping and on a DEFER', () async {
     final box = await Hive.openBox<ApiQueueItem>('roundtrip3');
     await box.add(ApiQueueItem.fromRx(
       latitude: 45.0,

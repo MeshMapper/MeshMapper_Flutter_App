@@ -130,8 +130,7 @@ void main() {
       });
     });
 
-    test('a start sends the content and keepAwake, then counts as running',
-        () {
+    test('a start sends the content and keepAwake, then counts as running', () {
       fakeAsync((async) {
         BackgroundServiceManager.startService(
             title: 'T', body: 'B', keepAwake: true, mayStart: () => true);
@@ -307,7 +306,8 @@ void main() {
         status = {'running': false, 'lastError': 'SecurityException: denied'};
         BackgroundServiceManager.healAfterResume(sessionActive: true);
         async.flushMicrotasks();
-        expect(logs.join('\n'),
+        expect(
+            logs.join('\n'),
             contains('[BACKGROUND] Service failed to start: SecurityException: '
                 'denied'));
       });
@@ -470,9 +470,7 @@ void main() {
       final service = elements('service').singleWhere(
           (s) => attribute(s, 'android:name') == '.MeshMapperSessionService');
       expect(
-        attribute(service, 'android:foregroundServiceType')
-            .split('|')
-            .toSet(),
+        attribute(service, 'android:foregroundServiceType').split('|').toSet(),
         {'location', 'connectedDevice'},
         reason: 'Android throws when startForeground asks for a type the '
             'manifest does not declare for the service',

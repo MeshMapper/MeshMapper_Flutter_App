@@ -56,7 +56,8 @@ void main() {
       'updated_at': 2,
     };
     final claim = RepeaterClaim.fromJson(row);
-    final cached = jsonDecode(jsonEncode(claim.toJson())) as Map<String, dynamic>;
+    final cached =
+        jsonDecode(jsonEncode(claim.toJson())) as Map<String, dynamic>;
     expect(cached['group_code'], 'BALTIC');
     final restored = RepeaterClaim.fromJson(cached);
     expect(restored.toJson(), row);

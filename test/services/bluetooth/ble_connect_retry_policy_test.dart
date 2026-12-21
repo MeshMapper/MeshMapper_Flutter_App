@@ -114,7 +114,8 @@ void main() {
       }
     });
 
-    test('an encryption timeout can reconnect without forgetting the device', () {
+    test('an encryption timeout can reconnect without forgetting the device',
+        () {
       final failure = classify('apple-code: 15', isIos: true).pairingFailure;
       expect(failure, IosPairingFailure.encryptionTimeout);
       expect(failure!.needsUser, isFalse);

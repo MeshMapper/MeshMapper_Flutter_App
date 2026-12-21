@@ -45,9 +45,8 @@ void main() {
     });
 
     test('a set value round-trips', () {
-      final json =
-          Repeater.fromJson({...base, 'scopes_checked_at': 1790000000})
-              .toJson();
+      final json = Repeater.fromJson({...base, 'scopes_checked_at': 1790000000})
+          .toJson();
       expect(json['scopes_checked_at'], 1790000000);
       final again = Repeater.fromJson({...base, ...json});
       expect(again.scopesCheckedAt, 1790000000);

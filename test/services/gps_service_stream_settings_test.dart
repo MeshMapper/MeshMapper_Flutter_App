@@ -8,8 +8,8 @@ import 'package:mesh_mapper/services/gps_service.dart';
 /// the 10 m distance filter still decides how often a fix is delivered.
 void main() {
   test('Android with Google\'s provider asks for a fix every second', () {
-    final settings = gpsStreamSettings(
-        isAndroid: true, useAndroidLocationManager: false);
+    final settings =
+        gpsStreamSettings(isAndroid: true, useAndroidLocationManager: false);
     expect(settings, isA<AndroidSettings>());
     final android = settings as AndroidSettings;
     expect(android.intervalDuration, const Duration(seconds: 1));
@@ -32,8 +32,8 @@ void main() {
   });
 
   test('other platforms keep the plain settings', () {
-    final settings = gpsStreamSettings(
-        isAndroid: false, useAndroidLocationManager: false);
+    final settings =
+        gpsStreamSettings(isAndroid: false, useAndroidLocationManager: false);
     expect(settings, isNot(isA<AndroidSettings>()));
     expect(settings.distanceFilter, 10);
     expect(settings.accuracy, LocationAccuracy.high);

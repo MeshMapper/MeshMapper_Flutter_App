@@ -100,8 +100,7 @@ void main() {
       expect(requestNeverLeft(ConnectionNotOpened(text)), true, reason: text);
       // The same text raised anywhere else may follow a delivered request.
       expect(requestNeverLeft(SocketException(text)), false, reason: text);
-      expect(requestNeverLeft(http.ClientException(text)), false,
-          reason: text);
+      expect(requestNeverLeft(http.ClientException(text)), false, reason: text);
     }
     for (final text in [
       'SocketException: Connection timed out',

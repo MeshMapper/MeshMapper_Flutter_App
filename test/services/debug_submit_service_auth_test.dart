@@ -66,9 +66,9 @@ void main() {
       } else {
         bodies.add(json.decode(raw) as Map<String, dynamic>);
       }
-      http.StreamedResponse send(http.Response r) => http.StreamedResponse(
-          Stream.value(r.bodyBytes), r.statusCode,
-          headers: r.headers);
+      http.StreamedResponse send(http.Response r) =>
+          http.StreamedResponse(Stream.value(r.bodyBytes), r.statusCode,
+              headers: r.headers);
       if (route == refuse) return send(refusal);
       switch (route) {
         case 'ticket':
@@ -255,8 +255,8 @@ void main() {
       ]);
 
       expect(await upload(h.service), isFalse);
-      expect(h.calls,
-          ['request', 'upload', 'complete', 'complete', 'complete']);
+      expect(
+          h.calls, ['request', 'upload', 'complete', 'complete', 'complete']);
     });
 
     test('a server error fails the upload and is not retried', () async {
@@ -289,8 +289,8 @@ void main() {
     final result = await report(service);
 
     expect(result.success, isFalse);
-    expect(result.errorMessage,
-        'The title is too long (200 characters at most).');
+    expect(
+        result.errorMessage, 'The title is too long (200 characters at most).');
   });
 
   group('a 401 shows the server message and is not retried', () {

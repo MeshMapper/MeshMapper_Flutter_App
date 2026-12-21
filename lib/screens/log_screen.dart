@@ -513,7 +513,9 @@ class _AllPingsTabState extends State<AllPingsTab> {
                   _buildFilterSegment(PingLogType.trace, 'TRC',
                       widget.traceCount, PingColors.traceSuccess),
                   _segmentDivider(context),
-                  _buildFilterSegment(PingLogType.scopes, 'SCP',
+                  _buildFilterSegment(
+                      PingLogType.scopes,
+                      'SCP',
                       widget.scopeCount,
                       PingColors.scopesFor(Theme.of(context).brightness),
                       isLast: true),

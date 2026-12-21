@@ -54,10 +54,12 @@ void main() {
     });
 
     test('backbone_share parses a float and a numeric string', () {
-      expect(Repeater.fromJson({...base(), 'backbone_share': 0.125}).backboneShare,
+      expect(
+          Repeater.fromJson({...base(), 'backbone_share': 0.125}).backboneShare,
           0.125);
       expect(
-          Repeater.fromJson({...base(), 'backbone_share': '0.25'}).backboneShare,
+          Repeater.fromJson({...base(), 'backbone_share': '0.25'})
+              .backboneShare,
           0.25);
     });
 

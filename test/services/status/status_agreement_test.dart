@@ -228,8 +228,8 @@ void main() {
       // glance through the watch projection. If the resolver could produce idle
       // the phone and the wrist would part ways.
       for (final make in _scenes) {
-        expect(make(pip: false, scd: false).activity,
-            isNot(SessionActivity.idle));
+        expect(
+            make(pip: false, scd: false).activity, isNot(SessionActivity.idle));
         expect(
             make(pip: true, scd: true).activity, isNot(SessionActivity.idle));
       }

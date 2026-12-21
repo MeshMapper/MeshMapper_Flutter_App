@@ -25,8 +25,8 @@ void main() {
 
     test('the switch off stores nothing, admin or not', () {
       for (final state in RepeaterAdminState.values) {
-        expect(shouldRememberAdminPassword(state: state, remember: false),
-            isFalse,
+        expect(
+            shouldRememberAdminPassword(state: state, remember: false), isFalse,
             reason: '$state with the switch off must store nothing');
       }
     });

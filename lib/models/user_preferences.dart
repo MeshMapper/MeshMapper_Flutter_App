@@ -281,8 +281,7 @@ class UserPreferences {
       backgroundModeEnabled: read<bool>('backgroundModeEnabled') ?? false,
       developerModeEnabled: read<bool>('developerModeEnabled') ?? false,
       mapStyle: read<String>('mapStyle') ?? 'liberty',
-      closeAppAfterDisconnect:
-          read<bool>('closeAppAfterDisconnect') ?? false,
+      closeAppAfterDisconnect: read<bool>('closeAppAfterDisconnect') ?? false,
       themeMode: read<String>('themeMode') ?? 'dark',
       unitSystem: read<String>('unitSystem') ?? 'metric',
       hybridModeEnabled: read<bool>('hybridModeEnabled') ?? true,
@@ -296,8 +295,7 @@ class UserPreferences {
         _ => SmartPingDays.defaultDays,
       },
       scopeDiscoveryEnabled: read<bool>('scopeDiscoveryEnabled') ?? false,
-      scopeDiscoveryDays: switch (
-          read<num>('scopeDiscoveryDays')?.toInt()) {
+      scopeDiscoveryDays: switch (read<num>('scopeDiscoveryDays')?.toInt()) {
         null => ScopeDiscoveryDays.defaultDays,
         final int d when d < ScopeDiscoveryDays.min => ScopeDiscoveryDays.min,
         final int d when d > ScopeDiscoveryDays.max => ScopeDiscoveryDays.max,
@@ -334,8 +332,7 @@ class UserPreferences {
       },
       showRepeaterCoverageLines:
           read<bool>('showRepeaterCoverageLines') ?? false,
-      disconnectAlertEnabled:
-          read<bool>('disconnectAlertEnabled') ?? false,
+      disconnectAlertEnabled: read<bool>('disconnectAlertEnabled') ?? false,
       customApiEnabled: read<bool>('customApiEnabled') ?? false,
       customApiUrl: read<String>('customApiUrl'),
       customApiKey: read<String>('customApiKey'),

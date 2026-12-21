@@ -113,8 +113,7 @@ void main() {
         outcome: ScopeLogOutcome.answered,
         scopes: const [],
       );
-      expect(
-          entry.toCsv(), '2026-09-26T10:00:00.000Z,0.0,0.0,CD,answered,""');
+      expect(entry.toCsv(), '2026-09-26T10:00:00.000Z,0.0,0.0,CD,answered,""');
     });
   });
 }

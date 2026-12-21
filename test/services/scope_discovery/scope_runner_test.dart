@@ -188,8 +188,9 @@ class _FakeLease implements ScopeLeaseHandle {
 String _hex(Uint8List b) =>
     b.map((x) => x.toRadixString(16).padLeft(2, '0')).join().toUpperCase();
 
-String _key(int fill) =>
-    List.filled(32, fill.toRadixString(16).padLeft(2, '0')).join().toUpperCase();
+String _key(int fill) => List.filled(32, fill.toRadixString(16).padLeft(2, '0'))
+    .join()
+    .toUpperCase();
 
 ScopeCandidate _cand(int fill,
         {int rssi = -80,
@@ -289,8 +290,8 @@ void _run(void Function(FakeAsync async, _Harness h) body) {
 }
 
 /// Runs [runner] to completion on the fake clock and returns once done.
-bool Function() _start(FakeAsync async, ScopeRunner runner,
-    List<ScopeCandidate> found,
+bool Function() _start(
+    FakeAsync async, ScopeRunner runner, List<ScopeCandidate> found,
     {Future<void>? discPersisted}) {
   var done = false;
   runner
@@ -367,7 +368,8 @@ void main() {
       });
     });
 
-    test('five found with the two strongest answered recently: 3rd to 5th asked',
+    test(
+        'five found with the two strongest answered recently: 3rd to 5th asked',
         () {
       _run((async, h) {
         h.cache.recordAnswer(_key(0x11), h.nowSec() - 86400);
@@ -477,8 +479,8 @@ void main() {
         ]);
       });
       _run((async, h) {
-        _start(async, h.build(),
-            [_cand(0x11, reply: const Duration(seconds: 6))]);
+        _start(
+            async, h.build(), [_cand(0x11, reply: const Duration(seconds: 6))]);
         async.elapse(const Duration(seconds: 30));
         expect(h.radio.asks.single.answerWait, const Duration(seconds: 7));
       });
@@ -499,8 +501,8 @@ void main() {
       _run((async, h) {
         h.radio.scripts[_key(0x11)] =
             _Script.answers('Ottawa', after: const Duration(milliseconds: 300));
-        final done = _start(async, h.build(),
-            [_cand(0x11, reply: const Duration(seconds: 6))]);
+        final done = _start(
+            async, h.build(), [_cand(0x11, reply: const Duration(seconds: 6))]);
         expect(h.badge, [true]);
         async.elapse(const Duration(milliseconds: 399));
         expect(h.badge, [true]);
@@ -572,7 +574,8 @@ void main() {
         h.radio.scripts[_key(0x11)] =
             const _Script(leaseTime: Duration(seconds: 40));
         final done = _start(
-            async, h.build(hardStop: clock.now().add(const Duration(minutes: 5))),
+            async,
+            h.build(hardStop: clock.now().add(const Duration(minutes: 5))),
             [_cand(0x11)]);
         async.elapse(const Duration(milliseconds: 29999));
         expect(done(), isFalse);
@@ -665,7 +668,8 @@ void main() {
       });
     });
 
-    test('a first miss holds for 1 minute: not re-asked one second short, '
+    test(
+        'a first miss holds for 1 minute: not re-asked one second short, '
         'asked again exactly at the deadline when heard stronger', () {
       _run((async, h) {
         _start(async, h.build(), [_cand(0x11)]);
@@ -694,7 +698,8 @@ void main() {
       });
     });
 
-    test('after the hold, a repeater heard no stronger waits out the full '
+    test(
+        'after the hold, a repeater heard no stronger waits out the full '
         '30 minutes from the miss', () {
       _run((async, h) {
         _start(async, h.build(), [_cand(0x11)]);
@@ -741,7 +746,8 @@ void main() {
       });
     });
 
-    test('an answer clears the hold: the same repeater is due again at once '
+    test(
+        'an answer clears the hold: the same repeater is due again at once '
         'once it finally answers', () {
       _run((async, h) {
         _start(async, h.build(), [_cand(0x11)]);
@@ -761,7 +767,8 @@ void main() {
       });
     });
 
-    test('flooded, radio error, malformed and aborted outcomes never hold '
+    test(
+        'flooded, radio error, malformed and aborted outcomes never hold '
         'the repeater', () {
       _run((async, h) {
         h.radio.scripts[_key(0x11)] = const _Script(inLease: ScopeFlooded());
@@ -816,7 +823,8 @@ void main() {
       });
     });
 
-    test('a malformed answer never parsed OK: it does NOT clear an existing '
+    test(
+        'a malformed answer never parsed OK: it does NOT clear an existing '
         'hold', () {
       _run((async, h) {
         h.cache.recordNoAnswer(_key(0x11), h.nowSec());
@@ -944,7 +952,8 @@ void main() {
       });
     });
 
-    test('full on arrival: withheld, but the parsed answer still clears an '
+    test(
+        'full on arrival: withheld, but the parsed answer still clears an '
         'existing hold', () {
       _run((async, h) {
         h.cache.recordNoAnswer(_key(0x11), h.nowSec());
@@ -976,7 +985,8 @@ void main() {
       });
     });
 
-    test('a failed reservation write drops the answer, but still clears an '
+    test(
+        'a failed reservation write drops the answer, but still clears an '
         'existing hold (the repeater proved it is reachable)', () {
       _run((async, h) {
         h.cache.recordNoAnswer(_key(0x11), h.nowSec());
@@ -1069,8 +1079,8 @@ void main() {
       _run((async, h) {
         final hold = Completer<void>();
         h.budgetSaveGate = hold;
-        h.enqueueOverride = (a, ctx) async =>
-            ctx.queueGeneration == h.queueGeneration;
+        h.enqueueOverride =
+            (a, ctx) async => ctx.queueGeneration == h.queueGeneration;
         h.radio.scripts[_key(0x11)] = _Script.answers('Ottawa');
         _start(async, h.build(), [_cand(0x11)]);
         async.elapse(const Duration(seconds: 1));
@@ -1085,8 +1095,8 @@ void main() {
         () {
       _run((async, h) {
         // The real queue refuses a stale generation.
-        h.enqueueOverride = (a, ctx) async =>
-            ctx.queueGeneration == h.queueGeneration;
+        h.enqueueOverride =
+            (a, ctx) async => ctx.queueGeneration == h.queueGeneration;
         h.radio.scripts[_key(0x11)] =
             _Script.answers('Ottawa', after: const Duration(seconds: 1));
         _start(async, h.build(), [_cand(0x11)]);
@@ -1173,8 +1183,8 @@ void main() {
             lat: 1,
             lon: 2,
             nowSecs: 5);
-        h.radio.scripts[_key(0x11)] = _Script(
-            leaseTime: const Duration(seconds: 2), borrow: borrowed);
+        h.radio.scripts[_key(0x11)] =
+            _Script(leaseTime: const Duration(seconds: 2), borrow: borrowed);
         final runner = h.build();
         final done =
             _start(async, runner, [_cand(0x11, rssi: -50), _cand(0x22)]);
@@ -1203,8 +1213,7 @@ void main() {
         h.radio.scripts[_key(0x11)] =
             _Script.answers('Ottawa', after: const Duration(seconds: 3));
         final runner = h.build();
-        _start(async, runner,
-            [_cand(0x11, reply: const Duration(seconds: 5))]);
+        _start(async, runner, [_cand(0x11, reply: const Duration(seconds: 5))]);
         async.elapse(const Duration(seconds: 1));
         runner.cancel('next discovery');
         async.elapse(const Duration(seconds: 10));
@@ -1247,7 +1256,8 @@ void main() {
   });
 
   group('contact table full', () {
-    test('a non-contact table-full radio error is logged distinctly and '
+    test(
+        'a non-contact table-full radio error is logged distinctly and '
         'remembered', () {
       _run((async, h) {
         h.radio.scripts[_key(0x11)] = const _Script(
@@ -1258,7 +1268,8 @@ void main() {
       });
     });
 
-    test('a saved contact\'s table-full radio error is logged as the '
+    test(
+        'a saved contact\'s table-full radio error is logged as the '
         'ordinary radio error', () {
       _run((async, h) {
         h.radio.scripts[_key(0x11)] =
@@ -1269,8 +1280,7 @@ void main() {
       });
     });
 
-    test('with the flag set, a known non-contact is skipped with no lease',
-        () {
+    test('with the flag set, a known non-contact is skipped with no lease', () {
       _run((async, h) {
         h.cannotAskNonContacts = true;
         h.knownNonContacts.add(_key(0x11));
@@ -1283,7 +1293,8 @@ void main() {
       });
     });
 
-    test('with the flag set, an unknown repeater is still looked up, and a '
+    test(
+        'with the flag set, an unknown repeater is still looked up, and a '
         'refusal is remembered but never logged', () {
       _run((async, h) {
         h.cannotAskNonContacts = true;

@@ -162,13 +162,11 @@ labels.PingRenderFacts _render(Knobs k) => (
 // chains took the flat facts. Each builds the model and the render-facts and
 // calls the real renderer.
 ({StatusHint hint, String text})? blockingHint(Knobs k, PingValidation v) =>
-    labels.blockingHint(
-        (
-          isConnected: k.isConnected,
-          externalAntennaSet: k.externalAntennaSet,
-          isPowerSet: k.isPowerSet,
-        ),
-        v);
+    labels.blockingHint((
+      isConnected: k.isConnected,
+      externalAntennaSet: k.externalAntennaSet,
+      isPowerSet: k.isPowerSet,
+    ), v);
 
 String pausedWord(String? skipReason) => labels.pausedWord(skipReason);
 
@@ -179,9 +177,8 @@ String portraitActiveModeLabel(Knobs k) =>
 String portraitPassiveModeLabel(Knobs k) =>
     labels.portraitPassiveModeLabel(_status(k), _render(k));
 
-String? compactSendPingLabel(Knobs k, {required bool showFullText}) =>
-    labels.compactSendPingLabel(_status(k), _render(k),
-        showFullText: showFullText);
+String? compactSendPingLabel(Knobs k, {required bool showFullText}) => labels
+    .compactSendPingLabel(_status(k), _render(k), showFullText: showFullText);
 String? compactActiveModeLabel(Knobs k,
         {required bool showFullText, required bool isExpandedDuringCooldown}) =>
     labels.compactActiveModeLabel(_status(k), _render(k),
@@ -198,7 +195,8 @@ String? compactTraceModeLabel(Knobs k,
         showFullText: showFullText,
         isExpandedDuringCooldown: isExpandedDuringCooldown);
 
-String? traceStatusText(Knobs k) => labels.traceStatusText(_status(k), _render(k));
+String? traceStatusText(Knobs k) =>
+    labels.traceStatusText(_status(k), _render(k));
 String traceSectionLabel(Knobs k, {required bool isStarting}) =>
     labels.traceSectionLabel(_status(k), _render(k), isStarting: isStarting);
 
@@ -323,7 +321,8 @@ void main() {
     test('offline and full-zone both read as Passive only', () {
       expect(portraitActiveModeLabel(facts(txBlockedByOffline: true)),
           'Passive only');
-      expect(portraitActiveModeLabel(facts(txNotAllowed: true)), 'Passive only');
+      expect(
+          portraitActiveModeLabel(facts(txNotAllowed: true)), 'Passive only');
     });
 
     test('stopping, with and without a window to wait out', () {
@@ -806,8 +805,8 @@ void main() {
       expect(labels.isPassiveStopping(s, f), isTrue);
       expect(labels.isTxStopping(s, f), isFalse);
       expect(labels.portraitPassiveModeLabel(s, f), 'Stopping 6s');
-      expect(labels.portraitActiveModeLabel(s, f),
-          isNot(startsWith('Stopping')));
+      expect(
+          labels.portraitActiveModeLabel(s, f), isNot(startsWith('Stopping')));
     });
 
     test('a stop keeps its button through a session-wide hold', () {
@@ -899,9 +898,7 @@ void main() {
 
     test('an Active stop still reads Stopping on Active, not on Passive', () {
       final k = facts(
-          isPendingDisable: true,
-          isTxModeRunning: true,
-          rxWindowActive: true);
+          isPendingDisable: true, isTxModeRunning: true, rxWindowActive: true);
       expect(portraitActiveModeLabel(k), 'Stopping 4s');
       expect(portraitPassiveModeLabel(k), 'Passive Mode');
     });
@@ -955,9 +952,7 @@ void main() {
       expect(landscapeActiveModeCountdown(passive), isNull);
 
       final active = facts(
-          isPendingDisable: true,
-          isTxModeRunning: true,
-          rxWindowActive: true);
+          isPendingDisable: true, isTxModeRunning: true, rxWindowActive: true);
       expect(landscapeActiveModeCountdown(active), 4);
       expect(landscapePassiveModeCountdown(active), isNull);
     });

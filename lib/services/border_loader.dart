@@ -80,8 +80,7 @@ class HiveBorderCacheStore implements BorderCacheStore {
 
   final DateTime Function() _now;
 
-  HiveBorderCacheStore({DateTime Function()? now})
-      : _now = now ?? DateTime.now;
+  HiveBorderCacheStore({DateTime Function()? now}) : _now = now ?? DateTime.now;
 
   LazyBox<dynamic>? _box;
   Box<dynamic>? _index;
@@ -91,13 +90,12 @@ class HiveBorderCacheStore implements BorderCacheStore {
       return true;
     }
     try {
-      _box = await Hive.openLazyBox(boxName)
-          .timeout(const Duration(seconds: 5));
-      _index = await Hive.openBox(indexBoxName)
-          .timeout(const Duration(seconds: 5));
+      _box =
+          await Hive.openLazyBox(boxName).timeout(const Duration(seconds: 5));
+      _index =
+          await Hive.openBox(indexBoxName).timeout(const Duration(seconds: 5));
       // Polygons with no index entry can never be served or evicted.
-      final orphans =
-          _box!.keys.where((k) => !_index!.containsKey(k)).toList();
+      final orphans = _box!.keys.where((k) => !_index!.containsKey(k)).toList();
       if (orphans.isNotEmpty) {
         await _box!.deleteAll(orphans);
         await _box!.compact();
@@ -297,10 +295,9 @@ class BorderLoader {
         problem = 'Polygons for another place';
       }
       if (problem != null) {
-        final pause = backoffSchedule[
-            _failures < backoffSchedule.length
-                ? _failures
-                : backoffSchedule.length - 1];
+        final pause = backoffSchedule[_failures < backoffSchedule.length
+            ? _failures
+            : backoffSchedule.length - 1];
         _failures++;
         _retryAt = _now().add(pause);
         debugWarn('[BORDER] $problem for $contextKey; next try in '

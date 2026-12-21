@@ -86,8 +86,9 @@ void main() {
         return authAnswer.future;
       };
       Object? error;
-      final done = conn.connect((_) async => null).then<void>((_) {},
-          onError: (Object e) => error = e);
+      final done = conn
+          .connect((_) async => null)
+          .then<void>((_) {}, onError: (Object e) => error = e);
       await authStarted.future;
       if (disposeFirst) conn.dispose();
       authAnswer.complete({

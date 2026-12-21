@@ -754,6 +754,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     final code = appState.coverageHostCode;
     return code == null ? null : ServerConfig.scoped(code);
   }
+
   // Last coverage overlay opacity we pushed into MapLibre. Compared against
   // the current preference in _onCoverageOpacityNotify to detect slider
   // changes and apply them live via _applyCoverageOverlayOpacity (no layer
@@ -2333,8 +2334,8 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   Widget _buildCollapsibleMapControls(AppStateProvider appState) {
     // Use external state if provided, otherwise use internal state
     // Portrait keeps its own state in the provider so it survives a relaunch.
-    final isExpanded = widget.mapControlsExpanded ??
-        appState.mapViewState.mapControlsExpanded;
+    final isExpanded =
+        widget.mapControlsExpanded ?? appState.mapViewState.mapControlsExpanded;
     final onToggle = widget.onMapControlsToggle ??
         () => setState(() => appState.setMapControlsColumnExpanded(
             !appState.mapViewState.mapControlsExpanded));
@@ -3882,8 +3883,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     }
     if (!_zoomRestoreSettled) {
       final created = _initialCameraZoom;
-      if (created == null ||
-          !MapViewState.zoomWorthSaving(created, zoom)) {
+      if (created == null || !MapViewState.zoomWorthSaving(created, zoom)) {
         return;
       }
       // The user zoomed before any startup zoom ran: theirs wins.
@@ -4491,7 +4491,8 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       }
 
       // 3. Coverage markers: 8 variants for current style
-      stage = 'registering coverage images (${appState.preferences.markerStyle})';
+      stage =
+          'registering coverage images (${appState.preferences.markerStyle})';
       await _registerCoverageImages(appState.preferences.markerStyle);
 
       // 4. GPS marker variants: 7 styles × every colour choice
@@ -5017,8 +5018,9 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
         _repeaterSourceId,
         _repeaterClusterHitLayerId,
         const CircleLayerProperties(
-          circleRadius:
-              RepeaterMarkerStyle.badgeCanvas * RepeaterMarkerStyle.iconScale / 2,
+          circleRadius: RepeaterMarkerStyle.badgeCanvas *
+              RepeaterMarkerStyle.iconScale /
+              2,
           circleOpacity: 0,
           circleStrokeWidth: 0,
           circlePitchAlignment: 'viewport',
@@ -5838,8 +5840,8 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
 
   /// One-Point FeatureCollection for the GPS puck source. `iconImage` and
   /// `iconRotate` are read by the puck symbol layer's data-driven expressions.
-  Map<String, dynamic> _buildGpsPuckFeatureCollection(double lat, double lon,
-      String style, String color, double iconRotate) {
+  Map<String, dynamic> _buildGpsPuckFeatureCollection(
+      double lat, double lon, String style, String color, double iconRotate) {
     return {
       'type': 'FeatureCollection',
       'features': [
@@ -8707,8 +8709,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   Repeater? _lookupRepeaterByHexId(String hexId) {
     if (hexId.isEmpty) return null;
     final appState = context.read<AppStateProvider>();
-    return RepeaterLookup.fromRepeaters(appState.repeaters)
-        .resolveByHex(hexId);
+    return RepeaterLookup.fromRepeaters(appState.repeaters).resolveByHex(hexId);
   }
 
   /// True when we should show a "no location" hint for the given hex ID,
@@ -9111,12 +9112,15 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   /// Row-2 stats for the repeater pill: Max Range · Hop Bytes · Clock Sync ·
   /// Last Heard. (Online/offline status is the coloured tower in the title.)
   /// Max Range comes from the lazy [statsFuture].
-  Widget _repeaterPillStats(BuildContext context, Repeater repeater,
-      Future<RepeaterStats?> statsFuture, RepeaterClock clock, bool isImperial) {
+  Widget _repeaterPillStats(
+      BuildContext context,
+      Repeater repeater,
+      Future<RepeaterStats?> statsFuture,
+      RepeaterClock clock,
+      bool isImperial) {
     final clockColor =
         !clock.current ? null : (clock.skew == null ? _pillGood : _pillBad);
-    final lastHeard =
-        repeater.heardAt > 0 ? daysAgo(repeater.heardAt) : 'N/A';
+    final lastHeard = repeater.heardAt > 0 ? daysAgo(repeater.heardAt) : 'N/A';
     return FutureBuilder<RepeaterStats?>(
       future: statsFuture,
       builder: (context, snap) {
@@ -10975,16 +10979,15 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
         });
 
     final fingerprintShort = repeater.displayHexId();
-    final clock =
-        repeaterClock(repeater.timeOffset, repeater.clockMeasuredAt);
+    final clock = repeaterClock(repeater.timeOffset, repeater.clockMeasuredAt);
 
     // Open minimized by default — a compact stats pill; tap it to expand to the
     // full detail sheet. Isolation (others hidden) persists across pill<->sheet.
     if (!expand) {
       _setMinimizedInfoPopup(_MinimizedInfoPopup(
         title: _repeaterPillTitle(repeater, statusColor),
-        statsBuilder: (ctx) => _repeaterPillStats(
-            ctx, repeater, statsFuture, clock, isImperial),
+        statsBuilder: (ctx) =>
+            _repeaterPillStats(ctx, repeater, statsFuture, clock, isImperial),
         onReshow: () {
           _clearMinimizedInfoPopup();
           _showRepeaterDetails(repeater,
@@ -11148,194 +11151,202 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                     child: SingleChildScrollView(
                       child: Column(
                         children: [
-                    // Status. This used to be a chip floating on its own row
-                    // between the Manage button and this card, the only
-                    // left-aligned element in a column of full-width blocks.
-                    // It is a fact about the repeater like every other row
-                    // here, so it reads as one, tinted by the status colour
-                    // the way the clock-skew row below is. The tower icon
-                    // matches the minimized pill's status tower.
-                    _repRow(
-                      context,
-                      Icons.cell_tower,
-                      Text(
-                        'Status: $statusLabel',
-                        style: const TextStyle(
-                            fontSize: 13, fontWeight: FontWeight.w600),
-                      ),
-                      color: statusColor,
-                    ),
-                    // Location
-                    _repRow(
-                      context,
-                      Icons.location_on,
-                      Text(
-                        '${repeater.lat.toStringAsFixed(5)}, ${repeater.lon.toStringAsFixed(5)}',
-                        style: const TextStyle(
-                            fontSize: 13, fontFamily: 'monospace'),
-                      ),
-                    ),
-                    // Fingerprint (id / hex)
-                    _repRow(
-                      context,
-                      Icons.fingerprint,
-                      Text(
-                        fingerprintShort,
-                        style: const TextStyle(
-                            fontSize: 13,
-                            fontFamily: 'monospace',
-                            fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                    // Hop bytes
-                    _repRow(
-                      context,
-                      Icons.swap_horiz,
-                      Text(
-                        'Hop Bytes: ${repeater.hopBytes} byte${repeater.hopBytes == 1 ? '' : 's'}',
-                        style: const TextStyle(fontSize: 13),
-                      ),
-                    ),
-                    if (repeater.heardAt > 0)
-                      _repRow(
-                        context,
-                        Icons.schedule,
-                        Text('Last Heard: ${formatDateWithAgo(repeater.heardAt)}',
-                            style: const TextStyle(fontSize: 13)),
-                      ),
-                    if (repeater.lastActivity != null) ...[
-                      _repRow(
-                        context,
-                        Icons.campaign_outlined,
-                        Text('Last Advert: ${repeater.lastHeard > 0 ? formatDateWithAgo(repeater.lastHeard) : "N/A"}',
-                            style: const TextStyle(fontSize: 13)),
-                      ),
-                      _repRow(
-                        context,
-                        Icons.radar,
-                        Text('Last Discovery: ${repeater.lastDiscovery != null ? formatDateWithAgo(repeater.lastDiscovery!) : "N/A"}',
-                            style: const TextStyle(fontSize: 13)),
-                      ),
-                      _repRow(
-                        context,
-                        Icons.explore_outlined,
-                        Text('Discovered via: ${repeater.discoveredVia == "wardriver" ? "Wardriver" : repeater.discoveredVia == "share" ? "Companion share" : "Observer"}',
-                            style: const TextStyle(fontSize: 13)),
-                      ),
-                    ],
-                    _repRow(
-                      context,
-                      clock.skew == null
-                          ? Icons.schedule
-                          : Icons.warning_amber_rounded,
-                      Text(clock.details, style: const TextStyle(fontSize: 13)),
-                      color: clock.skew == null ? null : Colors.red.shade400,
-                    ),
-                    // First heard
-                    if (repeater.createdAt != null)
-                      _repRow(
-                        context,
-                        Icons.event,
-                        Text(
-                            'First Heard: ${formatDateWithAgo(repeater.createdAt)}',
-                            style: const TextStyle(fontSize: 13)),
-                      ),
-                    // Max range (lazy)
-                    FutureBuilder<RepeaterStats?>(
-                      future: statsFuture,
-                      builder: (context, snap) {
-                        final loading =
-                            snap.connectionState != ConnectionState.done;
-                        final stats = snap.data;
-                        // Three states: still loading, could not load, and
-                        // loaded (where a null range means nothing was heard).
-                        final String range;
-                        if (loading) {
-                          range = '…';
-                        } else if (stats == null) {
-                          range = 'Unavailable';
-                        } else if (stats.maxRangeMeters != null) {
-                          range = formatCoverageDistance(stats.maxRangeMeters!,
-                              isImperial: isImperial);
-                        } else {
-                          range = 'N/A';
-                        }
-                        return _repRow(
-                          context,
-                          Icons.open_in_full,
-                          Text('Max Range: $range',
-                              style: const TextStyle(fontSize: 13)),
-                        );
-                      },
-                    ),
-                    // The site details an administrator filled in. Each row is
-                    // absent unless the server sent that field, which is the
-                    // usual case: only a few dozen repeaters in a zone carry
-                    // any of them, and an older server sends none.
-                    if (repeater.hardware != null)
-                      _repRow(
-                        context,
-                        Icons.memory,
-                        Text(repeater.hardware!,
-                            style: const TextStyle(fontSize: 13)),
-                      ),
-                    if (_antennaLine(repeater, isImperial) != null)
-                      _repRow(
-                        context,
-                        Icons.settings_input_antenna,
-                        Text(_antennaLine(repeater, isImperial)!,
-                            style: const TextStyle(fontSize: 13)),
-                      ),
-                    if (_powerLine(repeater) != null)
-                      _repRow(
-                        context,
-                        Icons.bolt,
-                        Text(_powerLine(repeater)!,
-                            style: const TextStyle(fontSize: 13)),
-                      ),
-                    if (repeater.displayPreset != null)
-                      _repRow(
-                        context,
-                        Icons.radio,
-                        Text(repeater.displayPreset!,
-                            style: const TextStyle(fontSize: 13)),
-                      ),
-                    // The scopes the server has confirmed for this repeater.
-                    // A successful check can also return an empty list.
-                    if (repeater.scopeChips.isNotEmpty ||
-                        RepeaterScopeChips.hasCheck(repeater.scopesCheckedAt))
-                      _repRow(
-                        context,
-                        Icons.sell_outlined,
-                        RepeaterScopeChips(
-                          chips: repeater.scopeChips,
-                          checkedAt: repeater.scopesCheckedAt,
-                        ),
-                      ),
-                    // Administrators (repeater administrators feature)
-                    _repRow(
-                      context,
-                      Icons.admin_panel_settings_outlined,
-                      Text(
-                        appState.isRepeaterClaimed(repeater.hexId)
-                            ? 'You administer this repeater'
-                                '${repeater.admins.isNotEmpty ? ' (${repeater.admins.join(', ')})' : ''}'
-                            : repeater.admins.isEmpty
-                                ? 'No administrators listed'
-                                : 'Administrators: ${repeater.admins.join(', ')}',
-                        style: const TextStyle(fontSize: 13),
-                      ),
-                    ),
-                    // The administrator's own description of the site. Last in
-                    // the card because it is the only row that runs to a
-                    // paragraph; the server caps it, so it is not truncated.
-                    if (repeater.siteNotes != null)
-                      _repRow(
-                        context,
-                        Icons.notes,
-                        Text(repeater.siteNotes!,
-                            style: const TextStyle(fontSize: 13)),
-                      ),
+                          // Status. This used to be a chip floating on its own row
+                          // between the Manage button and this card, the only
+                          // left-aligned element in a column of full-width blocks.
+                          // It is a fact about the repeater like every other row
+                          // here, so it reads as one, tinted by the status colour
+                          // the way the clock-skew row below is. The tower icon
+                          // matches the minimized pill's status tower.
+                          _repRow(
+                            context,
+                            Icons.cell_tower,
+                            Text(
+                              'Status: $statusLabel',
+                              style: const TextStyle(
+                                  fontSize: 13, fontWeight: FontWeight.w600),
+                            ),
+                            color: statusColor,
+                          ),
+                          // Location
+                          _repRow(
+                            context,
+                            Icons.location_on,
+                            Text(
+                              '${repeater.lat.toStringAsFixed(5)}, ${repeater.lon.toStringAsFixed(5)}',
+                              style: const TextStyle(
+                                  fontSize: 13, fontFamily: 'monospace'),
+                            ),
+                          ),
+                          // Fingerprint (id / hex)
+                          _repRow(
+                            context,
+                            Icons.fingerprint,
+                            Text(
+                              fingerprintShort,
+                              style: const TextStyle(
+                                  fontSize: 13,
+                                  fontFamily: 'monospace',
+                                  fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          // Hop bytes
+                          _repRow(
+                            context,
+                            Icons.swap_horiz,
+                            Text(
+                              'Hop Bytes: ${repeater.hopBytes} byte${repeater.hopBytes == 1 ? '' : 's'}',
+                              style: const TextStyle(fontSize: 13),
+                            ),
+                          ),
+                          if (repeater.heardAt > 0)
+                            _repRow(
+                              context,
+                              Icons.schedule,
+                              Text(
+                                  'Last Heard: ${formatDateWithAgo(repeater.heardAt)}',
+                                  style: const TextStyle(fontSize: 13)),
+                            ),
+                          if (repeater.lastActivity != null) ...[
+                            _repRow(
+                              context,
+                              Icons.campaign_outlined,
+                              Text(
+                                  'Last Advert: ${repeater.lastHeard > 0 ? formatDateWithAgo(repeater.lastHeard) : "N/A"}',
+                                  style: const TextStyle(fontSize: 13)),
+                            ),
+                            _repRow(
+                              context,
+                              Icons.radar,
+                              Text(
+                                  'Last Discovery: ${repeater.lastDiscovery != null ? formatDateWithAgo(repeater.lastDiscovery!) : "N/A"}',
+                                  style: const TextStyle(fontSize: 13)),
+                            ),
+                            _repRow(
+                              context,
+                              Icons.explore_outlined,
+                              Text(
+                                  'Discovered via: ${repeater.discoveredVia == "wardriver" ? "Wardriver" : repeater.discoveredVia == "share" ? "Companion share" : "Observer"}',
+                                  style: const TextStyle(fontSize: 13)),
+                            ),
+                          ],
+                          _repRow(
+                            context,
+                            clock.skew == null
+                                ? Icons.schedule
+                                : Icons.warning_amber_rounded,
+                            Text(clock.details,
+                                style: const TextStyle(fontSize: 13)),
+                            color:
+                                clock.skew == null ? null : Colors.red.shade400,
+                          ),
+                          // First heard
+                          if (repeater.createdAt != null)
+                            _repRow(
+                              context,
+                              Icons.event,
+                              Text(
+                                  'First Heard: ${formatDateWithAgo(repeater.createdAt)}',
+                                  style: const TextStyle(fontSize: 13)),
+                            ),
+                          // Max range (lazy)
+                          FutureBuilder<RepeaterStats?>(
+                            future: statsFuture,
+                            builder: (context, snap) {
+                              final loading =
+                                  snap.connectionState != ConnectionState.done;
+                              final stats = snap.data;
+                              // Three states: still loading, could not load, and
+                              // loaded (where a null range means nothing was heard).
+                              final String range;
+                              if (loading) {
+                                range = '…';
+                              } else if (stats == null) {
+                                range = 'Unavailable';
+                              } else if (stats.maxRangeMeters != null) {
+                                range = formatCoverageDistance(
+                                    stats.maxRangeMeters!,
+                                    isImperial: isImperial);
+                              } else {
+                                range = 'N/A';
+                              }
+                              return _repRow(
+                                context,
+                                Icons.open_in_full,
+                                Text('Max Range: $range',
+                                    style: const TextStyle(fontSize: 13)),
+                              );
+                            },
+                          ),
+                          // The site details an administrator filled in. Each row is
+                          // absent unless the server sent that field, which is the
+                          // usual case: only a few dozen repeaters in a zone carry
+                          // any of them, and an older server sends none.
+                          if (repeater.hardware != null)
+                            _repRow(
+                              context,
+                              Icons.memory,
+                              Text(repeater.hardware!,
+                                  style: const TextStyle(fontSize: 13)),
+                            ),
+                          if (_antennaLine(repeater, isImperial) != null)
+                            _repRow(
+                              context,
+                              Icons.settings_input_antenna,
+                              Text(_antennaLine(repeater, isImperial)!,
+                                  style: const TextStyle(fontSize: 13)),
+                            ),
+                          if (_powerLine(repeater) != null)
+                            _repRow(
+                              context,
+                              Icons.bolt,
+                              Text(_powerLine(repeater)!,
+                                  style: const TextStyle(fontSize: 13)),
+                            ),
+                          if (repeater.displayPreset != null)
+                            _repRow(
+                              context,
+                              Icons.radio,
+                              Text(repeater.displayPreset!,
+                                  style: const TextStyle(fontSize: 13)),
+                            ),
+                          // The scopes the server has confirmed for this repeater.
+                          // A successful check can also return an empty list.
+                          if (repeater.scopeChips.isNotEmpty ||
+                              RepeaterScopeChips.hasCheck(
+                                  repeater.scopesCheckedAt))
+                            _repRow(
+                              context,
+                              Icons.sell_outlined,
+                              RepeaterScopeChips(
+                                chips: repeater.scopeChips,
+                                checkedAt: repeater.scopesCheckedAt,
+                              ),
+                            ),
+                          // Administrators (repeater administrators feature)
+                          _repRow(
+                            context,
+                            Icons.admin_panel_settings_outlined,
+                            Text(
+                              appState.isRepeaterClaimed(repeater.hexId)
+                                  ? 'You administer this repeater'
+                                      '${repeater.admins.isNotEmpty ? ' (${repeater.admins.join(', ')})' : ''}'
+                                  : repeater.admins.isEmpty
+                                      ? 'No administrators listed'
+                                      : 'Administrators: ${repeater.admins.join(', ')}',
+                              style: const TextStyle(fontSize: 13),
+                            ),
+                          ),
+                          // The administrator's own description of the site. Last in
+                          // the card because it is the only row that runs to a
+                          // paragraph; the server caps it, so it is not truncated.
+                          if (repeater.siteNotes != null)
+                            _repRow(
+                              context,
+                              Icons.notes,
+                              Text(repeater.siteNotes!,
+                                  style: const TextStyle(fontSize: 13)),
+                            ),
                         ],
                       ),
                     ),

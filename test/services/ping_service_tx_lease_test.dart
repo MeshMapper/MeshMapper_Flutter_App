@@ -109,8 +109,8 @@ PacketMetadata _echo(String message, Uint8List key) {
   final plain = Uint8List.fromList(
       [0, 0, 0, 0, 0, ...utf8.encode(message)]); // timestamp, flags, text
   final encrypted = CryptoService.encryptChannelMessage(plain, key);
-  const header = (PayloadType.grpTxt << PacketHeader.typeShift) |
-      RouteType.flood;
+  const header =
+      (PayloadType.grpTxt << PacketHeader.typeShift) | RouteType.flood;
   return PacketMetadata.fromLogRxData({
     'raw': Uint8List.fromList([
       header,

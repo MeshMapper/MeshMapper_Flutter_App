@@ -43,7 +43,8 @@ class ServerSettingsStore {
   }
 
   static Map<String, Object> _record(ServerSettings settings,
-      {required bool cleaned}) => {
+          {required bool cleaned}) =>
+      {
         'version': _version,
         'environment': settings.environment.name,
         'legacy_key_removed': cleaned,
@@ -60,7 +61,8 @@ class ServerSettingsStore {
   }
 
   static ServerSettings _readVersioned(Object? raw) {
-    if (raw is! Map || raw['version'] != _version ||
+    if (raw is! Map ||
+        raw['version'] != _version ||
         raw['legacy_key_removed'] is! bool) {
       throw const FormatException('Invalid server preference');
     }

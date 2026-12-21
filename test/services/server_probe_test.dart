@@ -25,9 +25,8 @@ Future<String> _probe(
       timeout: timeout,
     );
 
-MockClientHandler _answer(Object body, [int status = 200]) =>
-    (request) async => http.Response(
-        body is String ? body : jsonEncode(body), status);
+MockClientHandler _answer(Object body, [int status = 200]) => (request) async =>
+    http.Response(body is String ? body : jsonEncode(body), status);
 
 void main() {
   setUp(() {
@@ -79,7 +78,8 @@ void main() {
   });
 
   test('reports a server without public status', () async {
-    const words = 'dev.meshmapper.net answered, but public status is unavailable there.';
+    const words =
+        'dev.meshmapper.net answered, but public status is unavailable there.';
     expect(
         await _probe(_answer({'success': false, 'reason': 'bad_key'})), words);
     expect(await _probe(_answer({'error': 'unauthorized'}, 401)), words);
@@ -108,8 +108,7 @@ void main() {
   });
 
   test('unreachable, a bad certificate, and no answer in time', () async {
-    expect(
-        await _probe((_) async => throw const SocketException('no route')),
+    expect(await _probe((_) async => throw const SocketException('no route')),
         contains('Could not reach dev.meshmapper.net'));
     expect(
         await _probe(
@@ -135,11 +134,11 @@ void main() {
   test('reads a bounded answer', () async {
     final padding = 'x' * maxProbeBodyBytes;
     expect(
-        await _probe(_answer({'success': true, 'in_zone': false, 'p': padding})),
+        await _probe(
+            _answer({'success': true, 'in_zone': false, 'p': padding})),
         'dev.meshmapper.net answered (HTTP 200), but not as a MeshMapper '
         'server.');
-    expect(
-        await _probe(_answer({'success': true, 'in_zone': false})),
+    expect(await _probe(_answer({'success': true, 'in_zone': false})),
         startsWith('Working.'));
   });
 }

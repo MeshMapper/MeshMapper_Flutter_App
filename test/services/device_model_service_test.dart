@@ -84,8 +84,8 @@ void main() {
     await service.refreshFuture;
     expect(fetches, 1);
 
-    now = now.add(DeviceModelService.connectRetryFloor -
-        const Duration(milliseconds: 1));
+    now = now.add(
+        DeviceModelService.connectRetryFloor - const Duration(milliseconds: 1));
     expect(await service.resolveForConnection('Tracker'), isNull);
     expect(fetches, 1);
 
@@ -172,8 +172,8 @@ void main() {
           resolved = model;
           returned = true;
         });
-        async.elapse(
-            DeviceModelService.connectWaitCap - const Duration(milliseconds: 1));
+        async.elapse(DeviceModelService.connectWaitCap -
+            const Duration(milliseconds: 1));
         expect(returned, isFalse);
         expect(fetches, retry ? 2 : 1);
 
@@ -305,8 +305,8 @@ void main() {
 
   test('a refused pointer write leaves the committed cache intact', () async {
     final storage = DurableStorage(committedSlotA());
-    storage.beforeCommit = (key, _) async =>
-        key != 'device_catalog_active_slot_v1';
+    storage.beforeCommit =
+        (key, _) async => key != 'device_catalog_active_slot_v1';
     final service = DeviceModelService(
       loadStorage: () async => storage,
       fetchCatalog: () async => DeviceCatalog.fromJson(catalogJson(2)),

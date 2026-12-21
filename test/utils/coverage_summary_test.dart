@@ -35,8 +35,7 @@ void main() {
       -84.03748,
       name: 'Dahlonega Solar RAK 1W',
     );
-    final colliding =
-        RepeaterLookup.fromRepeaters([durham, georgia]);
+    final colliding = RepeaterLookup.fromRepeaters([durham, georgia]);
 
     test('full keys resolve each real DF85 repeater independently', () {
       expect(colliding.resolveByHex(durham.hexId), same(durham));

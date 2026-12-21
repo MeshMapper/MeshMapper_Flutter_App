@@ -184,7 +184,8 @@ class DiscTracker {
       final repeaterId = pubkeyHex.substring(0, hopBytes * 2);
 
       // Regional CARpeaters (the shared list), matched on the full key.
-      if (isRegionalCarpeaterKey != null && isRegionalCarpeaterKey!(pubkeyHex)) {
+      if (isRegionalCarpeaterKey != null &&
+          isRegionalCarpeaterKey!(pubkeyHex)) {
         debugLog(
             '[DISC] ❌ DROPPED: ${pubkeyHex.substring(0, 8)} is a regional CARpeater');
         return false;

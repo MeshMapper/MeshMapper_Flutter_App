@@ -6,27 +6,23 @@ import 'package:mesh_mapper/providers/app_state_provider.dart';
 /// extra line while connected to that radio.
 void main() {
   test('firmware below the floor while connected needs the note', () {
-    expect(
-        scopeDiscoveryFirmwareTooOld(connected: true, firmwareCode: 11),
+    expect(scopeDiscoveryFirmwareTooOld(connected: true, firmwareCode: 11),
         isTrue);
   });
 
   test('firmware at the floor while connected needs no note', () {
-    expect(
-        scopeDiscoveryFirmwareTooOld(connected: true, firmwareCode: 13),
+    expect(scopeDiscoveryFirmwareTooOld(connected: true, firmwareCode: 13),
         isFalse);
   });
 
   test('disconnected never needs the note, whatever the last firmware code',
       () {
-    expect(
-        scopeDiscoveryFirmwareTooOld(connected: false, firmwareCode: 11),
+    expect(scopeDiscoveryFirmwareTooOld(connected: false, firmwareCode: 11),
         isFalse);
   });
 
   test('unknown firmware code while connected reads as too old', () {
-    expect(
-        scopeDiscoveryFirmwareTooOld(connected: true, firmwareCode: null),
+    expect(scopeDiscoveryFirmwareTooOld(connected: true, firmwareCode: null),
         isTrue);
   });
 }

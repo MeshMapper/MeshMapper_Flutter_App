@@ -41,18 +41,17 @@ void main() {
       () {
     fakeAsync((async) {
       final tracker = DiscTracker(hopBytes: 1);
-      tracker.startTracking(
-          tag: Uint8List.fromList(own), sentAt: clock.now());
+      tracker.startTracking(tag: Uint8List.fromList(own), sentAt: clock.now());
       async.elapse(const Duration(milliseconds: 300));
       tracker.handlePacket(_reply(own, 0x11), 5, -80);
       async.elapse(const Duration(milliseconds: 900));
       tracker.handlePacket(_reply(own, 0x22), 5, -80);
       tracker.handlePacket(_reply(foreign, 0x33), 5, -80);
       final nodes = {for (final n in tracker.stopTracking()) n.repeaterId: n};
-      expect(nodes['11']!.discoveryReplyAfter,
-          const Duration(milliseconds: 300));
-      expect(nodes['22']!.discoveryReplyAfter,
-          const Duration(milliseconds: 1200));
+      expect(
+          nodes['11']!.discoveryReplyAfter, const Duration(milliseconds: 300));
+      expect(
+          nodes['22']!.discoveryReplyAfter, const Duration(milliseconds: 1200));
       expect(nodes['33']!.discoveryReplyAfter, isNull,
           reason: 'another phone\'s discovery: accepted, no reply time');
     });
@@ -61,8 +60,7 @@ void main() {
   test('a better-SNR foreign reply keeps the own reply time', () {
     fakeAsync((async) {
       final tracker = DiscTracker(hopBytes: 1);
-      tracker.startTracking(
-          tag: Uint8List.fromList(own), sentAt: clock.now());
+      tracker.startTracking(tag: Uint8List.fromList(own), sentAt: clock.now());
       async.elapse(const Duration(milliseconds: 400));
       tracker.handlePacket(_reply(own, 0x11), 2, -80);
       async.elapse(const Duration(milliseconds: 400));
@@ -88,8 +86,7 @@ void main() {
     fakeAsync((async) {
       // Own AA01 first, then a stronger foreign AA02 replaces it.
       final tracker = DiscTracker(hopBytes: 1);
-      tracker.startTracking(
-          tag: Uint8List.fromList(own), sentAt: clock.now());
+      tracker.startTracking(tag: Uint8List.fromList(own), sentAt: clock.now());
       async.elapse(const Duration(milliseconds: 400));
       tracker.handlePacket(reply(own, 0x01, own: true), 2, -80);
       async.elapse(const Duration(milliseconds: 400));
@@ -101,8 +98,7 @@ void main() {
     fakeAsync((async) {
       // Foreign AA02 first, then a weaker own AA01: no timing copied over.
       final tracker = DiscTracker(hopBytes: 1);
-      tracker.startTracking(
-          tag: Uint8List.fromList(own), sentAt: clock.now());
+      tracker.startTracking(tag: Uint8List.fromList(own), sentAt: clock.now());
       async.elapse(const Duration(milliseconds: 400));
       tracker.handlePacket(reply(foreign, 0x02, own: false), 9, -80);
       async.elapse(const Duration(milliseconds: 400));

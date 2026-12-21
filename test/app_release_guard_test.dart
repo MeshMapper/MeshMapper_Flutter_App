@@ -91,8 +91,8 @@ class _Bed {
           environment: environment(extra),
           includeParentEnvironment: false);
 
-  ProcessResult dryRun({Map<String, String> extra = const {}}) => run('bash',
-      ['Build.sh', '--type', 'prod', '--version', '9.9.9', '--dry-run'],
+  ProcessResult dryRun({Map<String, String> extra = const {}}) => run(
+      'bash', ['Build.sh', '--type', 'prod', '--version', '9.9.9', '--dry-run'],
       extra: extra);
 
   void write(String relative, String contents) => File('$path/$relative')
@@ -116,7 +116,9 @@ const _buildFiles = [
 ];
 
 /// A retired key left in an old release environment must be ignored.
-const _retiredKey = {'MESHMAPPER_API_KEY': 'synthetic-retired-key-not-a-secret'};
+const _retiredKey = {
+  'MESHMAPPER_API_KEY': 'synthetic-retired-key-not-a-secret'
+};
 
 String _out(ProcessResult result) => '${result.stdout}\n${result.stderr}';
 
@@ -195,8 +197,7 @@ Map<String, Object?> _record({
       'channel': channel,
       'version': version,
       'epoch': nativeBuild,
-      'app_version':
-          channel == 'stable' ? 'APP-$version' : 'APP-$nativeBuild',
+      'app_version': channel == 'stable' ? 'APP-$version' : 'APP-$nativeBuild',
       'artifacts': [
         {
           'kind': 'apk',
@@ -283,17 +284,29 @@ void main() {
     test('delivered_beta_and_stable: uniqueReleaseMapping == true', () {
       final bed = _Bed(_buildFiles);
       addTearDown(bed.dispose);
-      bed.write('beta.json', jsonEncode(_record(
-          channel: 'beta', nativeBuild: 1797000001, sha: '1' * 64)));
-      bed.write('stable.json', jsonEncode(_record(
-          channel: 'stable', nativeBuild: 1797000002, sha: '2' * 64)));
+      bed.write(
+          'beta.json',
+          jsonEncode(_record(
+              channel: 'beta', nativeBuild: 1797000001, sha: '1' * 64)));
+      bed.write(
+          'stable.json',
+          jsonEncode(_record(
+              channel: 'stable', nativeBuild: 1797000002, sha: '2' * 64)));
       // The beta artifact delivered again as the stable release.
-      bed.write('promoted.json', jsonEncode(_record(
-          channel: 'stable', nativeBuild: 1797000001, sha: '1' * 64)));
+      bed.write(
+          'promoted.json',
+          jsonEncode(_record(
+              channel: 'stable', nativeBuild: 1797000001, sha: '1' * 64)));
 
       final separate = bed.run('python3', [
-        'tool/check_app_artifacts.py', 'manifest', '--environment', 'live',
-        '--confirm', 'apk', 'beta.json', 'stable.json',
+        'tool/check_app_artifacts.py',
+        'manifest',
+        '--environment',
+        'live',
+        '--confirm',
+        'apk',
+        'beta.json',
+        'stable.json',
       ]);
       expect(separate.exitCode, 0, reason: _out(separate));
       final manifest = jsonDecode(separate.stdout as String) as Map;
@@ -309,8 +322,14 @@ void main() {
       expect(manifest['environment'], 'live');
 
       final ambiguous = bed.run('python3', [
-        'tool/check_app_artifacts.py', 'manifest', '--environment', 'live',
-        '--confirm', 'apk', 'beta.json', 'promoted.json',
+        'tool/check_app_artifacts.py',
+        'manifest',
+        '--environment',
+        'live',
+        '--confirm',
+        'apk',
+        'beta.json',
+        'promoted.json',
       ]);
       expect(ambiguous.exitCode, isNot(0), reason: _out(ambiguous));
       expect(ambiguous.stdout, isNot(contains('"releases"')));
@@ -339,12 +358,17 @@ void main() {
       expect(refused.exitCode, isNot(0), reason: _out(refused));
       expect(_out(refused), contains('APP_ATTEST_ENVIRONMENT'));
 
-      bed.write('Runner.app/Info.plist', '<?xml version="1.0"?>\n'
-          '<plist version="1.0"><dict>'
-          '<key>CFBundleIdentifier</key><string>net.meshmapper.app</string>'
-          '</dict></plist>\n');
+      bed.write(
+          'Runner.app/Info.plist',
+          '<?xml version="1.0"?>\n'
+              '<plist version="1.0"><dict>'
+              '<key>CFBundleIdentifier</key><string>net.meshmapper.app</string>'
+              '</dict></plist>\n');
       final scanned = bed.run('python3', [
-        'tool/check_app_artifacts.py', 'scan', '--official', 'Runner.app',
+        'tool/check_app_artifacts.py',
+        'scan',
+        '--official',
+        'Runner.app',
       ]);
       expect(scanned.exitCode, isNot(0), reason: _out(scanned));
       expect(_out(scanned), contains('app-attest'));
@@ -356,7 +380,8 @@ void main() {
       addTearDown(bed.dispose);
       void app(String dir, List<int> runner, {bool codeResources = false}) {
         bed.write('$dir/Info.plist', _officialPlist);
-        bed.write('$dir/Frameworks/App.framework/App', 'ELF $buildFlavorMarker');
+        bed.write(
+            '$dir/Frameworks/App.framework/App', 'ELF $buildFlavorMarker');
         bed.writeBytes('$dir/Runner', runner);
         if (codeResources) {
           bed.write('$dir/_CodeSignature/CodeResources', '<plist/>');
@@ -365,11 +390,15 @@ void main() {
 
       ProcessResult scan(String dir, {bool marked = false}) =>
           bed.run('python3', [
-            'tool/check_app_artifacts.py', 'scan', '--official',
-            if (marked) '--unsigned-test-build', dir,
+            'tool/check_app_artifacts.py',
+            'scan',
+            '--official',
+            if (marked) '--unsigned-test-build',
+            dir,
           ]);
 
-      app('release/Runner.app', _macho(signed: true, entitlement: 'production'));
+      app('release/Runner.app',
+          _macho(signed: true, entitlement: 'production'));
       final release = scan('release/Runner.app');
       expect(release.exitCode, 0, reason: _out(release));
 
@@ -419,7 +448,9 @@ void main() {
       bed.write('fixture/config.txt',
           'DART_DEFINES=${base64.encode(utf8.encode('PERSONAL_CLIENT=true'))}');
       final scanned = bed.run('python3', [
-        'tool/check_app_artifacts.py', 'scan', 'fixture',
+        'tool/check_app_artifacts.py',
+        'scan',
+        'fixture',
       ]);
       expect(scanned.exitCode, isNot(0), reason: _out(scanned));
       expect(_out(scanned), contains('personal-define'));
@@ -443,8 +474,10 @@ void main() {
       ProcessResult scan(String dir, String code, {bool official = true}) {
         bed.write('$dir/lib/arm64-v8a/libapp.so', code);
         return bed.run('python3', [
-          'tool/check_app_artifacts.py', 'scan',
-          if (official) '--official', dir,
+          'tool/check_app_artifacts.py',
+          'scan',
+          if (official) '--official',
+          dir,
         ]);
       }
 
@@ -470,8 +503,7 @@ void main() {
   });
 
   group('release tools follow the build record', () {
-    test('TestFlight notes default to the native build, not the API epoch',
-        () {
+    test('TestFlight notes default to the native build, not the API epoch', () {
       final bed = _Bed(['set_whats_new.sh']);
       addTearDown(bed.dispose);
       bed.write('.last_build',
@@ -516,8 +548,8 @@ void main() {
       expect(_out(unchecked), contains('no secret values were checked'));
       expect(_out(unchecked), contains('ASC_KEY_ID'));
 
-      bed.write('$app/Frameworks/App.framework/App',
-          'ELF $buildFlavorMarker $value');
+      bed.write(
+          '$app/Frameworks/App.framework/App', 'ELF $buildFlavorMarker $value');
       bed.write('home/.meshmapper_release.env',
           'MESHMAPPER_SCAN_SECRETS_FILE=${bed.path}/values.txt\n');
       final leaked = bed.run('bash', ['upload_ios.sh', 'Runner.xcarchive']);
@@ -719,8 +751,8 @@ exit 9
         'build/app/outputs/bundle/release/app-release.aab',
         'build/ios/ipa/mesh_mapper.ipa',
       ]) {
-        final scanned = script.indexOf(RegExp(
-            'scan --official "?${RegExp.escape(output)}'));
+        final scanned = script
+            .indexOf(RegExp('scan --official "?${RegExp.escape(output)}'));
         final copied = script.indexOf('cp $output');
         expect(scanned, greaterThan(0), reason: output);
         expect(copied, greaterThan(scanned), reason: output);

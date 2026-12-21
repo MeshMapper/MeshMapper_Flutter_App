@@ -28,10 +28,14 @@ Position _pos({
 
 void main() {
   test('altitudeOrNull keeps the 0/0 rule', () {
-    expect(GpsService.altitudeOrNull(_pos(altitude: 0.0, altitudeAccuracy: 0.0)),
-        isNull, reason: 'the 0/0 pair is geolocator\'s "unknown"');
-    expect(GpsService.altitudeOrNull(_pos(altitude: 0.0, altitudeAccuracy: 6.0)),
-        0.0, reason: 'a real reading at sea level is kept');
+    expect(
+        GpsService.altitudeOrNull(_pos(altitude: 0.0, altitudeAccuracy: 0.0)),
+        isNull,
+        reason: 'the 0/0 pair is geolocator\'s "unknown"');
+    expect(
+        GpsService.altitudeOrNull(_pos(altitude: 0.0, altitudeAccuracy: 6.0)),
+        0.0,
+        reason: 'a real reading at sea level is kept');
     expect(GpsService.altitudeOrNull(_pos(altitude: 12.0)), 12.0);
   });
 
@@ -51,12 +55,14 @@ void main() {
     final seed = gps.lastPosition;
     expect(seed, isNotNull);
     expect(resolver.size, 1,
-        reason: 'the seed WAS handed to the resolver (not merely never stored)');
+        reason:
+            'the seed WAS handed to the resolver (not merely never stored)');
     expect(gps.fixAltitudeOf(seed!).isKnown, isFalse,
         reason: 'a simulated fix never carries a reference');
     await Future<void>.delayed(const Duration(milliseconds: 1200));
     expect(resolver.size, greaterThan(1),
-        reason: 'the simulator\'s later ticks are tracked too, not only the seed');
+        reason:
+            'the simulator\'s later ticks are tracked too, not only the seed');
     final after = resolver.generation;
     gps.dispose();
     expect(resolver.generation, after + 1, reason: 'dispose resets');

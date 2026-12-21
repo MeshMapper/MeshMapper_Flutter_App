@@ -3,7 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:clock/clock.dart';
-import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -414,7 +415,14 @@ void main() {
   test('iOS reports the distributor only on App Attest exchanges', () async {
     platform = AuthPlatform.ios;
     await restart();
-    for (final value in ['testflight', 'app_store', 'bad', 'error', 'slow', null]) {
+    for (final value in [
+      'testflight',
+      'app_store',
+      'bad',
+      'error',
+      'slow',
+      null
+    ]) {
       distribution = value;
       await require();
       time += 3600;
@@ -688,8 +696,11 @@ void main() {
       expect(exchanges, isEmpty);
       attestRefusal = null;
       final grant = await coordinator.verifyAgain();
-      expect(grant.provider,
-          target == AuthPlatform.ios ? AuthProvider.apple : AuthProvider.android);
+      expect(
+          grant.provider,
+          target == AuthPlatform.ios
+              ? AuthProvider.apple
+              : AuthProvider.android);
       expect(exchanges.map((x) => x['purpose']), ['enroll']);
       expect(coordinator.status, isNull);
       expect(coordinator.canConsent, false);
@@ -746,8 +757,8 @@ void main() {
       attestRefusal = 'unavailable';
       await expectLater(
           require(),
-          throwsA(isA<GrantFailure>().having((f) => f.status, 'status',
-              AuthStatus.verificationUnavailable)));
+          throwsA(isA<GrantFailure>().having(
+              (f) => f.status, 'status', AuthStatus.verificationUnavailable)));
       expect(coordinator.canConsent, false);
       expect(store.state!.pendingOperation, isNotNull);
       final alias = store.state!.requestKeyAlias;
@@ -1186,13 +1197,12 @@ void main() {
         operationId: mappingOperationId());
 
     final origin = ServerConfig.siteUrl;
-    Map<String, Object?> claims(http.Request request) => authJsonObject(
-        utf8.decode(authDecodeBase64Url(request.headers['dpop']!.split('.')[1])));
+    Map<String, Object?> claims(http.Request request) => authJsonObject(utf8
+        .decode(authDecodeBase64Url(request.headers['dpop']!.split('.')[1])));
     final grant = await require();
     for (final request in wire) {
       final proof = request.headers['dpop']!.split('.');
-      final header =
-          authJsonObject(utf8.decode(authDecodeBase64Url(proof[0])));
+      final header = authJsonObject(utf8.decode(authDecodeBase64Url(proof[0])));
       expect(request.url.origin, origin);
       expect(request.followRedirects, false);
       expect(request.headers['authorization'], 'DPoP ${grant.accessToken}');
@@ -1596,8 +1606,8 @@ void main() {
     expect(sent.length, 1);
     expect(queue.queueSize, 1);
     expect(
-        jsonDecode(Hive.box<String>('drive_batches_v1')
-            .get(api.driveOwner)!)['conflict'],
+        jsonDecode(Hive.box<String>('drive_batches_v1').get(api.driveOwner)!)[
+            'conflict'],
         true);
     // The exact bytes go out again under the same operation. A second
     // refusal means nothing was written for them, so the rows are freed.
@@ -1763,7 +1773,8 @@ void main() {
 
   Box<String> endedBox() => Hive.box<String>('drive_ended_v1');
 
-  test('only the rows of a possibly sent batch are kept back from a manual copy',
+  test(
+      'only the rows of a possibly sent batch are kept back from a manual copy',
       () async {
     final (api, queue, peer, wire) = await endedDrive();
     final held = <int>[];
@@ -1773,8 +1784,8 @@ void main() {
     wire.lose = 'request';
     await queue.forceUpload();
     expect(
-        jsonDecode(Hive.box<String>('drive_batches_v1').get(api.driveOwner)!)[
-            'sent'],
+        jsonDecode(
+            Hive.box<String>('drive_batches_v1').get(api.driveOwner)!)['sent'],
         isNotNull);
     await fixtureRx(queue, 33);
     // The drive ends with no answer. The batch that may have arrived stays
@@ -1833,8 +1844,8 @@ void main() {
     await queue.forceUpload();
     expect(wire.sent.length, 2);
     expect(
-        jsonDecode(Hive.box<String>('drive_batches_v1').get(api.driveOwner)!)[
-            'sent'],
+        jsonDecode(
+            Hive.box<String>('drive_batches_v1').get(api.driveOwner)!)['sent'],
         isNotNull);
   });
 
@@ -1914,8 +1925,8 @@ void main() {
     var saved = -1;
     api.onSessionError = (reason, message, {subReason}) async {
       // The handler runs inside the upload that was refused, as in the app.
-      saved = await queue.transferForDisconnect(files,
-          devicePublicKey: 'aa' * 32);
+      saved =
+          await queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32);
     };
     await fixtureRx(queue, 39);
     await fixtureRx(queue, 40);
@@ -1939,8 +1950,8 @@ void main() {
     final files = await manualFiles();
     var saved = -1;
     api.onSessionError = (reason, message, {subReason}) async {
-      saved = await queue.transferForDisconnect(files,
-          devicePublicKey: 'aa' * 32);
+      saved =
+          await queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32);
     };
     await fixtureRx(queue, 41);
     // The first request commits and its reply is lost. The retry meets a
@@ -1959,7 +1970,8 @@ void main() {
     expect(queue.heldRecordCount, 1);
   });
 
-  test('a session refusal of the retry a save makes itself still saves the rest',
+  test(
+      'a session refusal of the retry a save makes itself still saves the rest',
       () async {
     final (api, queue, peer, wire) = await endedDrive();
     final held = <int>[];
@@ -1999,8 +2011,7 @@ void main() {
     wire.posted = null;
     // The driver disconnects while the batch has no answer yet. The server
     // must not see the session end before it has answered the batch.
-    final release =
-        api.requestAuth(reason: 'disconnect', publicKey: 'aa' * 32);
+    final release = api.requestAuth(reason: 'disconnect', publicKey: 'aa' * 32);
     await pumpEventQueue();
     expect(peer.closed, isEmpty);
     hold.complete();
@@ -2065,14 +2076,12 @@ void main() {
     expect(endedBox().isEmpty, true);
     // Nothing from the ended session reached the open one: no expiry, no
     // transmit permission and no tags.
-    expect(
-        (
-          api.listeningOnly,
-          api.sessionExpiresAt,
-          api.reservations.issued,
-          api.reservations.low
-        ),
-        open);
+    expect((
+      api.listeningOnly,
+      api.sessionExpiresAt,
+      api.reservations.issued,
+      api.reservations.low
+    ), open);
     // It is neither asked about nor credited a second time.
     await queue.forceUpload();
     expect(wire.sent.length, 3);
@@ -2097,8 +2106,8 @@ void main() {
       await fixtureRx(queue, 111);
       wire.lose = 'request';
       await queue.forceUpload();
-      expect(await queue.transferForDisconnect(files,
-              devicePublicKey: 'aa' * 32),
+      expect(
+          await queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
           0);
       expect(queue.heldRecordCount, 1);
       wire.lose = null;
@@ -2209,11 +2218,12 @@ void main() {
         'saved': [for (final session in files.sessions) session.data],
         'journal': Hive.box<String>('drive_batches_v1').toMap(),
         'disk': {
-          for (final file in recordingsDir
-              .listSync(recursive: true)
-              .whereType<File>()
-              .toList()
-            ..sort((a, b) => a.path.compareTo(b.path)))
+          for (final file
+              in recordingsDir
+                  .listSync(recursive: true)
+                  .whereType<File>()
+                  .toList()
+                ..sort((a, b) => a.path.compareTo(b.path)))
             file.path: base64Encode(file.readAsBytesSync())
         },
       });
@@ -2221,8 +2231,14 @@ void main() {
   /// A drive that ends with one batch sent and unanswered, one row saved
   /// for a manual upload and one row still in the queue. [signed] saves
   /// into the recording store a phone uses.
-  Future<(ApiService, ApiQueueService, _BatchPeer, _Wire, OfflineSessionService)>
-      keptBatch({bool signed = false}) async {
+  Future<
+      (
+        ApiService,
+        ApiQueueService,
+        _BatchPeer,
+        _Wire,
+        OfflineSessionService
+      )> keptBatch({bool signed = false}) async {
     OfflineSessionService? disk;
     if (signed) {
       SharedPreferences.setMockInitialValues({});
@@ -2430,8 +2446,8 @@ void main() {
       };
       for (final answer in [
         http.Response('', 503),
-        http.Response(jsonEncode({'success': false, 'reason': 'rate_limited'}),
-            429,
+        http.Response(
+            jsonEncode({'success': false, 'reason': 'rate_limited'}), 429,
             headers: {'retry-after': '60'}),
         denial(AuthStatus.operationConflict),
         reply({'success': true}),
@@ -2467,7 +2483,8 @@ void main() {
     await fixtureRx(queue, 2);
     wire.lose = 'request';
     await queue.forceUpload();
-    expect(jsonDecode(wire.sent[0].$2)['data'].map((row) => row['type']).toSet(),
+    expect(
+        jsonDecode(wire.sent[0].$2)['data'].map((row) => row['type']).toSet(),
         {'RX', 'TX'});
     expect(await queue.transferForDisconnect(files, devicePublicKey: 'aa' * 32),
         0);
@@ -2557,8 +2574,8 @@ void main() {
     await fixtureRx(queue, 172);
     // Someone else connects this radio before the first owner saved.
     final other = 'f' * 64;
-    final box = await Hive.openBox<ApiQueueItem>('live_$other',
-        crashRecovery: false);
+    final box =
+        await Hive.openBox<ApiQueueItem>('live_$other', crashRecovery: false);
     await LiveQueueTransfers().bind(other, 'ZZZ-20261217-0099',
         {'devicePublicKey': 'aa' * 32}, box, files, () => true);
     // The row that was never sent is offered for a manual upload. The
@@ -2615,8 +2632,8 @@ void main() {
     // The driver is told nothing was cleared, and nothing was.
     expect(queue.pendingLiveRecordCount, 1);
     await queue.disconnectSnapshot();
-    expect(queue.testBox!.values.single.timestamp.millisecondsSinceEpoch,
-        52000);
+    expect(
+        queue.testBox!.values.single.timestamp.millisecondsSinceEpoch, 52000);
     queue.onBatchClear = null;
     await queue.clear();
     expect(queue.pendingLiveRecordCount, 0);
@@ -3557,9 +3574,7 @@ void main() {
           if (stale.contains(body['session_id'])) {
             return http.Response(
                 jsonEncode({'success': false, 'reason': 'proof_invalid'}), 403,
-                headers: {
-                  if (lateBy != null) 'date': dated(time + lateBy())
-                });
+                headers: {if (lateBy != null) 'date': dated(time + lateBy())});
           }
           return reply({
             'success': true,
@@ -4013,10 +4028,11 @@ void main() {
 
   for (final hold in [AuthStatus.updateRequired, AuthStatus.buildBlocked]) {
     for (final target in [AuthPlatform.android, AuthPlatform.ios]) {
-      test('a ${hold.name} outcome holds only the build it was given to '
+      test(
+          'a ${hold.name} outcome holds only the build it was given to '
           '(${target.name})', () async {
-        Matcher refused(AuthStatus status) => throwsA(isA<GrantFailure>()
-            .having((f) => f.status, 'status', status));
+        Matcher refused(AuthStatus status) => throwsA(
+            isA<GrantFailure>().having((f) => f.status, 'status', status));
         platform = target;
         await restart();
         // A mapping refusal on build A is kept across a restart of build A.
@@ -4026,7 +4042,8 @@ void main() {
         await restart();
         var asked = exchanges.length;
         await expectLater(require(), refused(hold));
-        expect(exchanges.length, asked, reason: 'the same build is not retried');
+        expect(exchanges.length, asked,
+            reason: 'the same build is not retried');
 
         // Build B: the next automatic request asks the Server, which
         // refuses again. That refusal holds build B, across a restart.
@@ -4058,8 +4075,8 @@ void main() {
     attestRefusal = 'unsupported';
     await expectLater(
         require(),
-        throwsA(isA<GrantFailure>().having(
-            (f) => f.status, 'status', AuthStatus.deviceUnsupported)));
+        throwsA(isA<GrantFailure>()
+            .having((f) => f.status, 'status', AuthStatus.deviceUnsupported)));
     final asked = methods.length;
     build = 'two';
     await restart();
@@ -4540,9 +4557,11 @@ void main() {
               : reply({'success': true}));
       final grant = await require();
       await expectLater(mapping.post('wardrive', {}), failed);
-      expect(coordinator.status, code == 503
-          ? AuthStatus.verificationUnavailable
-          : AuthStatus.rateLimited);
+      expect(
+          coordinator.status,
+          code == 503
+              ? AuthStatus.verificationUnavailable
+              : AuthStatus.rateLimited);
       expect(coordinator.retryAfter, isNotNull);
       time += 10;
       expect((await mapping.post('wardrive', {})).statusCode, 200);
@@ -4551,12 +4570,12 @@ void main() {
     });
   }
 
-  test('a delayed success cannot dismiss a newer outage or revocation', () async {
+  test('a delayed success cannot dismiss a newer outage or revocation',
+      () async {
     final grant = await require();
-    Future<void> outage() => coordinator.handleStatus(
-        AuthStatus.verificationUnavailable,
-        forGrant: grant,
-        retryAfter: const Duration(seconds: 5));
+    Future<void> outage() =>
+        coordinator.handleStatus(AuthStatus.verificationUnavailable,
+            forGrant: grant, retryAfter: const Duration(seconds: 5));
     await outage();
     time += 10;
     final late = coordinator.onMappingRecovery(grant)!;
@@ -4701,8 +4720,8 @@ void main() {
       platform = AuthPlatform.ios;
       distribution = source;
       await restart();
-      final app = await provider((_, __, ___, ____) async =>
-          denial(AuthStatus.updateRequired));
+      final app = await provider(
+          (_, __, ___, ____) async => denial(AuthStatus.updateRequired));
       app.installerStoreReader = () async => receipt;
       StoreLink? shown;
       app.verificationPrompt = (failure, allowOffline, link) async {
@@ -5134,8 +5153,7 @@ void main() {
 
   test('a session refusal that answers an upload saves its rows and says so',
       () async {
-    final app =
-        await openDrive(() async => denial(AuthStatus.sessionRevoked));
+    final app = await openDrive(() async => denial(AuthStatus.sessionRevoked));
     final queue = app.recordingQueue;
     // The handler runs inside the refused upload, as it does in the app.
     api.onSessionError = (reason, message, {subReason}) =>
@@ -5146,8 +5164,10 @@ void main() {
     expect(queue.queueSize, 0);
     expect(app.heldUploadCount, 0);
     final messages = [...app.errorLogEntries.map((entry) => entry.message)];
-    expect(messages,
-        contains('Saved 2 pending records in Settings > Data > Offline Sessions.'));
+    expect(
+        messages,
+        contains(
+            'Saved 2 pending records in Settings > Data > Offline Sessions.'));
     expect(messages, isNot(contains('Could not save pending uploads.')));
     expect(api.sessionId, isNull);
   });
@@ -5163,10 +5183,12 @@ void main() {
     expect(coordinator.status, AuthStatus.proofInvalid);
     expect(coordinator.clockOff, true);
     final messages = [...app.errorLogEntries.map((entry) => entry.message)];
-    expect(messages,
-        contains("Uploads paused. Check the phone's date and time."));
-    expect(messages,
-        isNot(contains('Uploads paused. Check upload access in Account settings.')));
+    expect(
+        messages, contains("Uploads paused. Check the phone's date and time."));
+    expect(
+        messages,
+        isNot(contains(
+            'Uploads paused. Check upload access in Account settings.')));
   });
 
   test('the app answers a refused drive proof with one fresh admission',
@@ -6208,7 +6230,8 @@ void main() {
       expect(sent.length, committed ? 3 : 2);
       expect(sent[1].$1, sent[0].$1);
       expect(sent[1].$2['coords']['timestamp'], time);
-      expect({...sent[1].$2}..remove('coords'), {...sent[0].$2}..remove('coords'));
+      expect(
+          {...sent[1].$2}..remove('coords'), {...sent[0].$2}..remove('coords'));
       if (committed) {
         expect(sent[2].$1, isNot(sent[0].$1));
         expect(sent[2].$2['recording'], sent[0].$2['recording']);
@@ -7116,8 +7139,8 @@ void main() {
     await tester.pumpWidget(ChangeNotifierProvider.value(
         value: app, child: const MaterialApp(home: AccountSettingsPage())));
     await tester.pumpAndSettle();
-    expect(find.textContaining("Check the phone's date and time"),
-        findsOneWidget);
+    expect(
+        find.textContaining("Check the phone's date and time"), findsOneWidget);
     expect(find.textContaining('Verification failed'), findsNothing);
     expect(find.text('Try again'), findsOneWidget);
   });

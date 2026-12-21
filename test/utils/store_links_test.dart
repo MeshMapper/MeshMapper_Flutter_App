@@ -47,7 +47,8 @@ void main() {
             'https://github.com/MeshMapper/MeshMapper_Project/releases/latest');
       });
 
-      test('Android installer $installer on a beta build opens the releases '
+      test(
+          'Android installer $installer on a beta build opens the releases '
           'page, where the newest pre-release is listed first', () {
         final link = StoreLinks.resolve(TargetPlatform.android, installer,
             isBetaBuild: true);

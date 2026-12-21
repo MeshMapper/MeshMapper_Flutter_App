@@ -36,7 +36,8 @@ class PendingPkce {
   bool acceptsUpload(String nonce, DateTime now) {
     authDecodeBase64Url(verifier, length: 32);
     authDecodeBase64Url(state, length: 32);
-    return nonce == state && !now.isBefore(createdAt) &&
+    return nonce == state &&
+        !now.isBefore(createdAt) &&
         now.isBefore(createdAt.add(const Duration(minutes: 10)));
   }
 
@@ -87,8 +88,7 @@ abstract class RepeaterPasswordStore {
 }
 
 /// Keychain (iOS) / Keystore-backed EncryptedSharedPreferences (Android).
-class SecureTokenStore
-    implements PortalTokenStore, RepeaterPasswordStore {
+class SecureTokenStore implements PortalTokenStore, RepeaterPasswordStore {
   // Kept per server (see [ServerConfig.scoped]): a sign-in on one server is
   // never read, sent or cleared while another is active.
   static String get tokenKey => ServerConfig.scoped('portal_app_token');
@@ -162,7 +162,8 @@ class SecureTokenStore
         aOptions: _androidOptions,
       );
     } catch (e) {
-      debugWarn('[ACCOUNT] Secure storage delete failed for "${redactedKeyForLog(key)}" '
+      debugWarn(
+          '[ACCOUNT] Secure storage delete failed for "${redactedKeyForLog(key)}" '
           '(${e.runtimeType})');
     }
   }
@@ -214,8 +215,7 @@ class SecureTokenStore
   static String redactedKeyForLog(String key) {
     if (!key.startsWith(repeaterPasswordPrefix)) return key;
     final material = key.substring(repeaterPasswordPrefix.length);
-    final shortened =
-        material.length > 8 ? material.substring(0, 8) : material;
+    final shortened = material.length > 8 ? material.substring(0, 8) : material;
     return '$repeaterPasswordPrefix$shortened';
   }
 
@@ -233,8 +233,7 @@ class SecureTokenStore
 }
 
 /// Test double. Also useful as a null-object on platforms with no keystore.
-class InMemoryTokenStore
-    implements PortalTokenStore, RepeaterPasswordStore {
+class InMemoryTokenStore implements PortalTokenStore, RepeaterPasswordStore {
   // Kept per server, like the real store: what one server's sign-in wrote
   // is not there while another server is active.
   final Map<String, String> _tokens = {};
@@ -276,7 +275,8 @@ class InMemoryTokenStore
       repeaterPasswords[_key(repeaterHex)];
 
   @override
-  Future<void> writeRepeaterPassword(String repeaterHex, String password) async =>
+  Future<void> writeRepeaterPassword(
+          String repeaterHex, String password) async =>
       repeaterPasswords[_key(repeaterHex)] = password;
 
   @override

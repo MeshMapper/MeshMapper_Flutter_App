@@ -162,10 +162,9 @@ void main() {
       );
     });
 
-    test('an older native build sending no deadline gets the quick answer',
-        () {
-      expect(lastCompanionAnswerWindow(null, now: now),
-          lastCompanionQuickAnswer);
+    test('an older native build sending no deadline gets the quick answer', () {
+      expect(
+          lastCompanionAnswerWindow(null, now: now), lastCompanionQuickAnswer);
     });
 
     test('always answers inside the native 25 second budget', () {

@@ -40,7 +40,8 @@ void main() {
       localSnr: 10.5,
       localRssi: -88,
       remoteSnr: 8.25,
-      pubkeyFull: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      pubkeyFull:
+          '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
       timestamp: 1757400002,
       externalAntenna: false,
     );

@@ -41,7 +41,8 @@ void main() {
     expect(back, prefs);
   });
 
-  test('any window from 1 to 365 is kept; missing or out of range falls back', () {
+  test('any window from 1 to 365 is kept; missing or out of range falls back',
+      () {
     expect(UserPreferences.fromJson({}).smartPingEnabled, isTrue);
     expect(UserPreferences.fromJson({}).smartPingDays, 14);
     expect(UserPreferences.fromJson({'smartPingDays': 9}).smartPingDays, 9);

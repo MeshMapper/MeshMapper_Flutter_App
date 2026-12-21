@@ -59,8 +59,7 @@ void main() {
 
   test('the listed sentences still exist (drop stale entries)', () {
     sentences.forEach((path, texts) {
-      final lines =
-          File(path).readAsLinesSync().map((l) => l.trim()).toList();
+      final lines = File(path).readAsLinesSync().map((l) => l.trim()).toList();
       for (final text in texts) {
         expect(lines, contains(text), reason: '$path no longer has: $text');
       }

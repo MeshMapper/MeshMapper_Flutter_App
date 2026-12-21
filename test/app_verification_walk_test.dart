@@ -250,8 +250,7 @@ void main() {
 
     test('a run can be limited to named stages, kept in walk order', () {
       expect(walk.selectStages(''), walk.stages);
-      expect(
-          walk.selectStages('late_retry,portal_logout').map((s) => s.id),
+      expect(walk.selectStages('late_retry,portal_logout').map((s) => s.id),
           ['portal_logout', 'late_retry']);
       expect(() => walk.selectStages('portal_logout,nonsense'),
           throwsArgumentError);
@@ -281,13 +280,17 @@ void main() {
     walk.Walk observer(walk.WalkView view, List<String> lines,
         {void Function(int seconds)? onTick}) {
       var clock = Duration.zero;
-      return walk.Walk(view, const Duration(minutes: 1), pause: (step) async {
-        clock += step;
-        onTick?.call(clock.inSeconds);
-      }, elapsed: () => clock, log: lines.add);
+      return walk.Walk(view, const Duration(minutes: 1),
+          pause: (step) async {
+            clock += step;
+            onTick?.call(clock.inSeconds);
+          },
+          elapsed: () => clock,
+          log: lines.add);
     }
 
-    test('a local deadline pauses TX despite the earlier server permission', () async {
+    test('a local deadline pauses TX despite the earlier server permission',
+        () async {
       final phone = _Phone();
       final result = await walk.outcomeOf(
           walk.stages.firstWhere((s) => s.id == 'tags_and_outage'),
@@ -498,8 +501,9 @@ void main() {
 
   group('how the owner is told to run it', () {
     final places = {
-      'the walk file':
-          _read('integration_test/app_verification_test.dart').split('\nimport ').first,
+      'the walk file': _read('integration_test/app_verification_test.dart')
+          .split('\nimport ')
+          .first,
       'DEVELOPMENT.md': _read('DEVELOPMENT.md'),
     };
 

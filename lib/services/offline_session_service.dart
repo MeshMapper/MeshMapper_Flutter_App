@@ -189,7 +189,8 @@ class OfflineSession {
       adverts += (data['processed_adverts'] as int?) ?? 0;
     }
     return [
-      if (coverage > 0 || adverts == 0) '$coverage ping${coverage == 1 ? '' : 's'}',
+      if (coverage > 0 || adverts == 0)
+        '$coverage ping${coverage == 1 ? '' : 's'}',
       if (adverts > 0) '$adverts advert${adverts == 1 ? '' : 's'}',
     ].join(' • ');
   }
@@ -903,16 +904,17 @@ class OfflineSessionService {
     OfflineSession? expected,
     Map<String, int>? placementCounts,
     int? tooFarRegion,
-  }) => _edit<void>((next) {
-    if (signed) throw const OfflineSessionChanged();
-    final index = _indexOfOwned(next, filename, expected: expected);
-    if (index == -1) return;
-    next[index] = next[index].copyWith(
-      uploaded: true,
-      placementCounts: placementCounts,
-      tooFarRegion: tooFarRegion,
-    );
-  }, retainOnFailure: true);
+  }) =>
+      _edit<void>((next) {
+        if (signed) throw const OfflineSessionChanged();
+        final index = _indexOfOwned(next, filename, expected: expected);
+        if (index == -1) return;
+        next[index] = next[index].copyWith(
+          uploaded: true,
+          placementCounts: placementCounts,
+          tooFarRegion: tooFarRegion,
+        );
+      }, retainOnFailure: true);
 
   Future<int?> removeProcessedPings(
     String filename,
@@ -920,53 +922,55 @@ class OfflineSessionService {
     OfflineSession? expected,
     Map<String, int>? placementCounts,
     int? tooFarRegion,
-  }) => _edit<int?>((next) {
-    if (signed) throw const OfflineSessionChanged();
-    final index = _indexOfOwned(next, filename, expected: expected);
-    if (index == -1) return null;
-    final session = next[index];
-    final pings = session.data['pings'] as List? ?? const [];
-    final completed = session.copyWith(
-      placementCounts: placementCounts,
-      tooFarRegion: tooFarRegion,
-    );
-    if (processedCount >= pings.length) {
-      next[index] = completed.copyWith(uploaded: true);
-      return 0;
-    }
-    final processed = pings.take(processedCount).whereType<Map>();
-    final remaining = pings.sublist(processedCount);
-    next[index] = completed.copyWith(
-      data: {
-        ...session.data,
-        'pings': remaining,
-        'ping_count': remaining.length,
-        'processed_coverage': (session.data['processed_coverage'] ?? 0) +
-            processed.where(OfflineSession._isCoverage).length,
-        'processed_adverts': (session.data['processed_adverts'] ?? 0) +
-            processed.where((row) => row['type'] == 'ADVERT').length,
-      },
-      pingCount: remaining.length,
-    );
-    return remaining.length;
-  }, retainOnFailure: true);
+  }) =>
+      _edit<int?>((next) {
+        if (signed) throw const OfflineSessionChanged();
+        final index = _indexOfOwned(next, filename, expected: expected);
+        if (index == -1) return null;
+        final session = next[index];
+        final pings = session.data['pings'] as List? ?? const [];
+        final completed = session.copyWith(
+          placementCounts: placementCounts,
+          tooFarRegion: tooFarRegion,
+        );
+        if (processedCount >= pings.length) {
+          next[index] = completed.copyWith(uploaded: true);
+          return 0;
+        }
+        final processed = pings.take(processedCount).whereType<Map>();
+        final remaining = pings.sublist(processedCount);
+        next[index] = completed.copyWith(
+          data: {
+            ...session.data,
+            'pings': remaining,
+            'ping_count': remaining.length,
+            'processed_coverage': (session.data['processed_coverage'] ?? 0) +
+                processed.where(OfflineSession._isCoverage).length,
+            'processed_adverts': (session.data['processed_adverts'] ?? 0) +
+                processed.where((row) => row['type'] == 'ADVERT').length,
+          },
+          pingCount: remaining.length,
+        );
+        return remaining.length;
+      }, retainOnFailure: true);
 
   /// Persist the actual upload order before acknowledging any prefix.
   Future<OfflineSession?> replacePings(
     String filename,
     List<Map<String, dynamic>> pings, {
     OfflineSession? expected,
-  }) => _edit<OfflineSession?>((next) {
-    if (signed) throw const OfflineSessionChanged();
-    final index = _indexOfOwned(next, filename, expected: expected);
-    if (index == -1) return null;
-    final session = next[index];
-    next[index] = session.copyWith(
-      data: {...session.data, 'pings': pings, 'ping_count': pings.length},
-      pingCount: pings.length,
-    );
-    return next[index];
-  });
+  }) =>
+      _edit<OfflineSession?>((next) {
+        if (signed) throw const OfflineSessionChanged();
+        final index = _indexOfOwned(next, filename, expected: expected);
+        if (index == -1) return null;
+        final session = next[index];
+        next[index] = session.copyWith(
+          data: {...session.data, 'pings': pings, 'ping_count': pings.length},
+          pingCount: pings.length,
+        );
+        return next[index];
+      });
 
   int _indexOfOwned(List<OfflineSession> sessions, String filename,
       {OfflineSession? expected}) {
@@ -975,7 +979,8 @@ class OfflineSessionService {
     // Each edit publishes a new immutable session object. Check inside the
     // serialized edit so a queued write cannot reuse a stale filename.
     if (expected != null &&
-        (index < 0 || isRecording(filename) ||
+        (index < 0 ||
+            isRecording(filename) ||
             !identical(sessions[index], expected))) {
       throw const OfflineSessionChanged();
     }

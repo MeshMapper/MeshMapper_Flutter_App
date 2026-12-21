@@ -35,8 +35,7 @@ class _ServerSettingsCardState extends State<ServerSettingsCard> {
   Future<void> _save(AppStateProvider appState) async {
     FocusScope.of(context).unfocus();
     setState(() => _busy = true);
-    final error = await appState
-        .setServer(ServerSettings(dev: _dev));
+    final error = await appState.setServer(ServerSettings(dev: _dev));
     if (!mounted) return;
     setState(() {
       _busy = false;
@@ -108,9 +107,8 @@ class _ServerSettingsCardState extends State<ServerSettingsCard> {
           icon: _testResult!.startsWith('Working')
               ? Icons.check_circle
               : Icons.error_outline,
-          color: _testResult!.startsWith('Working')
-              ? Colors.green
-              : Colors.orange,
+          color:
+              _testResult!.startsWith('Working') ? Colors.green : Colors.orange,
           text: _testResult!,
         ),
       if (blocked != null && switching)

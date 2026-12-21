@@ -169,7 +169,8 @@ PingService _build(
     )..checkRecentCoverage = (lat, lon, kind) => RecentCoverage.clear;
 
 void main() {
-  testWidgets('a user stop keeps the 25 m anchor, so a restart in place is held',
+  testWidgets(
+      'a user stop keeps the 25 m anchor, so a restart in place is held',
       (tester) async {
     final gps = _FakeGps()..position = _pos();
     final conn = _FakeConnection();
@@ -196,7 +197,8 @@ void main() {
     await ping.enableAutoPing(passiveMode: true);
     await tester.pump(const Duration(seconds: 8));
     expect(conn.discoveryTransmits, 2,
-        reason: 'moving past the minimum distance still opens with a discovery');
+        reason:
+            'moving past the minimum distance still opens with a discovery');
 
     await ping.forceDisableAutoPing();
     discoveryWindow.stop();

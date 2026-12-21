@@ -156,8 +156,8 @@ void main() {
     });
 
     test('no box writes nothing', () async {
-      expect(await NoiseFloorCheckpoint().write(null, session('s', t0)),
-          isFalse);
+      expect(
+          await NoiseFloorCheckpoint().write(null, session('s', t0)), isFalse);
     });
   });
 

@@ -24,7 +24,15 @@ class _StatsRadio extends FakeCompanionTransport {
           StatsTypes.radio,
           (-110) & 0xFF,
           ((-110) >> 8) & 0xFF,
-          0, 0, 0, 0, 0, 0, 0, 0, 0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
         ]);
       }
     }
@@ -89,8 +97,7 @@ void main() {
       final radio = FakeCompanionTransport();
       final connection = MeshCoreConnection(transport: radio);
       final f = connection.setChannel(3, '#wardriving', key());
-      final expectation =
-          expectLater(f, throwsA(isA<CommandErrorException>()));
+      final expectation = expectLater(f, throwsA(isA<CommandErrorException>()));
       await radio.settle();
       radio.emit([ResponseCodes.err, ErrorCodes.notFound]);
       await expectation;

@@ -118,8 +118,7 @@ void main() {
       expect(find.textContaining('pts'), findsNothing);
     });
 
-    testWidgets('the connected radio gets the green link icon',
-        (tester) async {
+    testWidgets('the connected radio gets the green link icon', (tester) async {
       await tester.pumpWidget(host(CompanionTile(
         companion:
             LinkedPubkey(pubkey: 'B' * 64, label: '', name: 'X', points: 0),

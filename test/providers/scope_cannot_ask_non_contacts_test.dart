@@ -9,13 +9,11 @@ import 'package:mesh_mapper/providers/app_state_provider.dart';
 void main() {
   test('the first flip on a connection should log', () {
     expect(
-        shouldLogScopeContactsFull(alreadyLoggedThisConnection: false),
-        isTrue);
+        shouldLogScopeContactsFull(alreadyLoggedThisConnection: false), isTrue);
   });
 
   test('a later flip on the same connection should not log again', () {
     expect(
-        shouldLogScopeContactsFull(alreadyLoggedThisConnection: true),
-        isFalse);
+        shouldLogScopeContactsFull(alreadyLoggedThisConnection: true), isFalse);
   });
 }

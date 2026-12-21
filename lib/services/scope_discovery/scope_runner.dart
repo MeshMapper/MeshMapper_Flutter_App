@@ -207,8 +207,7 @@ class ScopeRunner {
     required DateTime hardStop,
     required int Function() refreshDays,
     required String Function() deviceKey,
-    required ({bool onList, int? checkedAt}) Function(String keyHex)
-        serverInfo,
+    required ({bool onList, int? checkedAt}) Function(String keyHex) serverInfo,
     required ScopeQueryCache cache,
     required ScopeHourlyBudget budget,
     required Future<bool> Function(ScopeAnswer, ScopePersistContext) enqueue,
@@ -406,8 +405,8 @@ class ScopeRunner {
     for (final record in List.of(_pendingRestores)) {
       if (_cancel.isCancelled) return false;
       if (await lease.restore(record)) {
-        _pendingRestores.removeWhere(
-            (r) => _sameBytes(r.publicKey, record.publicKey));
+        _pendingRestores
+            .removeWhere((r) => _sameBytes(r.publicKey, record.publicKey));
       }
     }
     if (_cancel.isCancelled) return false;

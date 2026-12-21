@@ -122,7 +122,8 @@ void main() async {
   }
 
   runApp(MeshMapperApp(
-      initialThemeMode: initialThemeMode, initialServerSettings: serverSettings));
+      initialThemeMode: initialThemeMode,
+      initialServerSettings: serverSettings));
 }
 
 /// Keep the normal app, including its map and account services, inactive while
@@ -365,7 +366,8 @@ class _ThemedAppState extends State<_ThemedApp> {
           final overlay = navigator?.overlay;
           if (navigator == null || overlay == null || !mounted) return null;
           return showVerificationDialog(overlay.context, failure,
-              allowOffline: allowOffline, update: update,
+              allowOffline: allowOffline,
+              update: update,
               clockOff: appState.grants?.clockOff ?? false,
               account: () => navigator.push(MaterialPageRoute<void>(
                   builder: (_) => const AccountSettingsPage())));

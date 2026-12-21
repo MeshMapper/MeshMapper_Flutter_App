@@ -89,8 +89,18 @@ class _FakeConnection implements MeshCoreConnection {
   final List<String> events = [];
   final DateTime t0;
   List<({int keyFill, int type, bool own, int rssi})> replies = [
-    (keyFill: 0x11, type: DiscoveryConstants.nodeTypeRepeater, own: true, rssi: -70),
-    (keyFill: 0x22, type: DiscoveryConstants.nodeTypeRepeater, own: true, rssi: -80),
+    (
+      keyFill: 0x11,
+      type: DiscoveryConstants.nodeTypeRepeater,
+      own: true,
+      rssi: -70
+    ),
+    (
+      keyFill: 0x22,
+      type: DiscoveryConstants.nodeTypeRepeater,
+      own: true,
+      rssi: -80
+    ),
   ];
   Duration replyDelay = const Duration(milliseconds: 300);
 
@@ -274,9 +284,7 @@ class _Lease implements ScopeLeaseHandle {
     radio.asks.add((key: key, answerWait: answerWait, at: clock.now()));
     final auto = radio.autoLease;
     final phase = radio._leasePhase = Completer<void>();
-    final leaseDone = auto == null
-        ? phase.future
-        : Future<void>.delayed(auto);
+    final leaseDone = auto == null ? phase.future : Future<void>.delayed(auto);
     if (!await _until(leaseDone)) {
       radio.leaseHeld = false;
       return const ScopeAborted();
@@ -337,7 +345,8 @@ class _Scenario {
       ..getSessionId = (() => 'OTT-20260926-0001')
       ..reserveTag = ((_, __) async => const IssuedTag(1, 'MM:2YVNPAr5OIw'))
       ..onAutoPingScheduled = (ms, reason) {
-        conn.events.add('sched$ms@${clock.now().difference(t0).inMilliseconds}');
+        conn.events
+            .add('sched$ms@${clock.now().difference(t0).inMilliseconds}');
         onScheduled?.call(ms, reason);
       };
     if (smartPing) ping.checkRecentCoverage = (_, __, ___) => coverage;
@@ -434,13 +443,11 @@ void main() {
           ['disc@0', 'disc@37000', 'disc@74000', 'disc@111000']);
       expect(_timeline(withRunner: true), today);
       // A runner that holds every lease for 3 s changes nothing either.
-      expect(
-          _timeline(withRunner: true, holdLease: const Duration(seconds: 3)),
+      expect(_timeline(withRunner: true, holdLease: const Duration(seconds: 3)),
           today);
     });
 
-    test('Hybrid: identical with and without a runner, TX sent or skipped',
-        () {
+    test('Hybrid: identical with and without a runner, TX sent or skipped', () {
       for (final interval in [15000, 30000]) {
         for (final skipped in [false, true]) {
           final today = _timeline(
@@ -448,8 +455,9 @@ void main() {
               hybrid: true,
               intervalMs: interval,
               txSkipped: skipped);
-          expect(today.where((e) => e.startsWith('disc@')).length,
-              greaterThan(2), reason: today.join(' '));
+          expect(
+              today.where((e) => e.startsWith('disc@')).length, greaterThan(2),
+              reason: today.join(' '));
           expect(
               _timeline(
                   withRunner: true,
@@ -557,17 +565,31 @@ void main() {
       fakeAsync((async) {
         final s = _Scenario(async);
         s.conn.replies = [
-          (keyFill: 0x11, type: DiscoveryConstants.nodeTypeRoom, own: true, rssi: -50),
-          (keyFill: 0x22, type: DiscoveryConstants.nodeTypeRepeater, own: false, rssi: -60),
-          (keyFill: 0x33, type: DiscoveryConstants.nodeTypeRepeater, own: true, rssi: -70),
+          (
+            keyFill: 0x11,
+            type: DiscoveryConstants.nodeTypeRoom,
+            own: true,
+            rssi: -50
+          ),
+          (
+            keyFill: 0x22,
+            type: DiscoveryConstants.nodeTypeRepeater,
+            own: false,
+            rssi: -60
+          ),
+          (
+            keyFill: 0x33,
+            type: DiscoveryConstants.nodeTypeRepeater,
+            own: true,
+            rssi: -70
+          ),
         ];
         s.ping.enableAutoPing(passiveMode: true);
         async.elapse(const Duration(seconds: 20));
         expect(s.radio.asks.map((a) => a.key.substring(0, 2)), ['22', '33']);
         expect(s.radio.asks[0].answerWait, isNull,
             reason: 'another phone\'s discovery: no reply time');
-        expect(s.radio.asks[1].answerWait,
-            const Duration(milliseconds: 2300));
+        expect(s.radio.asks[1].answerWait, const Duration(milliseconds: 2300));
         s.ping.forceDisableAutoPing();
         async.flushMicrotasks();
       });
@@ -620,7 +642,12 @@ void main() {
       fakeAsync((async) {
         final s = _Scenario(async);
         s.conn.replies = [
-          (keyFill: 0x11, type: DiscoveryConstants.nodeTypeRepeater, own: true, rssi: -70),
+          (
+            keyFill: 0x11,
+            type: DiscoveryConstants.nodeTypeRepeater,
+            own: true,
+            rssi: -70
+          ),
         ];
         // A 5 s discovery reply gives a 7 s answer wait; a 23 s lease puts
         // that wait across the TX leg at 32 s.
@@ -674,8 +701,8 @@ void main() {
     stopsAtOnce('force disable', (s) => s.ping.forceDisableAutoPing());
     // The provider's events reach PingService through this (see
     // scope_lifecycle_test.dart for the events themselves).
-    stopsAtOnce('cancelScopeRunner',
-        (s) => s.ping.cancelScopeRunner('offline switch'));
+    stopsAtOnce(
+        'cancelScopeRunner', (s) => s.ping.cancelScopeRunner('offline switch'));
     stopsAtOnce('dispose', (s) => s.ping.dispose());
   });
 
@@ -691,11 +718,11 @@ void main() {
     /// and starts R1 at 7 s (hard stop 37 s); the 37 s attempt finds the
     /// square covered and banks. With [release], the bank is let go into a
     /// clear square from the deferral instant.
-    ({_Scenario s, List<String> log, List<String> atWrite})
-        passiveDeferredAt37(FakeAsync async,
-            {required bool release,
-            Duration? autoLease,
-            Completer<ScopeRequestOutcome>? lateAnswer}) {
+    ({_Scenario s, List<String> log, List<String> atWrite}) passiveDeferredAt37(
+        FakeAsync async,
+        {required bool release,
+        Duration? autoLease,
+        Completer<ScopeRequestOutcome>? lateAnswer}) {
       final log = lease_support.captureScopeLog();
       final s = _Scenario(async, smartPing: true);
       s.radio.autoLease = autoLease;
@@ -708,7 +735,8 @@ void main() {
       };
       s.onScheduled = (ms, reason) {
         if (reason != PingService.skipReasonRecentlyCovered) return;
-        atWrite.add('deferred@${s.ms()}:cancelled=${s.tokens.first.isCancelled}');
+        atWrite
+            .add('deferred@${s.ms()}:cancelled=${s.tokens.first.isCancelled}');
         if (!release) return;
         scheduleMicrotask(() {
           s.coverage = RecentCoverage.clear;
@@ -725,7 +753,8 @@ void main() {
       return (s: s, log: log, atWrite: atWrite);
     }
 
-    test('a banked discovery released while the runner waits for an answer '
+    test(
+        'a banked discovery released while the runner waits for an answer '
         'cancels it before the write, and its late answer is ignored', () {
       fakeAsync((async) {
         final late = Completer<ScopeRequestOutcome>();
@@ -742,15 +771,14 @@ void main() {
           'released=true',
           startsWith('37000:cancelled=true'),
         ]);
-        expect(
-            t.log.where((l) => l.contains('Runner stopped: next discovery')),
+        expect(t.log.where((l) => l.contains('Runner stopped: next discovery')),
             hasLength(1));
         expect(t.log.where((l) => l.contains('Runner stopped: hard stop')),
             isEmpty);
         // The answer lands after the cancel: the runner drops it.
         final loggedBefore = s.logged.length;
-        late.complete(ScopeAnswered(
-            Uint8List.fromList([0, 0, 0, 0, 0x41]), clock.now()));
+        late.complete(
+            ScopeAnswered(Uint8List.fromList([0, 0, 0, 0, 0x41]), clock.now()));
         s.radio.lateAnswer = null;
         async.flushMicrotasks();
         expect(s.enqueued, 0);
@@ -760,7 +788,8 @@ void main() {
       }, initialTime: DateTime(2026, 9, 26, 10));
     });
 
-    test('the same release while the runner holds the lease: the discovery '
+    test(
+        'the same release while the runner holds the lease: the discovery '
         'goes out once the lease is gone, and R1 writes nothing more', () {
       fakeAsync((async) {
         final t = passiveDeferredAt37(async, release: true);
@@ -783,7 +812,8 @@ void main() {
       }, initialTime: DateTime(2026, 9, 26, 10));
     });
 
-    test('a deferred discovery does not cancel the runner, which ends at its '
+    test(
+        'a deferred discovery does not cancel the runner, which ends at its '
         'own hard stop, and starts no new runner', () {
       fakeAsync((async) {
         // R1 holds the radio through the deferral.
@@ -796,8 +826,7 @@ void main() {
         expect(s.ping.isScopeRunnerActive, isFalse);
         expect(t.log.where((l) => l.contains('Runner stopped: hard stop')),
             hasLength(1));
-        expect(
-            t.log.where((l) => l.contains('Runner stopped: next discovery')),
+        expect(t.log.where((l) => l.contains('Runner stopped: next discovery')),
             isEmpty);
         // Still covered: the 67 s attempt defers too. No window, no runner.
         async.elapse(const Duration(seconds: 33));
@@ -813,9 +842,11 @@ void main() {
     // the same order the release takes (cancel the runner, then write the
     // discovery) on a real connection, with the discovery already queued
     // behind a held lease.
-    test('on a real connection, a discovery queued behind a lease goes out '
+    test(
+        'on a real connection, a discovery queued behind a lease goes out '
         'as soon as the cancel releases it, and no scope frame follows', () {
-      lease_support.onScopeClock(lease_support.ScopeRadio.new, (async, radio, conn) {
+      lease_support.onScopeClock(lease_support.ScopeRadio.new,
+          (async, radio, conn) {
         final cancel = ScopeCancelToken();
         final lease = lease_support.grant(async, conn, cancel: cancel)!;
         final granted = clock.now();
@@ -838,7 +869,8 @@ void main() {
         // The cancelled lease writes nothing more.
         ScopeRequestOutcome? outcome;
         lease
-            .requestScopes(lease_support.scopeKey(0xAB), Uint8List.fromList([1, 0]),
+            .requestScopes(
+                lease_support.scopeKey(0xAB), Uint8List.fromList([1, 0]),
                 answerWait: const Duration(seconds: 3),
                 notAfter: clock.now().add(const Duration(seconds: 30)))
             .then((o) => outcome = o);
@@ -850,7 +882,8 @@ void main() {
       });
     });
 
-    test('Hybrid with the TX leg deferred: the hard stop still lands before '
+    test(
+        'Hybrid with the TX leg deferred: the hard stop still lands before '
         'the next discovery goes out', () {
       for (final interval in [15000, 30000]) {
         fakeAsync((async) {
@@ -884,8 +917,8 @@ void main() {
           final earliest = s.built.single.earliest!;
           expect(hardStop.isAfter(earliest), isFalse,
               reason: 'interval $interval');
-          async.elapse(earliest.difference(clock.now()) +
-              const Duration(seconds: 1));
+          async.elapse(
+              earliest.difference(clock.now()) + const Duration(seconds: 1));
           expect(txDeferred, 1, reason: 'interval $interval');
           expect(s.conn.events.where((e) => e.startsWith('tx@')), isEmpty);
           final earliestMs = earliest.difference(s.t0).inMilliseconds;
@@ -896,8 +929,7 @@ void main() {
               reason: 'interval $interval');
           expect(log.where((l) => l.contains('Runner stopped: hard stop')),
               hasLength(1));
-          expect(
-              log.where((l) => l.contains('Runner stopped: next discovery')),
+          expect(log.where((l) => l.contains('Runner stopped: next discovery')),
               isEmpty,
               reason: 'the hard stop, not the send, ended R1');
           s.ping.forceDisableAutoPing();

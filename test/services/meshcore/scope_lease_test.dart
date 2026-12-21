@@ -878,8 +878,7 @@ void main() {
       });
       expect(
           lines
-              .where((l) =>
-                  l.contains('[SCOPES]') && l.contains('out of step'))
+              .where((l) => l.contains('[SCOPES]') && l.contains('out of step'))
               .length,
           1);
       // A new connection object starts in step.
@@ -899,8 +898,8 @@ void main() {
           ask(async, second);
           // The old lookup's CONTACT (zero hop at the time), though the
           // radio's route is now 0xFF: the lease would skip the borrow.
-          radio.emit(contactFrame(
-              scopeContactPayload(pubkey: key, outPathLen: 0, outPath: const [])));
+          radio.emit(contactFrame(scopeContactPayload(
+              pubkey: key, outPathLen: 0, outPath: const [])));
           async.flushMicrotasks();
           radio.emit(contactFrame(scopeContactPayload(
               pubkey: key, outPathLen: 0xFF, outPath: const [])));

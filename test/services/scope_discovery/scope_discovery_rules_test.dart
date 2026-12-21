@@ -60,7 +60,9 @@ void main() {
       expect(due, isTrue);
     });
 
-    test('not on the server list at all: Rule 1 true regardless of serverCheckedAt', () {
+    test(
+        'not on the server list at all: Rule 1 true regardless of serverCheckedAt',
+        () {
       final due = isScopeQueryDue(
         onServerList: false,
         serverCheckedAt: now - 10,
@@ -96,7 +98,8 @@ void main() {
       expect(due, isFalse);
     });
 
-    test('a non-answer leaves no phone entry, so it is due again at once '
+    test(
+        'a non-answer leaves no phone entry, so it is due again at once '
         '(so long as the server rule also agrees)', () {
       final due = isScopeQueryDue(
         onServerList: false,
@@ -193,7 +196,8 @@ void main() {
       expect(restored[keyA]?.answeredAt, now);
     });
 
-    test('operator[] and recordAnswer normalize the key (lower case, prefix)', () {
+    test('operator[] and recordAnswer normalize the key (lower case, prefix)',
+        () {
       final cache = ScopeQueryCache.fromJson(null);
       cache.recordAnswer(keyA.toLowerCase(), now);
       expect(cache[keyA]?.answeredAt, now);
@@ -257,12 +261,15 @@ void main() {
         final key = i.toRadixString(16).padLeft(64, '0').toUpperCase();
         cache.recordAnswer(key, now - i);
       }
-      final oldestKey =
-          ScopeQueryCache.maxEntries.toRadixString(16).padLeft(64, '0').toUpperCase();
+      final oldestKey = ScopeQueryCache.maxEntries
+          .toRadixString(16)
+          .padLeft(64, '0')
+          .toUpperCase();
       expect(cache[oldestKey], isNotNull);
       cache.prune(nowSec: now, refreshDays: 36500); // interval keeps all
       expect(cache.toJson().length, ScopeQueryCache.maxEntries);
-      expect(cache[oldestKey], isNull, reason: 'the single oldest answer is evicted');
+      expect(cache[oldestKey], isNull,
+          reason: 'the single oldest answer is evicted');
     });
 
     test('a repeater that has never missed has no hold', () {
@@ -286,7 +293,8 @@ void main() {
       }
     });
 
-    test('after a miss, a retry needs a stronger signal until 30 minutes '
+    test(
+        'after a miss, a retry needs a stronger signal until 30 minutes '
         'have passed', () {
       final cache = ScopeQueryCache.fromJson(null);
       cache.recordNoAnswer(keyA, now, rssi: -100);
@@ -311,18 +319,20 @@ void main() {
           isFalse);
     });
 
-    test('no signal rule without a miss RSSI, a hold, or after an answer',
-        () {
+    test('no signal rule without a miss RSSI, a hold, or after an answer', () {
       final cache = ScopeQueryCache.fromJson(null);
-      expect(cache.awaitingStrongerSignal(keyA, nowSec: now, rssi: -100),
-          isFalse, reason: 'never missed');
+      expect(
+          cache.awaitingStrongerSignal(keyA, nowSec: now, rssi: -100), isFalse,
+          reason: 'never missed');
       cache.recordNoAnswer(keyA, now);
       expect(cache.awaitingStrongerSignal(keyA, nowSec: now + 60, rssi: -100),
-          isFalse, reason: 'the miss carried no RSSI');
+          isFalse,
+          reason: 'the miss carried no RSSI');
       cache.recordNoAnswer(keyA, now, rssi: -100);
       cache.clearHold(keyA);
       expect(cache.awaitingStrongerSignal(keyA, nowSec: now + 60, rssi: -100),
-          isFalse, reason: 'an answer cleared the hold');
+          isFalse,
+          reason: 'an answer cleared the hold');
     });
 
     test('an answer clears the hold and resets the miss count', () {
@@ -353,7 +363,8 @@ void main() {
       expect(reloaded.heldUntil(keyA), isNull);
     });
 
-    test('clearHold clears an existing hold without touching the answer '
+    test(
+        'clearHold clears an existing hold without touching the answer '
         'stamp', () {
       final cache = ScopeQueryCache.fromJson(null);
       cache.recordNoAnswer(keyA, now);
@@ -367,7 +378,8 @@ void main() {
       expect(cache[keyA], isNull);
     });
 
-    test('clearHold resets the miss count too: the next miss is the first '
+    test(
+        'clearHold resets the miss count too: the next miss is the first '
         'step again', () {
       final cache = ScopeQueryCache.fromJson(null);
       cache.recordNoAnswer(keyA, now);
@@ -415,7 +427,8 @@ void main() {
       expect(budget.tryConsume(keyA, now + 3600), isTrue);
     });
 
-    test('the same device is still capped under a new session id '
+    test(
+        'the same device is still capped under a new session id '
         '(deviceKey is the radio key, not the session)', () {
       final budget = ScopeHourlyBudget(save: noopSave);
       for (var i = 0; i < 60; i++) {
@@ -442,7 +455,8 @@ void main() {
       expect(budget.tryConsume(keyA, now), isFalse);
     });
 
-    test('tryConsume reserves synchronously and never waits on a stalled '
+    test(
+        'tryConsume reserves synchronously and never waits on a stalled '
         'persistReservation write', () {
       final release = Completer<void>();
       final stalled = ScopeHourlyBudget(save: (json) async {
@@ -452,7 +466,9 @@ void main() {
       expect(stalled.tryConsume(keyA, now), isTrue);
       var finished = false;
       // ignore: unawaited_futures
-      stalled.persistReservation(keyA, now ~/ 3600).then((_) => finished = true);
+      stalled
+          .persistReservation(keyA, now ~/ 3600)
+          .then((_) => finished = true);
       // The reservation itself is immediate: a second, different bucket can
       // be consumed right away without waiting on the hung save.
       expect(stalled.tryConsume(keyB, now), isTrue);
@@ -460,7 +476,8 @@ void main() {
       release.complete();
     });
 
-    test('a failed reservation write drops the answer but keeps the count', () async {
+    test('a failed reservation write drops the answer but keeps the count',
+        () async {
       final budget = ScopeHourlyBudget(save: (json) async {
         throw Exception('disk full');
       });
@@ -475,7 +492,8 @@ void main() {
       expect(budget.tryConsume(keyA, now), isFalse);
     });
 
-    test('a restart in the same device-hour (persist, reload) still '
+    test(
+        'a restart in the same device-hour (persist, reload) still '
         'refuses the 61st', () async {
       Map<String, dynamic>? stored;
       final budget = ScopeHourlyBudget(save: (json) async {
@@ -491,7 +509,8 @@ void main() {
       expect(reloaded.tryConsume(keyA, now), isFalse);
     });
 
-    test('a restart between a persisted reservation and its enqueue leaves '
+    test(
+        'a restart between a persisted reservation and its enqueue leaves '
         '59 for that hour', () async {
       Map<String, dynamic>? stored;
       final budget = ScopeHourlyBudget(save: (json) async {
@@ -510,7 +529,8 @@ void main() {
       expect(succeeded, 59);
     });
 
-    test('two answers persisting at once both land (serialized writes)', () async {
+    test('two answers persisting at once both land (serialized writes)',
+        () async {
       final release1 = Completer<void>();
       final firstSaveStarted = Completer<void>();
       final snapshots = <Map<String, dynamic>>[];
@@ -568,7 +588,8 @@ void main() {
       expect(snapshots[1]['$keyB|${now ~/ 3600}'], 1);
     });
 
-    test('two overlapping reservations for the same bucket: it survives '
+    test(
+        'two overlapping reservations for the same bucket: it survives '
         'until BOTH complete, not just the first', () async {
       const hour10 = 10;
       const hour13 = 13;
@@ -616,7 +637,8 @@ void main() {
           reason: 'hour10 finished (both saves) and is now old enough to drop');
     });
 
-    test('an answer consumed at 10:59:59 whose persistence finishes at '
+    test(
+        'an answer consumed at 10:59:59 whose persistence finishes at '
         '11:00:01 keeps the 10:00 bucket until it completes', () async {
       const hour10 = 10;
       const hour13 = 13;
@@ -651,7 +673,8 @@ void main() {
           reason: 'hour10 finished and is now old enough to drop');
     });
 
-    test('fromJson tolerates junk: non-map root, malformed bucket key, '
+    test(
+        'fromJson tolerates junk: non-map root, malformed bucket key, '
         'non-numeric count', () {
       final budget = ScopeHourlyBudget.fromJson({
         'no-pipe-here': 5,

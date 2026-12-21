@@ -45,8 +45,10 @@ Future<void> showRepeaterAdminSheet(
     return;
   }
   if (session == null) {
-    AppToast.error(context,
-        appState.repeaterAdminBlockReason ?? 'Cannot manage this repeater right now');
+    AppToast.error(
+        context,
+        appState.repeaterAdminBlockReason ??
+            'Cannot manage this repeater right now');
     return;
   }
   final remembered = await appState.readRepeaterPassword(target.hexId);
@@ -303,7 +305,10 @@ class _RepeaterAdminBodyState extends State<_RepeaterAdminBody> {
             'Logged in as admin',
             Theme.of(context).colorScheme.primary
           ),
-        RepeaterAdminState.guest => ('Logged in as guest', const Color(0xFFD97706)),
+        RepeaterAdminState.guest => (
+            'Logged in as guest',
+            const Color(0xFFD97706)
+          ),
         RepeaterAdminState.failed => (
             'Login failed',
             Theme.of(context).colorScheme.error
@@ -410,8 +415,8 @@ class _RepeaterAdminBodyState extends State<_RepeaterAdminBody> {
               if (!session.isLoggedIn && session.route != null)
                 TextButton(
                   onPressed: session.busy ? null : _resetRoute,
-                  style:
-                      TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                  style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact),
                   child: const Text('Reset route'),
                 ),
             ]),
@@ -443,7 +448,8 @@ class _RepeaterAdminBodyState extends State<_RepeaterAdminBody> {
         children: [
           SizedBox(
             width: 20,
-            child: Icon(Icons.alt_route, size: 16, color: scheme.onSurfaceVariant),
+            child:
+                Icon(Icons.alt_route, size: 16, color: scheme.onSurfaceVariant),
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -496,7 +502,8 @@ class _RepeaterAdminBodyState extends State<_RepeaterAdminBody> {
                         fontSize: 14,
                         color: name == null ? scheme.onSurfaceVariant : null)),
                 subtitle: Text(hex,
-                    style: const TextStyle(fontSize: 12, fontFamily: 'monospace')),
+                    style:
+                        const TextStyle(fontSize: 12, fontFamily: 'monospace')),
               );
             },
           ),
@@ -635,8 +642,7 @@ class _RepeaterAdminBodyState extends State<_RepeaterAdminBody> {
           border: const OutlineInputBorder(),
           prefixIcon: const Icon(Icons.lock_outline, size: 18),
           suffixIcon: IconButton(
-            icon: Icon(
-                _showPassword ? Icons.visibility_off : Icons.visibility,
+            icon: Icon(_showPassword ? Icons.visibility_off : Icons.visibility,
                 size: 18),
             tooltip: _showPassword ? 'Hide password' : 'Show password',
             onPressed: () => setState(() => _showPassword = !_showPassword),
@@ -702,7 +708,9 @@ class _RepeaterAdminBodyState extends State<_RepeaterAdminBody> {
     final listedAs = _listedAs(appState.portalAccount?.displayName, admins);
     final shown = _claimResult?.administrators ?? admins;
     final headline = claimed
-        ? (_claimResult != null ? 'Claimed as $listedAs' : 'You administer this repeater')
+        ? (_claimResult != null
+            ? 'Claimed as $listedAs'
+            : 'You administer this repeater')
         : 'Not claimed';
     final detail = claimed
         ? (shown.isNotEmpty ? shown.join(', ') : 'Listed on the map')
@@ -722,7 +730,8 @@ class _RepeaterAdminBodyState extends State<_RepeaterAdminBody> {
           const SizedBox(width: 8),
           Expanded(
             child: Text(headline,
-                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                style:
+                    const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
           ),
           const SizedBox(width: 10),
           claimed
@@ -805,7 +814,8 @@ class _RepeaterAdminBodyState extends State<_RepeaterAdminBody> {
           ),
         if (_ownedError(_ErrorOwner.neighbours) case final w?) w,
         if (_uploadResult != null && !_uploadResult!.ok)
-          _notice(context, _uploadResult!.message ?? _uploadResult!.userMessage),
+          _notice(
+              context, _uploadResult!.message ?? _uploadResult!.userMessage),
         if (uploaded)
           Padding(
             padding: const EdgeInsets.only(top: 8),
@@ -833,7 +843,8 @@ class _RepeaterAdminBodyState extends State<_RepeaterAdminBody> {
                     label: Text('Load more ($held of $total)'),
                   )
                 : Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
                     child: Text('All $held neighbours loaded',
                         style: TextStyle(
                             fontSize: 12, color: scheme.onSurfaceVariant)),
@@ -862,7 +873,8 @@ class _RepeaterAdminBodyState extends State<_RepeaterAdminBody> {
               Expanded(
                 child: FilledButton.icon(
                   onPressed: canUpload ? _upload : null,
-                  icon: Icon(uploaded ? Icons.check : Icons.cloud_upload_outlined,
+                  icon: Icon(
+                      uploaded ? Icons.check : Icons.cloud_upload_outlined,
                       size: 18),
                   label: Text(uploaded
                       ? 'Uploaded'

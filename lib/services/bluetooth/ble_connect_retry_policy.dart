@@ -55,7 +55,8 @@ BleConnectFailureAction classifyBleConnectFailure({
 }) {
   if (isIos) {
     final code = RegExp(r'\bapple-code:\s*(\d+)\b').firstMatch(errorString)?[1];
-    if (code == '14' || errorString.contains('Peer removed pairing information')) {
+    if (code == '14' ||
+        errorString.contains('Peer removed pairing information')) {
       return BleConnectFailureAction.pairingRemoved;
     }
     if (code == '15') return BleConnectFailureAction.encryptionTimeout;

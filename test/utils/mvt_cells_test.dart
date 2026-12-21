@@ -130,8 +130,8 @@ void main() {
       expect(shows({'i': 7, 'j': 3, 'st': 1}), isTrue);
     });
     test('blocks stay visible with no keys and with many keys', () {
-      expect(_eval(coveragePatchBaseFilter([]), {'i': 1, 'j': 1, 'k': 2}),
-          isTrue);
+      expect(
+          _eval(coveragePatchBaseFilter([]), {'i': 1, 'j': 1, 'k': 2}), isTrue);
     });
   });
 }
@@ -313,8 +313,8 @@ Map<int, List<double>> _decodeGeometryBoxes(Uint8List bytes) {
 /// Compares every feature's [CoverageCell.bounds] with its real geometry,
 /// to within one 512 px tile pixel, for the features wholly inside the tile
 /// (edge features are clipped). Returns how many were compared.
-int _checkAgainstGeometry(Uint8List bytes, List<CoverageCell> cells, int z,
-    int x, int y, int gsize) {
+int _checkAgainstGeometry(
+    Uint8List bytes, List<CoverageCell> cells, int z, int x, int y, int gsize) {
   final geo = _decodeGeometryBoxes(bytes);
   final n = math.pow(2, z).toDouble();
   double lonAt(double tx) => tx / n * 360 - 180;

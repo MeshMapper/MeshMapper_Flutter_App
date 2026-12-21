@@ -486,8 +486,8 @@ void main() {
         async.elapse(const Duration(milliseconds: 1999));
         expect(error, isNull);
         async.elapse(const Duration(milliseconds: 1));
-        expect(error,
-            isA<SignException>().having((e) => e.code, 'code', 'busy'));
+        expect(
+            error, isA<SignException>().having((e) => e.code, 'code', 'busy'));
         expect(radio.commands.contains(CommandCodes.signStart), isFalse);
         async.elapse(const Duration(seconds: 8));
       });

@@ -418,7 +418,8 @@ class NativeKeys {
       }
     }
     final frequency = control['radio_freq'];
-    if (frequency is String && !RegExp(r'^[0-9][0-9.,]{0,39}$').hasMatch(frequency)) {
+    if (frequency is String &&
+        !RegExp(r'^[0-9][0-9.,]{0,39}$').hasMatch(frequency)) {
       return false;
     }
     if (control.containsKey('power_dbm')) {
@@ -456,5 +457,4 @@ class NativeKeys {
     }
     return utf8.decode(bytes);
   }
-
 }

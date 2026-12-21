@@ -247,7 +247,8 @@ AltitudeResolution resolveFixAltitude({
       // The browser reports a 95% confidence figure while the phones report
       // about one sigma, so the web accuracy is withheld.
       return AltitudeResolution(
-        FixAltitude.known(meters: meters, reference: AltitudeReference.ellipsoid),
+        FixAltitude.known(
+            meters: meters, reference: AltitudeReference.ellipsoid),
         'web',
       );
     case AltitudePlatform.other:
@@ -265,7 +266,9 @@ AltitudeResolution resolveFixAltitude({
           'android_legacy',
         );
       }
-      if (native.fixes.isEmpty) return const AltitudeResolution.unknown('no_fix');
+      if (native.fixes.isEmpty) {
+        return const AltitudeResolution.unknown('no_fix');
+      }
       // Every candidate is examined: the location manager path can answer
       // several providers, and a non-matching or mock candidate must not
       // hide a genuine match beside it. The sea level value is tried first;
@@ -301,7 +304,8 @@ AltitudeResolution resolveFixAltitude({
             FixAltitude.known(
                 meters: meters,
                 reference: AltitudeReference.ellipsoid,
-                accuracy: fix.hasVerticalAccuracy ? fix.verticalAccuracy : null),
+                accuracy:
+                    fix.hasVerticalAccuracy ? fix.verticalAccuracy : null),
             'android_ellipsoid',
           );
         }

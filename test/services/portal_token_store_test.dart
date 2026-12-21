@@ -230,7 +230,8 @@ void main() {
       expect(fake.deleteAllCalled, isFalse);
     });
 
-    test('a failed Dev token read keeps both accounts and radio passwords', () async {
+    test('a failed Dev token read keeps both accounts and radio passwords',
+        () async {
       addTearDown(ServerConfig.resetForTest);
       final values = {
         SecureTokenStore.tokenKey: 'live',
@@ -239,7 +240,8 @@ void main() {
       };
       ServerConfig.useDev();
       values[SecureTokenStore.tokenKey] = 'dev';
-      final fake = _FakeSecureStorage(values: Map.of(values), throwOnRead: true);
+      final fake =
+          _FakeSecureStorage(values: Map.of(values), throwOnRead: true);
       expect(await SecureTokenStore(storage: fake).readToken(), isNull);
       expect(fake.values, values);
       expect(fake.deletedKeys, isEmpty);

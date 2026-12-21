@@ -179,9 +179,8 @@ List<RepeaterScopeChip> repeaterScopeChips({
     }
     if (s.observedAt != null) {
       final pk = s.observedPkts ?? 0;
-      final proof = s.proof == 'multibyte'
-          ? 'a multibyte path'
-          : 'its firmware version';
+      final proof =
+          s.proof == 'multibyte' ? 'a multibyte path' : 'its firmware version';
       final when = _ago(s.observedAt!);
       details.add('Seen forwarding $pk packet${pk == 1 ? '' : 's'}'
           '${when.isEmpty ? '' : ', last $when'} (proven by $proof).');
@@ -196,8 +195,8 @@ List<RepeaterScopeChip> repeaterScopeChips({
       details.add("Uploaded by a wardriver's app"
           '${when.isEmpty ? '' : ', $when'}.');
     }
-    final isDefault = (defName != null && s.name == defName) ||
-        (defNone && isUnset);
+    final isDefault =
+        (defName != null && s.name == defName) || (defNone && isUnset);
     if (isDefault) details.insert(isUnset ? 1 : 0, fromLine());
     chips.add(RepeaterScopeChip(
       label: isUnset ? 'Not set' : s.name,

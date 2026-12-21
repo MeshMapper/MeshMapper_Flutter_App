@@ -59,7 +59,14 @@ void main() {
         'ottawa',
         42,
         {'scope': 'x'},
-        [null, 3, 'x', {'scope': ''}, {'scope': 7}, {'no': 'name'}],
+        [
+          null,
+          3,
+          'x',
+          {'scope': ''},
+          {'scope': 7},
+          {'no': 'name'}
+        ],
       ]) {
         final r = Repeater.fromJson(_base({'scopes': bad}));
         expect(r.scopes, isEmpty, reason: '$bad');
@@ -194,7 +201,8 @@ void main() {
       final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       for (final ts in [now - 172800, 0, now + 86400]) {
         await tester.pumpWidget(MaterialApp(
-          home: Scaffold(body: RepeaterScopeChips(chips: const [], checkedAt: ts)),
+          home: Scaffold(
+              body: RepeaterScopeChips(chips: const [], checkedAt: ts)),
         ));
         if (ts == now - 172800) {
           expect(find.text('Scopes checked 2 days ago'), findsOneWidget);
@@ -226,8 +234,8 @@ void main() {
               scopes: const [RepeaterScope(name: 'ottawa', uploadedAt: 1)]));
       await tester.tap(find.text('ottawa'));
       await tester.pumpAndSettle();
-      expect(find.textContaining("Uploaded by a wardriver's app"),
-          findsOneWidget);
+      expect(
+          find.textContaining("Uploaded by a wardriver's app"), findsOneWidget);
     });
   });
 }

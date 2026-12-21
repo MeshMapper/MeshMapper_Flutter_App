@@ -116,13 +116,17 @@ void main() {
       // Active button in these four states, the one place the fix everywhere
       // else had not reached.
       final holds = <SessionStatus Function(AutoMode)>[
-        (m) => status(autoMode: m, isPendingDisable: true,
-            isInZoneGracePeriod: true),
-        (m) => status(autoMode: m, isPendingDisable: true,
+        (m) => status(
+            autoMode: m, isPendingDisable: true, isInZoneGracePeriod: true),
+        (m) => status(
+            autoMode: m,
+            isPendingDisable: true,
             isZoneTransferInProgress: true),
-        (m) => status(autoMode: m, isPendingDisable: true,
-            isAutoReconnecting: true),
-        (m) => status(autoMode: m, isPendingDisable: true,
+        (m) => status(
+            autoMode: m, isPendingDisable: true, isAutoReconnecting: true),
+        (m) => status(
+            autoMode: m,
+            isPendingDisable: true,
             connectionStep: ConnectionStep.disconnected),
       ];
       for (final hold in holds) {
@@ -310,7 +314,8 @@ void main() {
       expect(s.owner, StatusLane.manual);
     });
 
-    test('a manual cooldown without a manual session is a button-only fact', () {
+    test('a manual cooldown without a manual session is a button-only fact',
+        () {
       // A manual ping fired during a Passive drive holds the manual cooldown
       // while the manual-session flag stays false. The Send Ping button must
       // still count it down, so the manual lane carries it; the glance surfaces

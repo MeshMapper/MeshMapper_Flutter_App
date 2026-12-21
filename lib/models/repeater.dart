@@ -223,7 +223,9 @@ class Repeater {
     }
 
     final rawAdmins = json['admins'];
-    final admins = rawAdmins is List ? rawAdmins.whereType<String>().toList() : const <String>[];
+    final admins = rawAdmins is List
+        ? rawAdmins.whereType<String>().toList()
+        : const <String>[];
 
     // Absent is the normal case and means "not backbone": no log line, no
     // user-visible anything. 1/true/"1" are all accepted because the field
@@ -239,8 +241,9 @@ class Repeater {
         : rawShare is String
             ? num.tryParse(rawShare)
             : null;
-    final backboneShare =
-        shareValue == null || !shareValue.isFinite ? null : shareValue.toDouble();
+    final backboneShare = shareValue == null || !shareValue.isFinite
+        ? null
+        : shareValue.toDouble();
 
     // Non-numeric or missing is null, never logged: an older server simply
     // predates the field, and a repeater this feature has not reached yet is
@@ -253,11 +256,12 @@ class Repeater {
             : null;
 
     final rawDefaultScopeAt = json['default_scope_at'];
-    final defaultScopeAt = rawDefaultScopeAt is num && rawDefaultScopeAt.isFinite
-        ? rawDefaultScopeAt.toInt()
-        : rawDefaultScopeAt is String
-            ? int.tryParse(rawDefaultScopeAt.trim())
-            : null;
+    final defaultScopeAt =
+        rawDefaultScopeAt is num && rawDefaultScopeAt.isFinite
+            ? rawDefaultScopeAt.toInt()
+            : rawDefaultScopeAt is String
+                ? int.tryParse(rawDefaultScopeAt.trim())
+                : null;
 
     final rawHopBytes = json['hop_bytes'];
     final hopBytes = rawHopBytes is num
@@ -356,8 +360,7 @@ class Repeater {
       if (backbone) 'backbone': 1,
       if (backboneShare != null) 'backbone_share': backboneShare,
       if (scopesCheckedAt != null) 'scopes_checked_at': scopesCheckedAt,
-      if (scopes.isNotEmpty)
-        'scopes': scopes.map((s) => s.toJson()).toList(),
+      if (scopes.isNotEmpty) 'scopes': scopes.map((s) => s.toJson()).toList(),
       if (defaultScope != null) 'default_scope': defaultScope,
       if (defaultScopeState != null) 'default_scope_state': defaultScopeState,
       if (defaultScopeAt != null) 'default_scope_at': defaultScopeAt,

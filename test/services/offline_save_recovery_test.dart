@@ -202,7 +202,8 @@ void main() {
       expect(service.sessionForUpload(name), same(complete));
 
       final ordered = [rx, last, if (withAdvert) advert];
-      final ready = await service.replacePings(name, ordered, expected: complete);
+      final ready =
+          await service.replacePings(name, ordered, expected: complete);
       expect(ready, isNotNull);
       await service.markAsUploaded(name, expected: ready);
       await restart();

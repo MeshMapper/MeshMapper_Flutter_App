@@ -363,8 +363,7 @@ void main() {
     expect(find.text('Map'), findsOneWidget);
   });
 
-  testWidgets('guide Back persists the seen version like Skip',
-      (tester) async {
+  testWidgets('guide Back persists the seen version like Skip', (tester) async {
     final persistence = Completer<bool>();
     var completions = 0;
 

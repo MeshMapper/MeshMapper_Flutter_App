@@ -22,8 +22,8 @@ Position _pos({
     Position(
       latitude: 45.0,
       longitude: -75.0,
-      timestamp:
-          timestamp ?? DateTime.fromMillisecondsSinceEpoch(1000 * ++_fixSeconds),
+      timestamp: timestamp ??
+          DateTime.fromMillisecondsSinceEpoch(1000 * ++_fixSeconds),
       accuracy: 5.0,
       altitude: altitude,
       altitudeAccuracy: altitudeAccuracy,

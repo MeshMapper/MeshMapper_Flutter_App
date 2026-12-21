@@ -107,8 +107,8 @@ void main() {
       expect((await store.readPendingPkce())?.state, 'live-state');
 
       expect(storage.values['portal_app_token'], 'live-token');
-      expect(storage.values['portal_app_token@dev.meshmapper.net'],
-          'dev-token');
+      expect(
+          storage.values['portal_app_token@dev.meshmapper.net'], 'dev-token');
     });
 
     test('signing out on one server leaves the other signed in', () async {
@@ -177,8 +177,7 @@ void main() {
       expect(service.isSignedIn, isTrue, reason: 'the live sign-in is kept');
     });
 
-    test('the token only ever goes to the portal of its own server',
-        () async {
+    test('the token only ever goes to the portal of its own server', () async {
       store.token = 'L' * 64;
       _useDev();
       store.token = 'C' * 64;
@@ -305,7 +304,12 @@ void main() {
 
     test('ambiguous destinations stay local and retain their original value',
         () async {
-      final values = ['', 42, 'unknown.example.invalid', ' DEV.MESHMAPPER.NET '];
+      final values = [
+        '',
+        42,
+        'unknown.example.invalid',
+        ' DEV.MESHMAPPER.NET '
+      ];
       final rows = [
         for (final (index, value) in values.indexed)
           jsonEncode({
@@ -324,9 +328,12 @@ void main() {
       expect(service.sessions, isEmpty);
       await service.clearAll();
       final stored = (await SharedPreferences.getInstance())
-          .getStringList('offline_sessions')!.map(jsonDecode).toList();
+          .getStringList('offline_sessions')!
+          .map(jsonDecode)
+          .toList();
       expect(stored.map((row) => row['server']), values);
-      expect(stored.map((row) => row['data']['pings']), everyElement(_pings(1)));
+      expect(
+          stored.map((row) => row['data']['pings']), everyElement(_pings(1)));
     });
 
     test('only the active server can list, read, change or delete its own',
@@ -405,5 +412,4 @@ void main() {
       expect(seen, isEmpty);
     });
   });
-
 }

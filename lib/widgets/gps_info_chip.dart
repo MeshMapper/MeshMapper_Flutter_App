@@ -75,8 +75,7 @@ class GpsInfoChip extends StatelessWidget {
     final hasGps = readings.hasGps;
     final distance = readings.distanceFromLastPing;
     final altitude = readings.altitude;
-    final statusColor =
-        hasGps ? accuracyColor(readings.accuracy) : Colors.grey;
+    final statusColor = hasGps ? accuracyColor(readings.accuracy) : Colors.grey;
     const dimStyle = TextStyle(
       fontSize: 11,
       fontFamily: 'monospace',
@@ -100,7 +99,8 @@ class GpsInfoChip extends StatelessWidget {
           const SizedBox(width: 6),
           Text(
             hasGps
-                ? formatMeters(readings.accuracy, isImperial: readings.isImperial)
+                ? formatMeters(readings.accuracy,
+                    isImperial: readings.isImperial)
                 : 'No GPS',
             style: TextStyle(
               fontSize: 11,

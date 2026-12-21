@@ -143,8 +143,8 @@ void main() {
               'session_id': 'live-session',
               'tx_allowed': true,
               'rx_allowed': true,
-              'expires_at': DateTime.now().millisecondsSinceEpoch ~/ 1000 +
-                  3600,
+              'expires_at':
+                  DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600,
             }),
             200,
           );
@@ -191,7 +191,8 @@ void main() {
 
     expect(replacement?['success'], isTrue);
     expect(built.api.sessionId, 'old-session',
-        reason: 'a delayed recovery must not replace a connection it no longer owns');
+        reason:
+            'a delayed recovery must not replace a connection it no longer owns');
   });
 
   test('invalidation during stale-tag cleanup prevents the session swap',
@@ -212,7 +213,8 @@ void main() {
     );
 
     expect(built.api.sessionId, 'old-session',
-        reason: 'cleanup can yield to disconnect, so ownership is checked again');
+        reason:
+            'cleanup can yield to disconnect, so ownership is checked again');
   });
 
   test('a superseded preflight stays invalid without clearing a newer session',
@@ -220,8 +222,8 @@ void main() {
     final built = build();
     await connect(built.api);
     var sessionErrors = 0;
-    built.api.onSessionExpiredRecovery = () async =>
-        SessionRecoveryResult.superseded;
+    built.api.onSessionExpiredRecovery =
+        () async => SessionRecoveryResult.superseded;
     built.api.onSessionError = (reason, message, {subReason}) async {
       sessionErrors++;
     };
@@ -239,8 +241,8 @@ void main() {
     final built = build();
     await connect(built.api);
     var sessionErrors = 0;
-    built.api.onSessionExpiredRecovery = () async =>
-        SessionRecoveryResult.superseded;
+    built.api.onSessionExpiredRecovery =
+        () async => SessionRecoveryResult.superseded;
     built.api.onSessionError = (reason, message, {subReason}) async {
       sessionErrors++;
     };
@@ -258,8 +260,8 @@ void main() {
     final built = build();
     await connect(built.api);
     var sessionErrors = 0;
-    built.api.onSessionExpiredRecovery = () async =>
-        SessionRecoveryResult.failed;
+    built.api.onSessionExpiredRecovery =
+        () async => SessionRecoveryResult.failed;
     built.api.onSessionError = (reason, message, {subReason}) async {
       sessionErrors++;
     };

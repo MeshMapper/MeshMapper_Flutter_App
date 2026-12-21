@@ -34,10 +34,7 @@ void main() {
   });
 
   test('a reconnect past the spacing refreshes', () {
-    expect(
-        decide(
-            lastAt: t0,
-            now: t0.add(claimsReconcileReconnectSpacing)),
+    expect(decide(lastAt: t0, now: t0.add(claimsReconcileReconnectSpacing)),
         isTrue);
   });
 

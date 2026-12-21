@@ -161,8 +161,8 @@ abstract final class EndedBatches {
   /// entry, so every step can be repeated. Nothing else is touched: not
   /// the live queue, not another operation and not a saved recording.
   /// Returns how many batches and observations were dropped.
-  static Future<({int batches, int rows})> dropUnknowable(int now,
-      ({String identity, int generation})? enrolled) async {
+  static Future<({int batches, int rows})> dropUnknowable(
+      int now, ({String identity, int generation})? enrolled) async {
     final entries = await _entries();
     var batches = 0;
     var total = 0;
@@ -180,7 +180,8 @@ abstract final class EndedBatches {
         await entries.flush();
       }
       final rows = await _rows(owner);
-      await rows.deleteAll([for (var i = 0; i < count; i++) _row(operation, i)]);
+      await rows
+          .deleteAll([for (var i = 0; i < count; i++) _row(operation, i)]);
       await rows.flush();
       await entries.delete(_key(owner, operation));
       await entries.flush();
@@ -216,8 +217,7 @@ abstract final class EndedBatches {
   static Future<int> release(EndedBatch batch, Box<ApiQueueItem> live) async {
     final entries = await _entries();
     final decided = {...batch._entry, 'released': true};
-    await entries.put(
-        _key(batch.owner, batch.operation), jsonEncode(decided));
+    await entries.put(_key(batch.owner, batch.operation), jsonEncode(decided));
     await entries.flush();
     return _restore(decided, live);
   }

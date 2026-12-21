@@ -67,8 +67,7 @@ void main() {
       );
     });
 
-    test('Active: never shows, even while "running" with a request active',
-        () {
+    test('Active: never shows, even while "running" with a request active', () {
       expect(
         showsScopesBadge(AutoMode.active,
             isModeRunning: true, isScopeRequestActive: true),
@@ -76,8 +75,7 @@ void main() {
       );
     });
 
-    test('Trace: never shows, even while "running" with a request active',
-        () {
+    test('Trace: never shows, even while "running" with a request active', () {
       expect(
         showsScopesBadge(AutoMode.targeted,
             isModeRunning: true, isScopeRequestActive: true),
@@ -91,8 +89,7 @@ void main() {
       expect(scopesBadgeSemanticsLabel('Passive Mode', false), 'Passive Mode');
     });
 
-    test('appends the exact phrase while active, keeping the base label',
-        () {
+    test('appends the exact phrase while active, keeping the base label', () {
       expect(
         scopesBadgeSemanticsLabel('Passive Mode', true),
         'Passive Mode, asking repeaters for scopes',

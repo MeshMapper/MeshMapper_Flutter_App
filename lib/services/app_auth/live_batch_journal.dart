@@ -36,8 +36,7 @@ class LiveBatchJournal {
 
   /// A frozen batch with no decision yet. It is written before anything is
   /// sent, so on its own it says nothing about the server.
-  bool get unsettled =>
-      text != null && _entry?.containsKey('remove') != true;
+  bool get unsettled => text != null && _entry?.containsKey('remove') != true;
 
   /// A request for this batch may have left the phone.
   bool get sent => _entry?['sent'] != null;
@@ -92,8 +91,7 @@ class LiveBatchJournal {
 
   /// The saved request, decoded, for an exact replay under its original
   /// operation ID.
-  Map<String, dynamic> saved() =>
-      authJsonObject(text!).cast<String, dynamic>();
+  Map<String, dynamic> saved() => authJsonObject(text!).cast<String, dynamic>();
 
   /// The batch never left the phone, or the server answered that it holds
   /// no result for these bytes under this operation and wrote nothing for
@@ -204,9 +202,7 @@ class LiveBatchJournal {
     authDecodeBase64Url(entry['op'], length: 16);
     final possible = entry['sent'] != null || entry['conflict'] == true;
     if (await EndedBatches.holds(owner, entry['op']) ||
-        possible &&
-            entry['accepted'] != true &&
-            entry['session'] != session) {
+        possible && entry['accepted'] != true && entry['session'] != session) {
       // That drive is over and the batch may be on the server. A new drive
       // never sends these rows again on its own: they wait, apart from the
       // queue, for the server's record of the original operation.

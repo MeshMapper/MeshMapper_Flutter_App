@@ -175,8 +175,7 @@ void main() {
     expect(calls, ['Valid']);
   });
 
-  test('a signed report keeps one operation ID for each saved entry',
-      () async {
+  test('a signed report keeps one operation ID for each saved entry', () async {
     SharedPreferences.setMockInitialValues({});
     final operations = <(String, String)>[];
     var keyed = 0;
@@ -200,7 +199,8 @@ void main() {
     final first = launch();
     await first.initialize();
     await first.refreshFuture;
-    first.observeUnknownDevice(manufacturer: 'Unknown radio', appVersion: 'one');
+    first.observeUnknownDevice(
+        manufacturer: 'Unknown radio', appVersion: 'one');
     await settle();
     // The unanswered report is retried on a later launch as the same
     // operation, so the server can answer it from its own record.

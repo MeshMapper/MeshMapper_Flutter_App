@@ -75,7 +75,7 @@ void main() {
         '{password: <redacted>, remember: true}');
     expect(DebugFileLogger.scrubSecrets('"password":"hunter2"'),
         '"password":"<redacted>"');
-    expect(DebugFileLogger.scrubSecrets('Password: abc'),
-        'Password: <redacted>');
+    expect(
+        DebugFileLogger.scrubSecrets('Password: abc'), 'Password: <redacted>');
   });
 }

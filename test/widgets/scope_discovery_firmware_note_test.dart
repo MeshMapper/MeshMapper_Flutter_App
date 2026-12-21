@@ -19,8 +19,7 @@ void main() {
     expect(find.text(_noteText), findsOneWidget);
   });
 
-  testWidgets('firmware code 13 while connected shows nothing',
-      (tester) async {
+  testWidgets('firmware code 13 while connected shows nothing', (tester) async {
     await pump(tester,
         scopeDiscoveryFirmwareTooOld(connected: true, firmwareCode: 13));
     expect(find.text(_noteText), findsNothing);

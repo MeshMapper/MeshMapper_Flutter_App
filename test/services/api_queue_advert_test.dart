@@ -121,12 +121,14 @@ void main() {
       expect(queue.queueSize, 0);
     });
   }
-  test('session release flushes pings before the separate advert request', () async {
+  test('session release flushes pings before the separate advert request',
+      () async {
     final posts = <String>[];
     final api = ApiService(client: MockClient((request) async {
       if (request.url.path.endsWith('/auth')) {
         return http.Response(
-            '{"success":true,"session_id":"YOW-20260927-0001","advert_collection":true}', 200);
+            '{"success":true,"session_id":"YOW-20260927-0001","advert_collection":true}',
+            200);
       }
       posts.add(jsonDecode(request.body)['data'].single['type'] as String);
       return http.Response('{"success":true}', 200);

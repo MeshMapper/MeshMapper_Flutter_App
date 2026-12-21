@@ -65,7 +65,8 @@ void main() {
     expect(files.map((f) => f.uri.pathSegments.last).toList(),
         ['2026-11-09-2.json', '2026-11-09.json', '2026-11-08.json']);
     for (var i = 0; i < sessions.length; i++) {
-      expect(await files[i].readAsString(), offlineSessionJson(sessions[i].data));
+      expect(
+          await files[i].readAsString(), offlineSessionJson(sessions[i].data));
     }
   });
 
@@ -99,12 +100,13 @@ void main() {
     expect(files, hasLength(2));
     expect(service.sessionCount, 2);
     expect(service.sessions.every((s) => !s.uploaded), isTrue);
-    expect(service.sessions.map((s) => jsonEncode(s.toJson())).toList(), before);
+    expect(
+        service.sessions.map((s) => jsonEncode(s.toJson())).toList(), before);
 
     // And the stored copy is untouched too.
     final reloaded = OfflineSessionService();
     await reloaded.init();
-    expect(reloaded.sessions.map((s) => jsonEncode(s.toJson())).toList(),
-        before);
+    expect(
+        reloaded.sessions.map((s) => jsonEncode(s.toJson())).toList(), before);
   });
 }

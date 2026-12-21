@@ -182,8 +182,7 @@ void main() {
     expect(ping.canStartAutoMode(), PingValidation.valid);
   });
 
-  test('validators refuse with the airborne reason while the latch is set',
-      () {
+  test('validators refuse with the airborne reason while the latch is set', () {
     final gps = _FakeGps()
       ..position = _pos()
       ..airborne = true;

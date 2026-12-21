@@ -155,8 +155,7 @@ void main() {
     });
 
     test('the admin can switch it on for a user who has it off', () {
-      expect(
-          scopeDiscoveryGateOpen(_gate(userEnabled: false, enforced: true)),
+      expect(scopeDiscoveryGateOpen(_gate(userEnabled: false, enforced: true)),
           isTrue);
       expect(
           scopeDiscoveryGateOpen(
@@ -305,7 +304,8 @@ void main() {
       expect(h.lifecycle.knownNonContactsFor(Object()), isEmpty);
     });
 
-    test('reading restores and known non-contacts for the same new '
+    test(
+        'reading restores and known non-contacts for the same new '
         'connection resets both together, whichever is read first', () {
       final h = _Harness();
       h.lifecycle.restoresFor(h.connection).add(ContactRecord.newRepeater(
@@ -332,13 +332,12 @@ void main() {
         var settled = false;
         h.lifecycle
             .resultIfStillCurrent<List<String>>(
-              fetch: Future.delayed(
-                  const Duration(seconds: 2), () => ['from YOW']),
-              zone: 'YOW',
-              preset: '910.525,62.5,7',
-              currentZone: () => zone,
-              currentPreset: () => '910.525,62.5,7',
-            )
+          fetch: Future.delayed(const Duration(seconds: 2), () => ['from YOW']),
+          zone: 'YOW',
+          preset: '910.525,62.5,7',
+          currentZone: () => zone,
+          currentPreset: () => '910.525,62.5,7',
+        )
             .then((r) {
           applied = r;
           settled = true;
@@ -379,8 +378,8 @@ void main() {
         List<String>? applied;
         h.lifecycle
             .resultIfStillCurrent<List<String>>(
-              fetch: Future.delayed(
-                  const Duration(seconds: 2), () => ['fresh']),
+              fetch:
+                  Future.delayed(const Duration(seconds: 2), () => ['fresh']),
               zone: 'YOW',
               preset: null,
               currentZone: () => 'YOW',
@@ -399,12 +398,12 @@ void main() {
         List<String>? applied = const ['untouched'];
         h.lifecycle
             .resultIfStillCurrent<List<String>>(
-              fetch: Future.error(StateError('offline')),
-              zone: 'YOW',
-              preset: null,
-              currentZone: () => 'YOW',
-              currentPreset: () => null,
-            )
+          fetch: Future.error(StateError('offline')),
+          zone: 'YOW',
+          preset: null,
+          currentZone: () => 'YOW',
+          currentPreset: () => null,
+        )
             .then((r) {
           applied = r;
           settled = true;
@@ -442,8 +441,7 @@ void main() {
       });
     });
 
-    test('starting again reschedules from now rather than stacking ticks',
-        () {
+    test('starting again reschedules from now rather than stacking ticks', () {
       fakeAsync((async) {
         final h = _Harness();
         var ticks = 0;
@@ -481,19 +479,19 @@ void main() {
       test('onEvent(${event.name}) stops it', () {
         fakeAsync((async) {
           final h = _Harness();
-          h.lifecycle.startRepeaterRefreshTimer(
-              const Duration(minutes: 15), () {});
+          h.lifecycle
+              .startRepeaterRefreshTimer(const Duration(minutes: 15), () {});
           h.lifecycle.onEvent(event);
           expect(h.lifecycle.repeaterRefreshTimerRunning, isFalse);
         });
       });
     }
 
-    test('onGateChanged stops it when the gate closes, even with no live '
+    test(
+        'onGateChanged stops it when the gate closes, even with no live '
         'runner', () {
       final h = _Harness();
-      h.lifecycle.startRepeaterRefreshTimer(
-          const Duration(minutes: 15), () {});
+      h.lifecycle.startRepeaterRefreshTimer(const Duration(minutes: 15), () {});
       expect(h.lifecycle.repeaterRefreshTimerRunning, isTrue);
       h.lifecycle.onGateChanged(_gate(userEnabled: false),
           passiveOrHybridRunning: false, startRepeaterRefresh: () {});
@@ -502,18 +500,17 @@ void main() {
 
     test('onGateChanged leaves it running while the gate stays open', () {
       final h = _Harness();
-      h.lifecycle.startRepeaterRefreshTimer(
-          const Duration(minutes: 15), () {});
+      h.lifecycle.startRepeaterRefreshTimer(const Duration(minutes: 15), () {});
       h.lifecycle.onGateChanged(_gate(),
           passiveOrHybridRunning: true, startRepeaterRefresh: () {});
       expect(h.lifecycle.repeaterRefreshTimerRunning, isTrue);
     });
 
-    test('onGateChanged re-arms the refresh when the gate reopens while '
+    test(
+        'onGateChanged re-arms the refresh when the gate reopens while '
         'Passive or Hybrid is still running', () {
       final h = _Harness();
-      h.lifecycle.startRepeaterRefreshTimer(
-          const Duration(minutes: 15), () {});
+      h.lifecycle.startRepeaterRefreshTimer(const Duration(minutes: 15), () {});
       // The gate closes (mode still running): the timer stops.
       h.lifecycle.onGateChanged(_gate(userEnabled: false),
           passiveOrHybridRunning: true, startRepeaterRefresh: () {});
@@ -522,22 +519,21 @@ void main() {
       // The gate reopens with the mode still running: re-armed via the
       // same sequence a fresh mode start uses.
       var rearmed = false;
-      h.lifecycle.onGateChanged(_gate(),
-          passiveOrHybridRunning: true,
+      h.lifecycle.onGateChanged(_gate(), passiveOrHybridRunning: true,
           startRepeaterRefresh: () {
-            rearmed = true;
-            h.lifecycle.startRepeaterRefreshTimer(
-                const Duration(minutes: 15), () {});
-          });
+        rearmed = true;
+        h.lifecycle
+            .startRepeaterRefreshTimer(const Duration(minutes: 15), () {});
+      });
       expect(rearmed, isTrue);
       expect(h.lifecycle.repeaterRefreshTimerRunning, isTrue);
     });
 
-    test('onGateChanged does not re-arm when the gate reopens but Passive '
+    test(
+        'onGateChanged does not re-arm when the gate reopens but Passive '
         'or Hybrid is not running', () {
       final h = _Harness();
-      h.lifecycle.startRepeaterRefreshTimer(
-          const Duration(minutes: 15), () {});
+      h.lifecycle.startRepeaterRefreshTimer(const Duration(minutes: 15), () {});
       h.lifecycle.onGateChanged(_gate(userEnabled: false),
           passiveOrHybridRunning: false, startRepeaterRefresh: () {});
       expect(h.lifecycle.repeaterRefreshTimerRunning, isFalse);
@@ -550,17 +546,16 @@ void main() {
       expect(h.lifecycle.repeaterRefreshTimerRunning, isFalse);
     });
 
-    test('onGateChanged does not re-invoke the re-arm callback when the '
+    test(
+        'onGateChanged does not re-invoke the re-arm callback when the '
         'timer is already running', () {
       final h = _Harness();
-      h.lifecycle.startRepeaterRefreshTimer(
-          const Duration(minutes: 15), () {});
+      h.lifecycle.startRepeaterRefreshTimer(const Duration(minutes: 15), () {});
       var called = false;
       h.lifecycle.onGateChanged(_gate(),
           passiveOrHybridRunning: true,
           startRepeaterRefresh: () => called = true);
-      expect(called, isFalse,
-          reason: 'already running: nothing to re-arm');
+      expect(called, isFalse, reason: 'already running: nothing to re-arm');
       expect(h.lifecycle.repeaterRefreshTimerRunning, isTrue);
     });
   });
@@ -576,18 +571,14 @@ void main() {
                 'session_id': 'YOW-20260905-0001',
                 'tx_allowed': true,
                 'rx_allowed': true,
-                'expires_at':
-                    clock.now().millisecondsSinceEpoch ~/ 1000 + 300,
+                'expires_at': clock.now().millisecondsSinceEpoch ~/ 1000 + 300,
                 if (offerScopes) 'scope_discovery': false,
               }),
               200)),
         );
         void auth() {
           api.requestAuth(
-              reason: 'connect',
-              publicKey: 'AB' * 32,
-              lat: 45.42,
-              lon: -75.70);
+              reason: 'connect', publicKey: 'AB' * 32, lat: 45.42, lon: -75.70);
           async.elapse(const Duration(milliseconds: 10));
         }
 
@@ -664,18 +655,14 @@ void main() {
                 'session_id': sessionId,
                 'tx_allowed': true,
                 'rx_allowed': true,
-                'expires_at':
-                    clock.now().millisecondsSinceEpoch ~/ 1000 + 300,
+                'expires_at': clock.now().millisecondsSinceEpoch ~/ 1000 + 300,
                 if (offerScopes) 'scope_discovery': false,
               }),
               200)),
         );
         void auth() {
           api.requestAuth(
-              reason: 'connect',
-              publicKey: 'AB' * 32,
-              lat: 45.42,
-              lon: -75.70);
+              reason: 'connect', publicKey: 'AB' * 32, lat: 45.42, lon: -75.70);
           async.elapse(const Duration(milliseconds: 10));
         }
 
@@ -730,8 +717,7 @@ void main() {
         offerScopes = false;
         sessionId = 'YOW-20260905-0002';
         auth();
-        expect(sessionChanges,
-            ['YOW-20260905-0001>YOW-20260905-0002'],
+        expect(sessionChanges, ['YOW-20260905-0001>YOW-20260905-0002'],
             reason: 'the cleanup is running');
         expect(runner.isCancelled, isTrue,
             reason: 'withdrawn before the cleanup is awaited');
@@ -762,8 +748,7 @@ void main() {
                 'session_id': sessionId,
                 'tx_allowed': true,
                 'rx_allowed': true,
-                'expires_at':
-                    clock.now().millisecondsSinceEpoch ~/ 1000 + 300,
+                'expires_at': clock.now().millisecondsSinceEpoch ~/ 1000 + 300,
                 if (offerScopes) 'scope_discovery': true,
               }),
               200)),

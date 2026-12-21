@@ -138,8 +138,7 @@ void main() {
     for (final isIos in [false, true]) {
       final os = isIos ? 'iOS' : 'Android';
 
-      test('a foreground cold start with permission granted starts on $os',
-          () {
+      test('a foreground cold start with permission granted starts on $os', () {
         expect(defer(AppLifecycleState.resumed, isIos: isIos), isFalse);
       });
 
@@ -147,7 +146,8 @@ void main() {
         expect(defer(AppLifecycleState.resumed, isIos: isIos), isFalse);
       });
 
-      test('a grant read while the system dialog still holds the app '
+      test(
+          'a grant read while the system dialog still holds the app '
           'inactive waits, and the resume starts it on $os', () {
         expect(defer(AppLifecycleState.inactive, isIos: isIos), isTrue);
         expect(
@@ -185,8 +185,7 @@ void main() {
     }
 
     test('a backgrounded Android app with a radio session starts', () {
-      expect(
-          defer(AppLifecycleState.paused, radioActive: true, isIos: false),
+      expect(defer(AppLifecycleState.paused, radioActive: true, isIos: false),
           isFalse);
     });
 

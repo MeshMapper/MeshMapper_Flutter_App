@@ -8,7 +8,14 @@ import '../meshcore/connection.dart';
 import 'manage_target.dart' show kScopeRadioBusyHint, scopeRadioBusy;
 import 'repeater_admin_models.dart';
 
-enum RepeaterAdminState { idle, ensuringContact, loggingIn, admin, guest, failed }
+enum RepeaterAdminState {
+  idle,
+  ensuringContact,
+  loggingIn,
+  admin,
+  guest,
+  failed
+}
 
 /// The firmware floor. Companion: capability code >= 7, checked before opening.
 /// Repeater:
@@ -122,8 +129,8 @@ class RepeaterAdminSession extends ChangeNotifier {
     return wait;
   }
 
-  String describeRoute() =>
-      (_route ?? const RepeaterRoute.flood()).describe(_hopNameFor ?? (_) => null);
+  String describeRoute() => (_route ?? const RepeaterRoute.flood())
+      .describe(_hopNameFor ?? (_) => null);
 
   /// The zone-list name for one hop of the route, or null when no single
   /// repeater matches that hop hash.
@@ -248,10 +255,12 @@ class RepeaterAdminSession extends ChangeNotifier {
         aclPerms: _login?.aclPerms,
         fwLevel: _login?.fwLevel,
         aclEntries: acl.entries.length,
-        ownEntryIsAdmin: own == null ? acl.entries.any((e) => e.isAdmin) : ownIsAdmin,
+        ownEntryIsAdmin:
+            own == null ? acl.entries.any((e) => e.isAdmin) : ownIsAdmin,
       );
       _lastError = null;
-      debugLog('[RADMIN] Admin proven: ACL answered with ${acl.entries.length} entries');
+      debugLog(
+          '[RADMIN] Admin proven: ACL answered with ${acl.entries.length} entries');
       return true;
     } on TimeoutException {
       _proof = AdminProof(
@@ -426,8 +435,8 @@ class RepeaterAdminSession extends ChangeNotifier {
       _neighboursTotal = page.total;
       _neighbours = List.unmodifiable([
         ..._neighbours,
-        ...page.entries.map(
-            (n) => n.withName(_neighbourNameFor?.call(n.prefixHex))),
+        ...page.entries
+            .map((n) => n.withName(_neighbourNameFor?.call(n.prefixHex))),
       ]);
       if (page.returned == 0) _neighboursExhausted = true;
       if (_neighbourPagesFetched >= kNeighbourMaxPages &&
@@ -603,7 +612,9 @@ class RepeaterAdminSession extends ChangeNotifier {
 
   String _radioErrorSentence(RadioErrorException e) {
     if (e.isNotFound) return 'Your radio does not know this repeater.';
-    if (e.isTableFull) return 'Your radio could not send the request. Try again.';
+    if (e.isTableFull) {
+      return 'Your radio could not send the request. Try again.';
+    }
     return 'The radio refused the command (code ${e.errorCode}).';
   }
 }

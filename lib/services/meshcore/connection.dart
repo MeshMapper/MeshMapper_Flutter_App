@@ -905,7 +905,8 @@ class MeshCoreConnection {
       if (onRequestAuth != null) {
         debugLog('[CONN] Requesting API session via geo-auth');
         final authResult = await onRequestAuth!();
-        if (onRequestAuth == null && authResult?['reason'] == 'record_offline') {
+        if (onRequestAuth == null &&
+            authResult?['reason'] == 'record_offline') {
           debugLog('[CONN] Driver selected offline recording');
         } else if (authResult == null || authResult['success'] != true) {
           final reason = authResult?['reason'] ?? 'unknown';

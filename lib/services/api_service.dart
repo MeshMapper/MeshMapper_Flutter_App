@@ -322,7 +322,10 @@ class ApiService {
   /// Fetches the public model catalog without affecting session callbacks.
   Future<DeviceCatalog?> fetchDeviceCatalog() async {
     final stopwatch = Stopwatch()..start();
-    final payload = <String, dynamic>{if (installation == null) 'key': apiKey, 'action': 'list'};
+    final payload = <String, dynamic>{
+      if (installation == null) 'key': apiKey,
+      'action': 'list'
+    };
     final deadline = _now().add(_deviceCatalogTimeout);
     try {
       final response = await _send(
@@ -728,8 +731,7 @@ class ApiService {
   void omitEmbeddedRefill() => _plainBatches = _sessionId;
   String? _plainBatches;
   Future<void> Function(String owner, String id, bool Function() current,
-      Map<String, dynamic> metadata)?
-      bindDrive;
+      Map<String, dynamic> metadata)? bindDrive;
   void Function()? onTransmitChanged;
   void Function()? onDriveStorageError;
 
@@ -1412,22 +1414,23 @@ class ApiService {
       final response = installation != null
           ? await installation!.post('auth', payload, stillCurrent: current)
           : await _send(
-        'POST /wardrive-api.php/auth',
-        () => _client
-            .post(
-              Uri.parse(geoAuthUrl),
-              headers: {'Content-Type': 'application/json'},
-              body: json.encode(payload),
-            )
-            .timeout(authTimeout),
-      );
+              'POST /wardrive-api.php/auth',
+              () => _client
+                  .post(
+                    Uri.parse(geoAuthUrl),
+                    headers: {'Content-Type': 'application/json'},
+                    body: json.encode(payload),
+                  )
+                  .timeout(authTimeout),
+            );
 
       stopwatch.stop();
 
       if (installation == null && response.statusCode != 200) {
         debugError(
             '[API] /wardrive-api.php/auth returned HTTP ${response.statusCode}');
-        debugError('[API]   Response body: ${_redactBodyForLog(response.body)}');
+        debugError(
+            '[API]   Response body: ${_redactBodyForLog(response.body)}');
       }
 
       Map<String, dynamic> data;
@@ -1511,7 +1514,8 @@ class ApiService {
           // awaited: a lookup already out could otherwise complete and send
           // its scope request while the queue cleanup below runs.
           _applyScopeDiscovery(data, withdrawOnly: true);
-          if (data['advert_collection'] != true || previousSessionId != newSessionId) {
+          if (data['advert_collection'] != true ||
+              previousSessionId != newSessionId) {
             _advertCollectionOffered = false;
           }
           if (previousSessionId != null &&
@@ -1684,7 +1688,9 @@ class ApiService {
       return data;
     } catch (e) {
       stopwatch.stop();
-      if (e is GrantFailure && (reason == 'connect' || reason == 'register')) rethrow;
+      if (e is GrantFailure && (reason == 'connect' || reason == 'register')) {
+        rethrow;
+      }
       // Never interpolate a FormatException here. Its toString quotes a
       // window of the source around the parse offset, which is the tail of
       // the very body this lane redacts above, and that tail can hold a full
@@ -1805,26 +1811,27 @@ class ApiService {
       final response = installation != null
           ? await _signedWardrive(payload)
           : await _send(
-        'POST /wardrive-api.php/wardrive',
-        () => post(payload),
-        // Auth may change while a stale socket is failing. Recheck both
-        // capabilities before replaying any part of this batch.
-        prepareReplay: () {
-          final kept = entries.where((row) {
-            if (row['type'] == 'SCOPES' && !_scopeDiscoveryOffered) {
-              _lastUploadDroppedScopes++;
-              return false;
-            }
-            if (row['type'] == 'ADVERT') {
-              return advertCollectionOffered && _sessionId == payload['session_id'];
-            }
-            return true;
-          }).toList();
-          if (kept.length == entries.length) return () => post(payload);
-          if (kept.isEmpty) return null;
-          return () => post({...payload, 'data': kept});
-        },
-      );
+              'POST /wardrive-api.php/wardrive',
+              () => post(payload),
+              // Auth may change while a stale socket is failing. Recheck both
+              // capabilities before replaying any part of this batch.
+              prepareReplay: () {
+                final kept = entries.where((row) {
+                  if (row['type'] == 'SCOPES' && !_scopeDiscoveryOffered) {
+                    _lastUploadDroppedScopes++;
+                    return false;
+                  }
+                  if (row['type'] == 'ADVERT') {
+                    return advertCollectionOffered &&
+                        _sessionId == payload['session_id'];
+                  }
+                  return true;
+                }).toList();
+                if (kept.length == entries.length) return () => post(payload);
+                if (kept.isEmpty) return null;
+                return () => post({...payload, 'data': kept});
+              },
+            );
 
       stopwatch.stop();
 
@@ -1925,15 +1932,15 @@ class ApiService {
       final response = installation != null
           ? await _signedWardrive(payload)
           : await _send(
-        'POST /wardrive-api.php/wardrive (heartbeat)',
-        () => _client
-            .post(
-              Uri.parse(wardriveEndpoint),
-              headers: {'Content-Type': 'application/json'},
-              body: json.encode(payload),
-            )
-            .timeout(const Duration(seconds: 30)),
-      );
+              'POST /wardrive-api.php/wardrive (heartbeat)',
+              () => _client
+                  .post(
+                    Uri.parse(wardriveEndpoint),
+                    headers: {'Content-Type': 'application/json'},
+                    body: json.encode(payload),
+                  )
+                  .timeout(const Duration(seconds: 30)),
+            );
 
       stopwatch.stop();
 
@@ -2613,9 +2620,8 @@ class ApiService {
   }) async {
     final filter = '${_radioFilterSuffix()}'
         '${recentDays == null ? '' : '&f_days=$recentDays'}';
-    final url =
-        Uri.parse('${ServerConfig.regionUrl(zone)}/vector_tile.php'
-            '?z=$z&x=$x&y=$y&gsize=$gsize&cf=$kCoverageTileFormat&fresh=1$filter');
+    final url = Uri.parse('${ServerConfig.regionUrl(zone)}/vector_tile.php'
+        '?z=$z&x=$x&y=$y&gsize=$gsize&cf=$kCoverageTileFormat&fresh=1$filter');
     final verdictOnly = z >= 11 && z <= 13;
     final sw = Stopwatch()..start();
     // No GET line here: the response and failure lines below both name the
@@ -2674,8 +2680,7 @@ class ApiService {
   }) async {
     const z = 13;
     final filter = _radioFilterParams();
-    final url =
-        Uri.https(ServerConfig.regionHost(zone), '/vector_tile.php', {
+    final url = Uri.https(ServerConfig.regionHost(zone), '/vector_tile.php', {
       'z': '$z',
       'x': '$x',
       'y': '$y',
@@ -2715,11 +2720,12 @@ class ApiService {
   }
 
   /// A partial advert ingest is safe to replay only in its own batch.
-  bool _retryAdverts(Map<String, dynamic> result,
-      List<Map<String, dynamic>> rows) {
+  bool _retryAdverts(
+      Map<String, dynamic> result, List<Map<String, dynamic>> rows) {
     final summary = result['advert_summary'];
     final errors = summary is Map ? summary['errors'] : null;
-    return errors is int && errors > 0 &&
+    return errors is int &&
+        errors > 0 &&
         rows.every((row) => row['type'] == 'ADVERT');
   }
 
@@ -3174,15 +3180,15 @@ class ApiService {
       final response = installation != null
           ? await installation!.post('wardrive', payload)
           : await _send(
-        'POST /wardrive-api.php/wardrive (offline)',
-        () => _client
-            .post(
-              Uri.parse(wardriveEndpoint),
-              headers: {'Content-Type': 'application/json'},
-              body: json.encode(payload),
-            )
-            .timeout(const Duration(seconds: 30)),
-      );
+              'POST /wardrive-api.php/wardrive (offline)',
+              () => _client
+                  .post(
+                    Uri.parse(wardriveEndpoint),
+                    headers: {'Content-Type': 'application/json'},
+                    body: json.encode(payload),
+                  )
+                  .timeout(const Duration(seconds: 30)),
+            );
 
       stopwatch.stop();
 

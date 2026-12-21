@@ -28,8 +28,8 @@ void main() {
   }
 
   /// A lease whose restore write is still owed at the 4 s release.
-  ScopeLease releasedWithDebt(FakeAsync async, ScopeRadio radio,
-      MeshCoreConnection conn) {
+  ScopeLease releasedWithDebt(
+      FakeAsync async, ScopeRadio radio, MeshCoreConnection conn) {
     final lease = grant(async, conn)!;
     lease.restore(record(scopeContactPayload(pubkey: key)));
     async.elapse(const Duration(seconds: 4));
@@ -37,7 +37,8 @@ void main() {
     return lease;
   }
 
-  test('reply debt from ordinary traffic is not scope debt, and never '
+  test(
+      'reply debt from ordinary traffic is not scope debt, and never '
       'notifies', () {
     onScopeClock(ScopeRadio.new, (async, radio, conn) {
       final w = watch(conn);
@@ -54,7 +55,8 @@ void main() {
     });
   });
 
-  test('busy while the lease is held, still busy on release with a reply '
+  test(
+      'busy while the lease is held, still busy on release with a reply '
       'owed, and notified once when that reply lands', () {
     onScopeClock(ScopeRadio.new, (async, radio, conn) {
       final w = watch(conn);

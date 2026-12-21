@@ -75,8 +75,11 @@ bool _isValidScopeTokenBytes(Uint8List bytes) {
   if (bytes.isEmpty || bytes.length > 30) return false;
   if (bytes[0] == 0x23) return false; // leading '#'
   for (final b in bytes) {
-    final ok = b == 0x2D || b == 0x24 || b == 0x23 ||
-        (b >= 0x30 && b <= 0x39) || b >= 0x41;
+    final ok = b == 0x2D ||
+        b == 0x24 ||
+        b == 0x23 ||
+        (b >= 0x30 && b <= 0x39) ||
+        b >= 0x41;
     if (!ok) return false;
   }
   return true;
@@ -92,8 +95,11 @@ bool isValidScopeToken(String name) {
   if (bytes.isEmpty || bytes.length > 30) return false;
   if (bytes.first == 0x23) return false; // leading '#'
   for (final b in bytes) {
-    final ok = b == 0x2D || b == 0x24 || b == 0x23 ||
-        (b >= 0x30 && b <= 0x39) || b >= 0x41;
+    final ok = b == 0x2D ||
+        b == 0x24 ||
+        b == 0x23 ||
+        (b >= 0x30 && b <= 0x39) ||
+        b >= 0x41;
     if (!ok) return false;
   }
   return true;

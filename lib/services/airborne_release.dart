@@ -40,7 +40,8 @@ String airborneCauseText({
   final altitudeText = altitudeMeters == null
       ? null
       : formatMeters(altitudeMeters, isImperial: isImperial);
-  final speedText = kmh == null ? null : formatSpeed(kmh, isImperial: isImperial);
+  final speedText =
+      kmh == null ? null : formatSpeed(kmh, isImperial: isImperial);
 
   final String detail;
   final int value;

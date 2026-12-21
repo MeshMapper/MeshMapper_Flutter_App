@@ -78,11 +78,14 @@ void main() {
   });
 
   group('upload account identity', () {
-    test('display cache cannot identify a restored token or override me', () async {
+    test('display cache cannot identify a restored token or override me',
+        () async {
       store.token = 'a' * 64;
-      final service = buildService(recordingClient((_) => http.Response(tokenBody(), 200)));
+      final service =
+          buildService(recordingClient((_) => http.Response(tokenBody(), 200)));
       await service.init();
-      const profile = PortalAccount(id: 88, username: 'cached', displayName: 'Cached');
+      const profile =
+          PortalAccount(id: 88, username: 'cached', displayName: 'Cached');
       service.hydrateAccount(profile);
       expect(service.uploadAccount, isNull);
       expect(await service.refreshMe(), isTrue);
@@ -803,8 +806,8 @@ void main() {
         });
 
     test('me parses the overview block and exposes it', () async {
-      final service = await signedIn(recordingClient(
-          (_) => http.Response(meBodyWithOverview(), 200)));
+      final service = await signedIn(
+          recordingClient((_) => http.Response(meBodyWithOverview(), 200)));
 
       expect(await service.refreshMe(force: true), isTrue);
       expect(service.overview, isNotNull);
@@ -824,8 +827,7 @@ void main() {
       expect(service.overview, isNull);
     });
 
-    test('me with an overview that is not an object leaves it null',
-        () async {
+    test('me with an overview that is not an object leaves it null', () async {
       final body = jsonEncode({
         'ok': true,
         'user': {'id': 7, 'username': 'sparkgap'},
@@ -851,8 +853,7 @@ void main() {
           reason: 'a server that stopped sending the block means unknown');
     });
 
-    test('token_invalid on me clears the overview with the sign-out',
-        () async {
+    test('token_invalid on me clears the overview with the sign-out', () async {
       var answer = http.Response(meBodyWithOverview(), 200);
       final service = await signedIn(recordingClient((_) => answer));
       await service.refreshMe(force: true);
@@ -881,8 +882,8 @@ void main() {
     test('hydrateOverview seeds the overview without a network call', () {
       final service =
           buildService(recordingClient((_) => http.Response('{}', 500)));
-      service.hydrateOverview(const PortalOverview(
-          points: 9, weekly: 0, grid: 1, awards: []));
+      service.hydrateOverview(
+          const PortalOverview(points: 9, weekly: 0, grid: 1, awards: []));
       expect(service.overview!.points, 9);
       expect(requests, isEmpty);
     });

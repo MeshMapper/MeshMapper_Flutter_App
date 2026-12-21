@@ -41,10 +41,10 @@ class StoreLinks {
     'Update MeshMapper',
   );
   static final StoreLink playStore = StoreLink(
-    Uri.parse(
-        'https://play.google.com/store/apps/details?id=$androidPackage'),
+    Uri.parse('https://play.google.com/store/apps/details?id=$androidPackage'),
     'Update MeshMapper',
   );
+
   /// A store build's sideload link. GitHub resolves `/releases/latest` to
   /// the newest stable release and skips pre-releases.
   static final StoreLink githubRelease = StoreLink(
@@ -76,9 +76,7 @@ class StoreLinks {
       case TargetPlatform.macOS:
         return installerStore == 'com.apple.testflight' ? testFlight : appStore;
       case TargetPlatform.android:
-        return _playInstallers.contains(installerStore)
-            ? playStore
-            : sideload;
+        return _playInstallers.contains(installerStore) ? playStore : sideload;
       default:
         return sideload;
     }
@@ -125,7 +123,8 @@ String? parseRequiredAppVersion(String? serverMessage) {
 /// which the server compares by build number. `appVersion` is the
 /// `APP-<x.y.z>` or `APP-<epoch>` string sent to the server.
 String appUpdateVersionLine(String appVersion, String? requiredVersion) {
-  final own = appVersion.startsWith('APP-') ? appVersion.substring(4) : appVersion;
+  final own =
+      appVersion.startsWith('APP-') ? appVersion.substring(4) : appVersion;
   final isBuild = RegExp(r'^\d+$').hasMatch(own);
   final ownLine = isBuild ? 'Your build: $own' : 'Your version: $own';
   if (requiredVersion == null || requiredVersion.isEmpty) return ownLine;

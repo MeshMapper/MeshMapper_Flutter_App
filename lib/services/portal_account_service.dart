@@ -498,7 +498,10 @@ class PortalAccountService {
     _rateLimitedUntil.clear();
     final revision = ServerConfig.revision.value;
     final token = await _store.readToken();
-    if (generation != _loginGeneration || revision != ServerConfig.revision.value) return;
+    if (generation != _loginGeneration ||
+        revision != ServerConfig.revision.value) {
+      return;
+    }
     _token = token;
     _log('server changed: signedIn=${_token != null}');
   }
@@ -507,7 +510,8 @@ class PortalAccountService {
     final generation = _loginGeneration;
     final revision = ServerConfig.revision.value;
     final token = await _store.readToken();
-    if (generation == _loginGeneration && revision == ServerConfig.revision.value) {
+    if (generation == _loginGeneration &&
+        revision == ServerConfig.revision.value) {
       if (token != _token) _authenticatedAccount = null;
       _token = token;
     }
@@ -568,16 +572,20 @@ class PortalAccountService {
       throw const GrantFailure(AuthStatus.signInRequired);
     }
     if (response.rateLimited || response.status == 503) {
-      throw GrantFailure(response.rateLimited
-          ? AuthStatus.rateLimited : AuthStatus.verificationUnavailable,
+      throw GrantFailure(
+          response.rateLimited
+              ? AuthStatus.rateLimited
+              : AuthStatus.verificationUnavailable,
           retryAfter: response.retryAfter);
     }
     if (response.status == 403 || response.status == 400) throw invalidProof;
     if (response.status != 200) throw unavailable;
     final proposal = response.json['proposed_request_id'];
     final id = response.json['consent_id'];
-    final needsProposal = const {'portal_consent', 'portal_replace'}.contains(fields['purpose']);
-    if (id is! String || response.json.length != (needsProposal ? 2 : 1) ||
+    final needsProposal =
+        const {'portal_consent', 'portal_replace'}.contains(fields['purpose']);
+    if (id is! String ||
+        response.json.length != (needsProposal ? 2 : 1) ||
         needsProposal != (proposal is String)) {
       throw unavailable;
     }
@@ -601,7 +609,10 @@ class PortalAccountService {
     );
     _pendingPkce = pending;
     await _store.writePendingPkce(pending);
-    if (generation != _loginGeneration || revision != ServerConfig.revision.value) return false;
+    if (generation != _loginGeneration ||
+        revision != ServerConfig.revision.value) {
+      return false;
+    }
 
     final url = PortalApi.authorizeUrl(
       codeChallenge: pkce.challenge,
@@ -623,7 +634,8 @@ class PortalAccountService {
   Future<void> handleAuthCallback(Uri uri) async {
     final generation = _loginGeneration;
     if (!uri.toString().startsWith('${PortalApi.redirectUri}?') ||
-        uri.hasFragment || uri.queryParametersAll.values.any((v) => v.length != 1)) {
+        uri.hasFragment ||
+        uri.queryParametersAll.values.any((v) => v.length != 1)) {
       return;
     }
     final consent = uri.queryParameters['consent_code'];
@@ -682,7 +694,10 @@ class PortalAccountService {
 
     final revision = ServerConfig.revision.value;
     final pending = _pendingPkce ?? await _store.readPendingPkce();
-    if (generation != _loginGeneration || revision != ServerConfig.revision.value) return;
+    if (generation != _loginGeneration ||
+        revision != ServerConfig.revision.value) {
+      return;
+    }
     if (pending == null) {
       _consumedCodes.remove(code);
       _warn('callback with no pending PKCE pair — ignoring');
@@ -699,7 +714,10 @@ class PortalAccountService {
       _warn('callback pending pair expired — discarding');
       _pendingPkce = null;
       await _store.deletePendingPkce();
-      if (generation != _loginGeneration || revision != ServerConfig.revision.value) return;
+      if (generation != _loginGeneration ||
+          revision != ServerConfig.revision.value) {
+        return;
+      }
       // A real attempt was live and just died; the UI must stop waiting.
       onSignInComplete?.call(false, 'expired');
       return;
@@ -716,7 +734,10 @@ class PortalAccountService {
     // itself was already claimed by the atomic add above.
     _pendingPkce = null;
     await _store.deletePendingPkce();
-    if (generation != _loginGeneration || revision != ServerConfig.revision.value) return;
+    if (generation != _loginGeneration ||
+        revision != ServerConfig.revision.value) {
+      return;
+    }
 
     _lastCode = code;
     try {
@@ -725,7 +746,10 @@ class PortalAccountService {
       // handleAuthCallback is driven unawaited from the uriLinkStream listener,
       // so anything escaping here is an unhandled zone error: the attempt would
       // die silently with the code already claimed and the UI still spinning.
-      if (generation != _loginGeneration || revision != ServerConfig.revision.value) return;
+      if (generation != _loginGeneration ||
+          revision != ServerConfig.revision.value) {
+        return;
+      }
       _err('token exchange crashed: ${e.runtimeType}');
       onSignInComplete?.call(false, 'bad_response');
     } finally {
@@ -758,13 +782,19 @@ class PortalAccountService {
     try {
       pending = _pendingPkce ?? await _store.readPendingPkce();
     } catch (e) {
-      if (generation != _loginGeneration || revision != ServerConfig.revision.value) return;
+      if (generation != _loginGeneration ||
+          revision != ServerConfig.revision.value) {
+        return;
+      }
       _consumedErrorStates.remove(state);
       _err('reading the pending pair for a declined sign-in failed: '
           '${e.runtimeType}');
       return;
     }
-    if (generation != _loginGeneration || revision != ServerConfig.revision.value) return;
+    if (generation != _loginGeneration ||
+        revision != ServerConfig.revision.value) {
+      return;
+    }
     if (pending == null) {
       _consumedErrorStates.remove(state);
       _warn('callback reported an error with no sign-in in flight — ignoring');
@@ -788,7 +818,10 @@ class PortalAccountService {
       // that has already been refused.
       _warn('clearing the declined pending pair failed: ${e.runtimeType}');
     }
-    if (generation != _loginGeneration || revision != ServerConfig.revision.value) return;
+    if (generation != _loginGeneration ||
+        revision != ServerConfig.revision.value) {
+      return;
+    }
     final reason = _sanitizeErrorCode(error);
     _log('the portal declined the sign-in (reason=$reason)');
     onSignInComplete?.call(false, reason);
@@ -818,7 +851,10 @@ class PortalAccountService {
       },
       authenticated: false,
     );
-    if (generation != _loginGeneration || revision != ServerConfig.revision.value) return;
+    if (generation != _loginGeneration ||
+        revision != ServerConfig.revision.value) {
+      return;
+    }
 
     if (!response.ok) {
       _warn('token exchange failed (status=${response.status}, '
@@ -841,11 +877,17 @@ class PortalAccountService {
     }
 
     if (_token != null && _token != token) await onUploadSignOut?.call();
-    if (generation != _loginGeneration || revision != ServerConfig.revision.value) return;
+    if (generation != _loginGeneration ||
+        revision != ServerConfig.revision.value) {
+      return;
+    }
     _token = token;
     _authenticatedAccount = _account = account;
     await _store.writeToken(token);
-    if (generation != _loginGeneration || revision != ServerConfig.revision.value) return;
+    if (generation != _loginGeneration ||
+        revision != ServerConfig.revision.value) {
+      return;
+    }
     _log('signed in as ${account.username} (id=${account.id})');
     onAccountChanged?.call();
     onSignInComplete?.call(true, null);
@@ -1160,9 +1202,12 @@ class PortalAccountService {
         ..followRedirects = false
         ..headers.addAll(headers)
         ..bodyFields = body;
-      final response = await _client.send(request).then(http.Response.fromStream)
+      final response = await _client
+          .send(request)
+          .then(http.Response.fromStream)
           .timeout(PortalApi.requestTimeout);
-      if (generation != _loginGeneration || ServerConfig.revision.value != serverRevision) {
+      if (generation != _loginGeneration ||
+          ServerConfig.revision.value != serverRevision) {
         _warn('$action answered after the server changed, dropped');
         return const _PortalResponse(0, {}, 'network');
       }
@@ -1181,7 +1226,8 @@ class PortalAccountService {
       Duration? retryAfter;
       if (action == 'upload_start' &&
           (response.statusCode == 429 || response.statusCode == 503)) {
-        retryAfter = verificationBackoff(response.statusCode, response.headers['retry-after']);
+        retryAfter = verificationBackoff(
+            response.statusCode, response.headers['retry-after']);
         _rateLimitedUntil[action] = DateTime.now().add(retryAfter);
       } else if (response.statusCode == 429) {
         retryAfter = _parseRetryAfter(response.headers['retry-after']);
@@ -1212,10 +1258,14 @@ class PortalAccountService {
     _lastMeAt = null;
     _pendingPkce = null;
     await Future.wait([
-      _store.deleteToken(), _store.deletePendingPkce(),
+      _store.deleteToken(),
+      _store.deletePendingPkce(),
       if (onUploadSignOut != null) onUploadSignOut!(),
     ]);
-    if (generation != _loginGeneration || revision != ServerConfig.revision.value) return;
+    if (generation != _loginGeneration ||
+        revision != ServerConfig.revision.value) {
+      return;
+    }
     _log('signed out ($reason)');
     onSignedOut?.call(reason);
     onAccountChanged?.call();
