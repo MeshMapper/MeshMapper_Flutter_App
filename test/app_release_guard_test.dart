@@ -125,6 +125,7 @@ String _out(ProcessResult result) => '${result.stdout}\n${result.stderr}';
 /// The main app's Info.plist of an official iOS build.
 const _officialPlist = '<?xml version="1.0"?>\n<plist version="1.0"><dict>'
     '<key>CFBundleIdentifier</key><string>net.meshmapper.app</string>'
+    '<key>InstallationAccessGroup</key><string>ABCDE12345.net.meshmapper.app</string>'
     '<key>AppAttestEnvironment</key><string>production</string>'
     '</dict></plist>\n';
 
@@ -134,6 +135,9 @@ const _officialPlist = '<?xml version="1.0"?>\n<plist version="1.0"><dict>'
 List<int> _macho({bool signed = false, String? entitlement}) {
   final blob = <int>[
     if (signed) ...[0xfa, 0xde, 0x0c, 0xc0],
+    if (signed)
+      ...utf8.encode(
+          '<key>application-identifier</key><string>ABCDE12345.net.meshmapper.app</string>'),
     if (entitlement != null)
       ...utf8.encode(
           '<key>com.apple.developer.devicecheck.appattest-environment</key>'

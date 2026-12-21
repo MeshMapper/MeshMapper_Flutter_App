@@ -199,6 +199,8 @@ def secret_needles(value: bytes) -> list[tuple[str, bytes]]:
 APP_PLIST = re.compile(r'(?:^|[/!])([^/!]+)\.app/Info\.plist$')
 ATTEST_ENTITLEMENT = re.compile(
     rb'<key>com\.apple\.developer\.devicecheck\.appattest-environment</key>\s*<string>([^<]*)</string>')
+APP_ID_ENTITLEMENT = re.compile(
+    rb'<key>application-identifier</key>\s*<string>([^<]*)</string>')
 
 
 MH_MAGIC_64 = 0xFEEDFACF
@@ -311,6 +313,13 @@ def scan(path: str, secrets: list[bytes], official: bool, unsigned_test_build: b
             runner = executables.get(folder + 'Runner', b'')
             entitlement = ATTEST_ENTITLEMENT.search(runner) if runner else None
             if entitlement is not None:
+                # InstallationVault uses this exact group on a physical device.
+                # Compare with the signed identifier, including its App ID prefix.
+                group = plist.get('InstallationAccessGroup')
+                if (not isinstance(group, str)
+                        or not re.fullmatch(r'[A-Z0-9]{10}\.' + re.escape(PACKAGE), group)
+                        or set(APP_ID_ENTITLEMENT.findall(runner)) != {group.encode('ascii')}):
+                    findings.append(('access-group: InstallationAccessGroup must match the signed app identifier', name))
                 if entitlement.group(1) != b'production':
                     findings.append(('app-attest: signed entitlement is not production', name))
                 continue
@@ -754,7 +763,8 @@ def _signed_apk(path: str, certificates: list[bytes]) -> str:
 
 
 def _plist(environment: str | None, build: str = '1797000001') -> bytes:
-    values = {'CFBundleIdentifier': PACKAGE, 'CFBundleVersion': build}
+    values = {'CFBundleIdentifier': PACKAGE, 'CFBundleVersion': build,
+              'InstallationAccessGroup': 'ABCDE12345.' + PACKAGE}
     if environment is not None:
         values['AppAttestEnvironment'] = environment
     return plistlib.dumps(values, fmt=plistlib.FMT_BINARY)
@@ -768,6 +778,7 @@ def _macho(signed: bool, entitlement: str | None = None) -> bytes:
     blob = b''
     if signed:
         blob = b'\xfa\xde\x0c\xc0'
+        blob += b'<key>application-identifier</key><string>ABCDE12345.net.meshmapper.app</string>'
         if entitlement is not None:
             blob += (b'<key>com.apple.developer.devicecheck.appattest-environment</key>\n'
                      b'\t<string>' + entitlement.encode('ascii') + b'</string>')
@@ -890,6 +901,17 @@ def self_test() -> int:
                                      'Payload/Runner.app/PlugIns/Intents.appex/Info.plist': _plist(None),
                                      app + 'Frameworks/App.framework/App': official_code,
                                      app + 'Runner': runner, **(extra or {})})
+
+        for index, group in enumerate((None, PACKAGE, '$(AppIdentifierPrefix)' + PACKAGE, 'OTHER12345.' + PACKAGE)):
+            info = plistlib.loads(_plist('production'))
+            if group is None:
+                del info['InstallationAccessGroup']
+            else:
+                info['InstallationAccessGroup'] = group
+            ipa = ios_app(f'group-{index}.ipa', 'production', signed_production,
+                          {app + 'Info.plist': plistlib.dumps(info)})
+            code, out = run('scan', '--official', ipa)
+            check(f'official IPA rejects invalid access group {index}', code == 1 and 'rule=access-group' in out)
 
         for name, mode, runner, expected in (
                 ('attest-missing.ipa', None, signed_production, 1),
