@@ -5132,14 +5132,17 @@ void main() {
     expect(offline.sessions, isEmpty);
     final kept = Hive.box<String>('drive_ended_v1');
     expect(kept.length, 1);
-    var notified = 0;
-    app.addListener(() => notified++);
+    // Enrollment schedules a separate Hive sweep. Wait for its observable
+    // result so a slow disk cannot race the assertions or directory teardown.
+    final cleared = Completer<void>();
+    app.addListener(() {
+      if (app.heldUploadCount == 0 && !cleared.isCompleted) cleared.complete();
+    });
     expect((await coordinator.verifyAgain(rotate: true)).generation, 2);
-    await pumpEventQueue();
+    await cleared.future.timeout(const Duration(seconds: 5));
     // Nothing is left to wait for, so nothing shows as stuck.
     expect(app.heldUploadCount, 0);
     expect(kept.isEmpty, true);
-    expect(notified, greaterThan(0));
     expect(offline.sessions, isEmpty);
     expect(app.errorLogEntries.map((entry) => entry.message), [
       'An upload of 2 records was sent but not confirmed. They are kept on '
