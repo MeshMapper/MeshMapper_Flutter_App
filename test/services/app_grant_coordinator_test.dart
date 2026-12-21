@@ -130,6 +130,9 @@ void main() {
       if (request.url.query == 'action=me') {
         expect(request.headers['authorization'], 'Bearer ${tokens.token}');
         final id = profileId;
+        if (id == -1) {
+          return reply({'ok': false, 'error': 'token_invalid'}, 401);
+        }
         return id == null
             ? reply({'ok': false})
             : reply({
@@ -4807,6 +4810,48 @@ void main() {
     expect(await send, false);
   });
   testWidgets(
+      'Delete account opens only the selected portal and Cancel keeps the login',
+      (tester) async {
+    final app = (await tester.runAsync(() async {
+      portal.hydrateAccount(
+          const PortalAccount(id: 1, username: 'first', displayName: 'First'));
+      return provider((_, __, ___, ____) async => fail('no drive'));
+    }))!;
+    const launcher = MethodChannel('plugins.flutter.io/url_launcher');
+    final urls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(launcher,
+        (call) async {
+      urls.add(call.arguments['url'] as String);
+      return true;
+    });
+    await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+        value: app, child: const MaterialApp(home: AccountSettingsPage())));
+    await tester.pumpAndSettle();
+    expect(urls, isEmpty);
+    await tester.tap(find.text('Delete account'));
+    await tester.pumpAndSettle();
+    expect(urls, ['https://portal.dev.meshmapper.net/delete-account/']);
+    Future<void> returnFromBrowser() async {
+      await tester.runAsync(() async {
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        tester.binding
+            .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await Future<void>.delayed(Duration.zero);
+      });
+      await tester.pumpAndSettle();
+    }
+
+    await returnFromBrowser();
+    expect(app.isPortalLoggedIn, isTrue);
+    await tester.tap(find.text('Delete account'));
+    await tester.pumpAndSettle();
+    profileId = -1;
+    await returnFromBrowser();
+    expect(app.isPortalLoggedIn, isFalse);
+    expect(exchanges, isEmpty);
+  });
+
+  testWidgets(
       'signed-out users can open the public policy without sending identifiers',
       (tester) async {
     final app = (await tester.runAsync(() async {
@@ -4870,6 +4915,7 @@ void main() {
     await tester.tap(find.text('MeshMapper Account'));
     await tester.pumpAndSettle();
     expect(find.byType(AccountSettingsPage), findsOneWidget);
+    expect(find.text('Delete account'), findsNothing);
     expect(find.text('Sign in to MyMeshMapper'), findsOneWidget);
     expect(find.text('Upload access'), findsNothing);
     expect(status, findsNothing);

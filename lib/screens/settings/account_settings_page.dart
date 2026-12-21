@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../models/repeater.dart';
 import '../../providers/app_state_provider.dart';
@@ -23,12 +24,51 @@ class AccountSettingsPage extends StatefulWidget {
   State<AccountSettingsPage> createState() => _AccountSettingsPageState();
 }
 
-class _AccountSettingsPageState extends State<AccountSettingsPage> {
+class _AccountSettingsPageState extends State<AccountSettingsPage>
+    with WidgetsBindingObserver {
+  String? _deletionPortal;
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed || _deletionPortal == null) return;
+    final portal = _deletionPortal;
+    _deletionPortal = null;
+    final app = context.read<AppStateProvider>();
+    // Only the portal can invalidate a login. Returning from Cancel or a
+    // failed browser launch must never sign out a working account.
+    if (portal == ServerConfig.portalUrl && app.isPortalLoggedIn) {
+      unawaited(app.refreshPortalAccount(force: true));
+    }
+  }
+
+  Future<void> _reviewDeletion() async {
+    final portal = ServerConfig.portalUrl;
+    _deletionPortal = portal;
+    try {
+      if (await launchUrl(Uri.parse('$portal/delete-account/'),
+          mode: LaunchMode.externalApplication)) {
+        return;
+      }
+    } catch (_) {
+      // No browser available. Show the same safe URL for a manual visit.
+    }
+    if (!mounted) return;
+    _deletionPortal = null;
+    AppToast.error(context, 'Open $portal/delete-account/ in your browser.');
+  }
+
   bool _refreshing = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // Opening the page is the natural moment to catch up on points and
     // awards. Non-forced: the service's once-an-hour throttle bounds the
     // writes this makes to the portal's auth DB, and it returns at once when
@@ -97,6 +137,21 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
                 title: const Text('Sign Out'),
                 subtitle: const Text('Keeps your linked devices on the server'),
                 onTap: () => _showPortalSignOutConfirmation(context, appState),
+              ),
+              ListTile(
+                textColor: Theme.of(context).colorScheme.error,
+                iconColor: Theme.of(context).colorScheme.error,
+                leading: const Icon(Icons.delete_outline),
+                title: const Text('Delete account'),
+                subtitle: Text(
+                  appState.portalAccount?.username.isNotEmpty == true
+                      ? 'Confirm @${appState.portalAccount!.username} in your browser'
+                      : 'Confirm your account in your browser',
+                  style: TextStyle(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant),
+                ),
+                trailing: const Icon(Icons.open_in_new, size: 18),
+                onTap: _reviewDeletion,
               ),
             ],
           ]),
