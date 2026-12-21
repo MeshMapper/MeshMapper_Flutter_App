@@ -142,7 +142,16 @@ void main() {
         allowOffline: true);
     await tester.pumpAndSettle();
     expect(find.text('Retry verification'), findsOneWidget);
-    expect(find.widgetWithIcon(TextButton, Icons.cloud_queue), findsOneWidget);
+    expect(find.text('Uploads paused'), findsOneWidget);
+    expect(find.textContaining('Check your connection'), findsOneWidget);
+    expect(find.textContaining('Offline Sessions'), findsOneWidget);
+    expect(find.text('Request review by email'), findsNothing);
+    expect(find.text('Access restored?'), findsNothing);
+    expect(find.byTooltip('Close'), findsOneWidget);
+    expect(
+        find.widgetWithIcon(FilledButton, Icons.cloud_queue), findsOneWidget);
+    expect(
+        find.widgetWithText(TextButton, 'Retry verification'), findsOneWidget);
     await tester.tap(find.text('Go Offline'));
     await tester.pumpAndSettle();
     expect(await prompt, StartChoice.offline);
@@ -151,7 +160,10 @@ void main() {
         allowOffline: false);
     await tester.pumpAndSettle();
     expect(find.text('Go Offline'), findsNothing);
-    await tester.tapAt(const Offset(4, 4));
+    expect(find.textContaining('Offline Sessions'), findsNothing);
+    expect(find.widgetWithText(FilledButton, 'Retry verification'),
+        findsOneWidget);
+    await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
     expect(await upload, isNull);
   });
@@ -216,7 +228,7 @@ void main() {
     expect(find.textContaining(clock), findsNothing);
   });
 
-  testWidgets('retry delay disables early submission and retains Cancel',
+  testWidgets('retry delay disables early submission and retains Close',
       (tester) async {
     final key = GlobalKey<NavigatorState>();
     await tester
@@ -231,9 +243,51 @@ void main() {
     expect(tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
         isNull);
     expect(find.text('Go Offline'), findsNothing);
-    await tester.tap(find.text('Cancel'));
+    expect(find.textContaining('Too many'), findsOneWidget);
+    expect(find.text('Request review by email'), findsNothing);
+    await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
     expect(await result, isNull);
+  });
+
+  testWidgets('a delayed retry leaves offline available on a narrow phone',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 520);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final key = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData.dark(),
+        navigatorKey: key,
+        home: const Scaffold(),
+        builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(1.6)),
+            child: child!)));
+    final result = showVerificationDialog(
+        key.currentState!.overlay!.context,
+        const GrantFailure(AuthStatus.verificationUnavailable,
+            retryAfter: Duration(seconds: 3)),
+        allowOffline: true);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final offline = find.widgetWithText(FilledButton, 'Go Offline');
+    await tester.ensureVisible(offline);
+    expect(tester.widget<FilledButton>(offline).onPressed, isNotNull);
+    expect(
+        tester.widget<TextButton>(find.byType(TextButton)).onPressed, isNull);
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('Retry in 1 second'), findsOneWidget);
+    expect(
+        tester.widget<TextButton>(find.byType(TextButton)).onPressed, isNull);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    final retry = find.text('Retry verification');
+    await tester.ensureVisible(retry);
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(await result, StartChoice.retry);
   });
 
   testWidgets('an update gives the installer action without personal fallback',
