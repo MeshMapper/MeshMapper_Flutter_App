@@ -7,6 +7,7 @@ import '../services/debug_file_logger.dart';
 import '../services/debug_submit_service.dart';
 import '../utils/constants.dart';
 import '../utils/debug_logger_io.dart';
+import 'log_upload_consent.dart';
 
 /// Result of a log upload operation
 class UploadLogsResult {
@@ -128,29 +129,7 @@ class _UploadLogsSheetState extends State<UploadLogsSheet> {
     }
 
     // Warn user about GPS data in debug logs
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Location Data Warning'),
-        content: const Text(
-          'Debug logs may contain your approximate GPS coordinates '
-          'from your wardriving session. This location history will '
-          'be included in the uploaded files.\n\n'
-          'Do you want to continue?',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Continue'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
+    if (!await confirmLogUpload(context) || !mounted) return;
 
     setState(() {
       _isSubmitting = true;

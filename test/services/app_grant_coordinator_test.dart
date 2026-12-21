@@ -4807,6 +4807,36 @@ void main() {
     expect(await send, false);
   });
   testWidgets(
+      'signed-out users can open the public policy without sending identifiers',
+      (tester) async {
+    final app = (await tester.runAsync(() async {
+      await portal.logout();
+      return provider((_, __, ___, ____) async => fail('no drive'));
+    }))!;
+    const launcher = MethodChannel('plugins.flutter.io/url_launcher');
+    final urls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(launcher,
+        (call) async {
+      expect(call.method, 'launch');
+      urls.add(call.arguments['url'] as String);
+      return true;
+    });
+    await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+        value: app, child: const MaterialApp(home: SettingsScreen())));
+    await tester.pumpAndSettle();
+    final about = find.text('About & Support');
+    await tester.ensureVisible(about);
+    await tester.pumpAndSettle();
+    await tester.tap(about);
+    await tester.pumpAndSettle();
+    expect(urls, isEmpty);
+    await tester.tap(find.text('Privacy Policy'));
+    await tester.pumpAndSettle();
+    expect(urls, ['https://wiki.meshmapper.net/privacy/']);
+    expect(exchanges, isEmpty);
+  });
+
+  testWidgets(
       'Installation Status is visible signed out, separate from Account',
       (tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 1100));

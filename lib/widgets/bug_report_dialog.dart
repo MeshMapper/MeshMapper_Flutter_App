@@ -8,6 +8,7 @@ import '../services/debug_file_logger.dart';
 import '../services/debug_submit_service.dart';
 import '../utils/constants.dart';
 import '../utils/debug_logger_io.dart';
+import 'log_upload_consent.dart';
 
 /// Bottom sheet for submitting bug reports with optional debug log uploads
 class BugReportSheet extends StatefulWidget {
@@ -115,29 +116,7 @@ class _BugReportSheetState extends State<BugReportSheet> {
 
     // Warn user about GPS data in debug logs before uploading
     if (_uploadLogs && _selectedLogFiles.isNotEmpty) {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Location Data Warning'),
-          content: const Text(
-            'Debug logs may contain your approximate GPS coordinates '
-            'from your wardriving session. This location history will '
-            'be included in the uploaded files.\n\n'
-            'Do you want to continue?',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(false),
-              child: const Text('Cancel'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(true),
-              child: const Text('Continue'),
-            ),
-          ],
-        ),
-      );
-      if (confirmed != true) return;
+      if (!await confirmLogUpload(context) || !mounted) return;
     }
 
     setState(() {
@@ -282,6 +261,11 @@ class _BugReportSheetState extends State<BugReportSheet> {
                 keyboardDismissBehavior:
                     ScrollViewKeyboardDismissBehavior.onDrag,
                 children: [
+                  Text(
+                    'Your title, description and optional username go to GitHub and may be public. Leave out private details.',
+                    style: theme.textTheme.bodyMedium,
+                  ),
+                  const SizedBox(height: 16),
                   // Ticket type selector - SegmentedButton
                   _buildSectionLabel(theme, Icons.category, 'Report Type'),
                   const SizedBox(height: 8),

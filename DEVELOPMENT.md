@@ -342,7 +342,9 @@ error is HELD, not cleared, while the lane is busy: a toast raised under the
 welcome dialog or the fullscreen guide is never seen, and clearing it there would
 lose the report entirely. Scheduling additionally waits for the first-run
 permission disclosure flow to settle. About & Support offers manual replay on
-mobile. The guide is a
+mobile and links directly to the Privacy Policy without requiring sign-in.
+Both feedback attachments and standalone log uploads require confirmation
+before sharing files that may include precise locations. The guide is a
 self-contained Flutter PageView and never changes connection, wardriving, or
 upload state. Its 12 pages cover connection, online/offline storage, privacy,
 antenna setup, CARpeater setup, background operation, modes, Smart Pinging,

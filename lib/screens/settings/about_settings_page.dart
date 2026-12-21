@@ -10,6 +10,7 @@ import 'package:intl/intl.dart';
 
 import '../../providers/app_state_provider.dart';
 import '../../services/debug_file_logger.dart';
+import '../../services/server_config.dart';
 import '../../utils/constants.dart';
 import '../../utils/share_origin.dart';
 import '../../widgets/app_toast.dart';
@@ -119,6 +120,12 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
             ),
           ]),
           SettingsSectionCard(title: 'Links', children: [
+            ListTile(
+              leading: const Icon(Icons.privacy_tip_outlined),
+              title: const Text('Privacy Policy'),
+              subtitle: const Text('What we collect and how long we keep it'),
+              onTap: () => _launchUrl(ServerConfig.privacyPolicyUrl),
+            ),
             ListTile(
               leading: const FaIcon(FontAwesomeIcons.github),
               title: const Text('GitHub'),
@@ -314,10 +321,11 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
   Future<void> _launchUrl(String url) async {
     final uri = Uri.parse(url);
     try {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
     } catch (e) {
       debugPrint('[SETTINGS] Failed to launch URL: $url - $e');
     }
+    if (mounted) AppToast.error(context, 'Couldn’t open $url');
   }
 
   Future<void> _showBugReportDialog(
