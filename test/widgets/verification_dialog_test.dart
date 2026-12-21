@@ -167,6 +167,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(await upload, isNull);
   });
+  testWidgets('restored personal uploads go to sign-in instead of a retry loop',
+      (tester) async {
+    final key = GlobalKey<NavigatorState>();
+    await tester
+        .pumpWidget(MaterialApp(navigatorKey: key, home: const Scaffold()));
+    var opened = 0;
+    for (final offline in [true, false]) {
+      final choice = showVerificationDialog(
+          key.currentState!.overlay!.context, blocked,
+          allowOffline: offline,
+          requiresReauthentication: true,
+          account: () => opened++);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('same account'), findsOneWidget);
+      expect(find.text('Try again'), findsNothing);
+      expect(find.text('Request review by email'), findsOneWidget);
+      expect(find.text('Go Offline'), offline ? findsOneWidget : findsNothing);
+      await tester.tap(find.widgetWithText(FilledButton, 'Account settings'));
+      await tester.pumpAndSettle();
+      expect(await choice, isNull);
+    }
+    expect(opened, 2);
+  });
+
   testWidgets('revocation and invalid proof never offer account fallback',
       (tester) async {
     for (final status in [AuthStatus.proofInvalid, AuthStatus.installRevoked]) {

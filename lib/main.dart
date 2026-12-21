@@ -368,6 +368,8 @@ class _ThemedAppState extends State<_ThemedApp> {
           return showVerificationDialog(overlay.context, failure,
               allowOffline: allowOffline,
               update: update,
+              requiresReauthentication:
+                  appState.grants?.requiresReauthentication ?? false,
               clockOff: appState.grants?.clockOff ?? false,
               account: () => navigator.push(MaterialPageRoute<void>(
                   builder: (_) => const AccountSettingsPage())));

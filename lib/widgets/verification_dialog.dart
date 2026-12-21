@@ -50,6 +50,7 @@ Future<StartChoice?> showVerificationDialog(
         {required bool allowOffline,
         StoreLink? update,
         VoidCallback? account,
+        bool requiresReauthentication = false,
         bool clockOff = false}) =>
     showDialog<StartChoice>(
         context: context,
@@ -58,6 +59,7 @@ Future<StartChoice?> showVerificationDialog(
             allowOffline: allowOffline,
             update: update,
             account: account,
+            requiresReauthentication: requiresReauthentication,
             clockOff: clockOff));
 
 class VerificationDialog extends StatefulWidget {
@@ -67,11 +69,15 @@ class VerificationDialog extends StatefulWidget {
       required this.allowOffline,
       this.update,
       this.account,
+      this.requiresReauthentication = false,
       this.clockOff = false});
   final GrantFailure failure;
   final bool allowOffline;
   final StoreLink? update;
   final VoidCallback? account;
+
+  /// An existing personal approval needs a fresh browser decision.
+  final bool requiresReauthentication;
 
   /// The refusal came with evidence that the phone's clock is wrong.
   final bool clockOff;
@@ -135,13 +141,16 @@ class _VerificationDialogState extends State<VerificationDialog> {
     final status = widget.failure.status;
     final outage = status == AuthStatus.rateLimited ||
         status == AuthStatus.verificationUnavailable;
-    final account = {
-      AuthStatus.verificationUnsupported,
-      AuthStatus.deviceUnsupported,
-      AuthStatus.approvalPending,
-      AuthStatus.signInRequired,
-      AuthStatus.consentWithdrawn
-    }.contains(status);
+    final resumePersonal =
+        status == AuthStatus.installRevoked && widget.requiresReauthentication;
+    final account = resumePersonal ||
+        {
+          AuthStatus.verificationUnsupported,
+          AuthStatus.deviceUnsupported,
+          AuthStatus.approvalPending,
+          AuthStatus.signInRequired,
+          AuthStatus.consentWithdrawn
+        }.contains(status);
     final wait = _until.difference(clock.now());
     final request = switch (status) {
       AuthStatus.installRevoked =>
@@ -154,6 +163,8 @@ class _VerificationDialogState extends State<VerificationDialog> {
       _ => null,
     };
     final message = switch (status) {
+      AuthStatus.installRevoked when resumePersonal =>
+        'Once an admin restores access, open Account settings and sign back in for uploads with the same account.',
       AuthStatus.verificationUnavailable =>
         'We couldn’t verify upload access. Check your connection and try again.',
       AuthStatus.rateLimited =>
@@ -161,7 +172,7 @@ class _VerificationDialogState extends State<VerificationDialog> {
       _ => verificationMessage(status, clockOff: widget.clockOff),
     };
     final retry = outage ||
-        status == AuthStatus.installRevoked ||
+        (status == AuthStatus.installRevoked && !resumePersonal) ||
         status == AuthStatus.proofInvalid ||
         status == AuthStatus.updateRequired ||
         status == AuthStatus.buildBlocked;

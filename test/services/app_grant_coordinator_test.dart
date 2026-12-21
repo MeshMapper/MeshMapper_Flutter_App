@@ -4570,6 +4570,27 @@ void main() {
     });
   }
 
+  test('a revoked personal approval needs browser sign-in even after restore',
+      () async {
+    personalBuild = true;
+    await restart();
+    await coordinator.beginConsent(AuthPurpose.portalConsent);
+    await callback();
+    final grant = await require();
+    await coordinator.handleStatus(AuthStatus.installRevoked, forGrant: grant);
+    generation += 2;
+    final count = exchanges.length;
+    await expectLater(coordinator.verifyAgain(), failed);
+    expect(exchanges.length, count);
+    expect(coordinator.status, AuthStatus.installRevoked);
+    expect(coordinator.requiresReauthentication, isTrue);
+    await coordinator.beginConsent(AuthPurpose.portalReauth);
+    await callback();
+    expect(exchanges.last['purpose'], 'portal_reauth');
+    expect(coordinator.status, isNull);
+    expect(coordinator.owns(grant), isFalse);
+  });
+
   test('a delayed success cannot dismiss a newer outage or revocation',
       () async {
     final grant = await require();
