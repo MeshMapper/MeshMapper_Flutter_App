@@ -484,6 +484,13 @@ class ZoneSlotEstimate {
     }
   }
 
+  // A newer status already includes our drive and possibly other phones.
+  // Refresh it after disconnect instead of guessing how many slots freed.
+  bool needsRefreshOnRelease(Map<String, dynamic>? zone) =>
+      _beforeAdmission != null &&
+      zone != null &&
+      !identical(zone, _beforeAdmission);
+
   void release() => _beforeAdmission = null;
 }
 
@@ -8948,6 +8955,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     Map<String, dynamic>? releaseExtras,
     bool flushQueue = false,
   }) async {
+    final serverRevision = ServerConfig.revision.value;
+    var refreshReleasedSlot = false;
     _siriGpsStart.cancel();
     if (_verifying) {
       cancelVerification();
@@ -9069,6 +9078,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
             extras: releaseExtras,
           );
           if (release?['success'] == true && !_apiService.hasSession) {
+            refreshReleasedSlot = flushQueue &&
+                (_isCheckingZone ||
+                    _slotEstimate.needsRefreshOnRelease(_currentZone));
             _slotEstimate.release();
             debugLog('[APP] API session released successfully');
           }
@@ -9212,6 +9224,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
               'close after disconnect');
           SystemNavigator.pop();
         });
+      } else if (refreshReleasedSlot &&
+          serverRevision == ServerConfig.revision.value) {
+        _refreshReleasedSlot();
       }
     } finally {
       // Android's session service stops once the session is over, after the
@@ -13785,6 +13800,25 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     );
   }
 
+  int? _refreshAfterZoneCheck;
+
+  void _refreshReleasedSlot() {
+    if (_isDisposed ||
+        _exitInProgress ||
+        isSwitchingServer ||
+        _sessionActive ||
+        _preferences.offlineMode ||
+        _gpsStoppedByPolicy ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    if (_isCheckingZone) {
+      _refreshAfterZoneCheck = ServerConfig.revision.value;
+    } else {
+      unawaited(checkZoneStatus());
+    }
+  }
+
   /// Check zone status via API
   /// Should be called on app launch and every 100m of GPS movement while disconnected
   Future<void> checkZoneStatus() async {
@@ -14052,6 +14086,15 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       debugError('[GEOFENCE] Zone status check error: $e');
     } finally {
       _isCheckingZone = false;
+      final pendingRefresh = _refreshAfterZoneCheck;
+      _refreshAfterZoneCheck = null;
+      if (pendingRefresh == ServerConfig.revision.value) {
+        scheduleMicrotask(() {
+          if (pendingRefresh == ServerConfig.revision.value) {
+            _refreshReleasedSlot();
+          }
+        });
+      }
       debugLog(
           '[GEOFENCE] Zone check complete - final state: inZone=$_inZone, isCheckingZone=$_isCheckingZone, '
           'zoneName=${_currentZone?['name']}, zoneCode=${_currentZone?['code']}');

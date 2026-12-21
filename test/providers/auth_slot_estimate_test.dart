@@ -33,6 +33,20 @@ void main() {
     expect(estimate.available(zone), 2);
   });
 
+  test('a status refresh during a drive requires a fresh count on release', () {
+    final estimate = ZoneSlotEstimate();
+    final before = <String, dynamic>{'slots_available': 10};
+    final during = <String, dynamic>{'slots_available': 8};
+    estimate.admit(before, tx);
+    expect(estimate.needsRefreshOnRelease(before), isFalse);
+    expect(estimate.available(during), 8);
+    expect(estimate.needsRefreshOnRelease(during), isTrue);
+    estimate.release();
+    expect(estimate.needsRefreshOnRelease(during), isFalse);
+    estimate.admit(during, {'tx_allowed': false});
+    expect(estimate.needsRefreshOnRelease(during), isFalse);
+  });
+
   test('a missing or zero count stays unchanged', () {
     final estimate = ZoneSlotEstimate();
     final zone = <String, dynamic>{};
