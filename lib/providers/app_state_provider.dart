@@ -462,6 +462,31 @@ bool authTookNewSlot(Map<String, dynamic> authResult) =>
     !authResult.containsKey('slots_available') &&
     !authResult.containsKey('resume_counter');
 
+/// The server replaces the zone map on each status refresh. Only discount
+/// a new slot against the snapshot that predates its admission. Keep the
+/// reported count intact across reconnects and replacement sessions.
+class ZoneSlotEstimate {
+  Map<String, dynamic>? _beforeAdmission;
+
+  int? available(Map<String, dynamic>? zone) {
+    final count = zone?['slots_available'] as int?;
+    return identical(zone, _beforeAdmission) && count != null && count > 0
+        ? count - 1
+        : count;
+  }
+
+  void admit(Map<String, dynamic> zone, Map<String, dynamic> authResult) {
+    if (authTookNewSlot(authResult)) {
+      _beforeAdmission = zone;
+    } else if (authResult.containsKey('slots_available') ||
+        authResult['tx_allowed'] != true) {
+      release();
+    }
+  }
+
+  void release() => _beforeAdmission = null;
+}
+
 /// The least time between two claims refreshes made by auto-reconnects
 /// inside one session. The server allows 60 `mine` calls an hour.
 @visibleForTesting
@@ -2544,7 +2569,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     return out;
   }
 
-  int? get zoneSlotsAvailable => _currentZone?['slots_available'] as int?;
+  final _slotEstimate = ZoneSlotEstimate();
+  int? get zoneSlotsAvailable => _slotEstimate.available(_currentZone);
   int? get zoneSlotsMax => _currentZone?['slots_max'] as int?;
 
   /// The zone's flood veto for the current radio preset, as /status (or a
@@ -9037,12 +9063,15 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       if (_devicePublicKey != null && _apiService.hasSession) {
         debugLog('[APP] Releasing API session');
         try {
-          await _apiService.requestAuth(
+          final release = await _apiService.requestAuth(
             reason: 'disconnect',
             publicKey: _devicePublicKey!,
             extras: releaseExtras,
           );
-          debugLog('[APP] API session released successfully');
+          if (release?['success'] == true && !_apiService.hasSession) {
+            _slotEstimate.release();
+            debugLog('[APP] API session released successfully');
+          }
         } catch (e) {
           debugError('[APP] Failed to release API session: $e');
           // Continue with disconnect anyway
@@ -14067,16 +14096,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           '[CAPACITY] Zone at TX capacity per auth, set slots_available=0');
     }
 
-    // If auth says TX allowed and we have slot data but server didn't provide updated count,
-    // decrement by 1 (we just took a slot). A reused session took none.
-    if (authTookNewSlot(authResult)) {
-      final available = _currentZone!['slots_available'] as int?;
-      if (available != null && available > 0) {
-        _currentZone!['slots_available'] = available - 1;
-        debugLog('[CAPACITY] Took a slot, slots_available=${available - 1}');
-      }
-    }
-
+    _slotEstimate.admit(_currentZone!, authResult);
     notifyListeners();
   }
 
