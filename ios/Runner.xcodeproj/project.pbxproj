@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		DAA700000000000000000012 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = DAA700000000000000000011 /* PrivacyInfo.xcprivacy */; };
+		DAA700000000000000000002 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = DAA700000000000000000001 /* PrivacyInfo.xcprivacy */; };
 		D15C00000000000000000005 /* received_packet.wav in Resources */ = {isa = PBXBuildFile; fileRef = D15C00000000000000000006 /* received_packet.wav */; };
 		D15C00000000000000000003 /* transmitted_packet.wav in Resources */ = {isa = PBXBuildFile; fileRef = D15C00000000000000000004 /* transmitted_packet.wav */; };
 		D15C00000000000000000001 /* disconnect_alert.wav in Resources */ = {isa = PBXBuildFile; fileRef = D15C00000000000000000002 /* disconnect_alert.wav */; };
@@ -146,6 +148,8 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		DAA700000000000000000011 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		DAA700000000000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		D15C00000000000000000006 /* received_packet.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = received_packet.wav; sourceTree = "<group>"; };
 		D15C00000000000000000004 /* transmitted_packet.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = transmitted_packet.wav; sourceTree = "<group>"; };
 		D15C00000000000000000002 /* disconnect_alert.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = disconnect_alert.wav; sourceTree = "<group>"; };
@@ -276,6 +280,7 @@
 		2CEC7BCDA4A562621033D8AD /* MeshMapperWatch */ = {
 			isa = PBXGroup;
 			children = (
+				DAA700000000000000000011 /* PrivacyInfo.xcprivacy */,
 				87786D0E1C88A11BAB16DA95 /* MeshMapperWatchApp.swift */,
 				64AD2A4CC4FD28C0416F14D0 /* ContentView.swift */,
 				111B35B32FAB66FA2E78E0BE /* Info.plist */,
@@ -368,6 +373,7 @@
 		97C146F01CF9000F007C117D /* Runner */ = {
 			isa = PBXGroup;
 			children = (
+				DAA700000000000000000001 /* PrivacyInfo.xcprivacy */,
 				B30000000000000000000001 /* AppIntents */,
 				97C146FA1CF9000F007C117D /* Main.storyboard */,
 				97C146FD1CF9000F007C117D /* Assets.xcassets */,
@@ -615,6 +621,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				DAA700000000000000000012 /* PrivacyInfo.xcprivacy in Resources */,
 				E83718073D76FB741949ED05 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -623,6 +630,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				DAA700000000000000000002 /* PrivacyInfo.xcprivacy in Resources */,
 				97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */,
 				3B3967161E833CAA004F5970 /* AppFrameworkInfo.plist in Resources */,
 				97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */,
