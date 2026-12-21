@@ -86,7 +86,15 @@ class _Noise implements walk.WalkView {
   @override
   DateTime? get lastRx => _coin ? DateTime.utc(2026) : null;
   @override
-  int get waitingDrives => _random.nextInt(3);
+  Map<walk.DriveKey, walk.DriveState> get recordings => {
+        if (_coin)
+          (_mark, DateTime.utc(2026)): (
+            uploaded: _coin,
+            checkpoint: _coin ? Object() : null
+          ),
+      };
+  @override
+  bool get savingDrive => _coin;
   @override
   bool get appKeyPresent => _random.nextInt(4) == 0;
   @override
@@ -129,7 +137,9 @@ class _Phone implements walk.WalkView {
   @override
   DateTime? lastRx;
   @override
-  int waitingDrives = 0;
+  final recordings = <walk.DriveKey, walk.DriveState>{};
+  @override
+  bool savingDrive = false;
   @override
   bool appKeyPresent = false;
   @override
@@ -288,6 +298,79 @@ void main() {
           elapsed: () => clock,
           log: lines.add);
     }
+
+    final file = (_mark, DateTime.utc(2026));
+    final other = (_mark, DateTime.utc(2026, 1, 2));
+    const pending = (uploaded: false, checkpoint: null);
+    final interrupted = (uploaded: false, checkpoint: Object());
+    final uploaded = (uploaded: true, checkpoint: Object());
+
+    Future<String> observeFiles(
+        String id, void Function(_Phone, int) change) async {
+      final phone = _Phone()..connected = false;
+      phone.recordings[file] = pending;
+      phone.recordings[other] = pending;
+      final lines = <String>[];
+      final result = await walk.outcomeOf(
+          walk.stages.firstWhere((s) => s.id == id),
+          observer(phone, lines, onTick: (t) => change(phone, t)));
+      expect('$lines $result', isNot(contains(_mark)));
+      return result;
+    }
+
+    for (final id in [
+      'offline_upload_without_companion',
+      'upgrade_migration',
+      'late_retry'
+    ]) {
+      test('$id cannot pass just because a pending drive was deleted',
+          () async {
+        final result = await observeFiles(id, (phone, t) {
+          if (t == 1) phone.recordings[file] = interrupted;
+          if (t == (id == 'late_retry' ? 122 : 2)) {
+            phone.recordings.remove(file);
+          }
+        });
+        expect(result, startsWith('FAIL:'));
+      });
+
+      test('$id observes the saved drive being acknowledged', () async {
+        final result = await observeFiles(id, (phone, t) {
+          if (t == 2) phone.recordings[file] = interrupted;
+          if (t == (id == 'late_retry' ? 123 : 3)) {
+            phone.recordings[file] = uploaded;
+          }
+        });
+        expect(result, 'pass');
+      });
+    }
+
+    test('time before a failed attempt does not count towards the retry wait',
+        () async {
+      final result = await observeFiles('late_retry', (phone, t) {
+        if (t == 20) phone.recordings[file] = interrupted;
+        if (t == 121) phone.recordings[file] = uploaded;
+      });
+      expect(result, startsWith('FAIL: Did not hold'));
+    });
+
+    test('a slow successful upload is not an interruption', () async {
+      final result = await observeFiles('late_retry', (phone, t) {
+        if (t == 1) phone.recordings[file] = interrupted;
+        phone.savingDrive = t < 15;
+        if (t == 15) phone.recordings[file] = uploaded;
+      });
+      expect(result, startsWith('FAIL:'));
+    });
+
+    test('retrying a different drive cannot finish the interrupted one',
+        () async {
+      final result = await observeFiles('late_retry', (phone, t) {
+        if (t == 1) phone.recordings[file] = interrupted;
+        if (t == 122) phone.recordings[other] = uploaded;
+      });
+      expect(result, startsWith('FAIL:'));
+    });
 
     test('a local deadline pauses TX despite the earlier server permission',
         () async {

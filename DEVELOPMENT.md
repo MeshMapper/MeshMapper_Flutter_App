@@ -102,6 +102,11 @@ Before running it:
 - `upgrade_migration` runs alone, after installing a debug build of the last version
   that used the App key from the same computer, selecting the dev server in it and
   saving a drive. That is an update between two debug builds, not between store builds.
+- For `late_retry`, interrupt a saved drive upload after it starts. Stay offline
+  until the walk sees an incomplete delivery checkpoint and finishes its two-minute
+  wait. Then reconnect and retry the same recording. Check the server for a single
+  credit. A finished upload or a failure before the first checkpoint needs another
+  run. Keep a way to restore connectivity that works without launching a new app.
 
 The header of the file has the full list, the stages and the optional defines.
 `test/app_verification_walk_test.dart` checks the rules on the host (off by default,

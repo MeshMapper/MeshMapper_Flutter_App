@@ -40,7 +40,7 @@
 //     Android its release records must list this computer's debug signing
 //     certificate and this build number, and on iOS its verifier must accept
 //     the App Attest development environment (a TestFlight or App Store
-//     build uses the production one, and one verifier accepts only one).
+//     build uses production). Dev may accept both environments.
 //     Ask the operator before you start.
 //  4. For the "personal" role on a phone that could be verified, add
 //     --dart-define=PERSONAL_CLIENT=true, as for any personal build.
@@ -186,6 +186,11 @@ class WalkFailure implements Exception {
   final String message;
 }
 
+// Match a recording locally across immutable session updates. Neither the key
+// nor the checkpoint is printed, even on failure.
+typedef DriveKey = (String, DateTime);
+typedef DriveState = ({bool uploaded, Object? checkpoint});
+
 /// What a stage may read: the running app on a phone, a stand-in on the
 /// host. Read only.
 abstract interface class WalkView {
@@ -205,7 +210,8 @@ abstract interface class WalkView {
   bool get settingsLoaded;
   bool get installationLoaded;
   DateTime? get lastRx;
-  int get waitingDrives;
+  Map<DriveKey, DriveState> get recordings;
+  bool get savingDrive;
   bool get appKeyPresent;
   Future<bool> retiredKeyAbsent();
 }
@@ -247,9 +253,23 @@ class _AppView implements WalkView {
   bool get installationLoaded => _app.grants != null;
   @override
   DateTime? get lastRx => _app.rxLogEntries.lastOrNull?.timestamp;
+  // Each delivery checkpoint replaces the immutable journal map. Use an
+  // opaque token so the walk never retains the contents of an old request.
+  final _checkpoints = Expando<Object>();
   @override
-  int get waitingDrives =>
-      _app.offlineSessions.where((s) => !s.uploaded).length;
+  Map<DriveKey, DriveState> get recordings => {
+        for (final s in _app.offlineSessions)
+          if (!_app.isRecordingSession(s.filename))
+            (s.filename, s.createdAt): (
+              uploaded: s.uploaded,
+              checkpoint: s.delivery.isEmpty
+                  ? null
+                  : (_checkpoints[s.delivery] ??= Object()),
+            ),
+      };
+  @override
+  bool get savingDrive =>
+      _app.isUploadingOfflineSession || _app.hasUnsavedSessions;
   @override
   bool get appKeyPresent => ServerConfig.apiKey.isNotEmpty;
   @override
@@ -448,12 +468,24 @@ Future<void> _secondPhone(Walk w) async {
       time: const Duration(minutes: 3));
 }
 
+Map<DriveKey, DriveState> _pending(Walk w) => {
+      for (final entry in w.view.recordings.entries)
+        if (!entry.value.uploaded) entry.key: entry.value,
+    };
+
+bool _uploaded(Walk w, Iterable<DriveKey> drives) {
+  if (w.view.savingDrive) return false;
+  final now = w.view.recordings;
+  return drives.any((key) => now[key]?.uploaded == true);
+}
+
 Future<void> _offlineWithoutCompanion(Walk w) async {
-  await w.until('a saved offline drive', () => w.view.waitingDrives > 0);
-  final waiting = w.view.waitingDrives;
+  await w.until('a saved offline drive', () => _pending(w).isNotEmpty);
   await w.until('the radio disconnected', () => !w.view.connected);
+  final waiting = _pending(w);
   await w.until('a saved drive uploaded with no radio connected',
-      () => w.view.waitingDrives < waiting && !w.view.connected);
+      () => _uploaded(w, waiting.keys),
+      never: () => w.view.connected);
   w.need(w.status == null, 'the upload must leave nothing held');
 }
 
@@ -462,27 +494,50 @@ Future<void> _upgradeMigration(Walk w) async {
   w.need(await w.view.retiredKeyAbsent(),
       'the retired dev key must be gone from secure storage');
   await w.until('the app settings loaded', () => w.view.settingsLoaded);
-  final waiting = w.view.waitingDrives;
+  final waiting = _pending(w);
   w.need(
-      waiting > 0,
+      waiting.isNotEmpty,
       'drives saved by the old build must still be queued. Run this stage '
       'alone, right after updating in place with saved drives.');
   await w.until('an old saved drive uploaded after enrollment',
-      () => w.view.waitingDrives < waiting && w.enrolled);
+      () => w.enrolled && _uploaded(w, waiting.keys));
   w.need(w.status == null, 'the upload must leave nothing held');
 }
 
 Future<void> _lateRetry(Walk w) async {
-  await w.until(
-      'a saved drive waiting to upload', () => w.view.waitingDrives > 0);
-  final waiting = w.view.waitingDrives;
-  w.say('Start the upload, cut the network while it runs, wait at least two '
-      'minutes, restore the network and retry.');
-  await w.holds('the interrupted drive is kept on the phone',
-      () => w.view.waitingDrives >= waiting,
-      time: const Duration(minutes: 2));
-  await w.until(
-      'the retried upload finished', () => w.view.waitingDrives < waiting);
+  await w.until('a saved drive waiting to upload',
+      () => !w.view.savingDrive && _pending(w).isNotEmpty);
+  final waiting = _pending(w);
+  w.say(
+      'Start the upload and interrupt the network. Wait for the retry prompt.');
+  late DriveKey drive;
+  late Object attempt;
+  // A smaller queue could mean deletion. Require a new delivery checkpoint
+  // from an attempt that ended with the original recording still pending.
+  await w.until('an interrupted upload', () {
+    if (w.view.savingDrive) return false;
+    final now = w.view.recordings;
+    for (final entry in waiting.entries) {
+      final state = now[entry.key];
+      w.need(state != null && !state.uploaded,
+          'A saved drive disappeared or uploaded before interruption.');
+      final checkpoint = state?.checkpoint;
+      if (checkpoint != null && checkpoint != entry.value.checkpoint) {
+        drive = entry.key;
+        attempt = checkpoint;
+        return true;
+      }
+    }
+    return false;
+  });
+  await w.holds('the interrupted drive is kept on the phone', () {
+    final state = w.view.recordings[drive];
+    return !w.view.savingDrive &&
+        state?.uploaded == false &&
+        state?.checkpoint == attempt;
+  }, time: const Duration(minutes: 2));
+  w.say('Restore the network and retry the interrupted drive now.');
+  await w.until('the retried upload finished', () => _uploaded(w, [drive]));
   w.need(w.status == null, 'the upload must leave nothing held');
 }
 
@@ -598,7 +653,7 @@ const List<WalkStage> stages = [
       'late_retry',
       null,
       'Owner: start uploading a saved drive, cut the network while it runs, '
-          'wait at least two minutes, restore the network and retry.',
+          'wait for the two-minute check to finish, then reconnect and retry.',
       'The drive stays on the phone while interrupted and finishes on the '
           'retry. Operator checks nothing was credited twice.',
       _lateRetry),
