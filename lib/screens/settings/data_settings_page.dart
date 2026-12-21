@@ -594,71 +594,77 @@ class _OfflineSessionTile extends StatelessWidget {
     final isUploaded = session.uploaded;
     final uploadEnabled = enabled && !recording;
 
-    return ListTile(
-      onTap: (isUploaded && _hasSummary)
-          ? () => _showSummaryDialog(context)
-          : null,
-      leading: Icon(
-        isUploaded ? Icons.cloud_done : Icons.cloud_off,
-        color: isUploaded ? Colors.green : Colors.orange,
-      ),
-      title: Text(session.filename),
-      subtitle: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('${session.recordSummary} • ${session.displayDate}'),
-          if (session.localOnly && !isUploaded)
-            const Text(
-                'Recording proof unavailable. Keep this file or export its data.',
-                style: TextStyle(fontSize: 12)),
-          if (recording)
-            const Text('Finish recording before uploading',
-                style: TextStyle(fontSize: 12)),
-          if (isUploaded)
-            Text(
-              _hasSummary ? 'Uploaded · ${_placementSummary()}' : 'Uploaded',
-              style: const TextStyle(
-                  color: Colors.green,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500),
-            ),
-          if (session.deviceName != null)
-            Text(
-              'Device: ${session.deviceName}',
-              style: TextStyle(color: Colors.grey.shade600, fontSize: 11),
-            ),
-        ],
-      ),
-      isThreeLine: session.deviceName != null || isUploaded || recording,
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // Download button - always available
-          Builder(
-            builder: (buttonContext) => IconButton(
-              icon: const Icon(Icons.download),
-              onPressed: () => onDownload(globalRectOf(buttonContext)),
-              tooltip: 'Download JSON',
-              color: Colors.blue,
-            ),
+    final actions = Wrap(
+      children: [
+        // Download button - always available
+        Builder(
+          builder: (buttonContext) => IconButton(
+            icon: const Icon(Icons.download),
+            onPressed: () => onDownload(globalRectOf(buttonContext)),
+            tooltip: 'Download JSON',
+            color: Colors.blue,
           ),
-          // Upload button - only when not uploaded
-          if (!isUploaded)
-            IconButton(
-              icon: const Icon(Icons.cloud_upload),
-              onPressed: uploadEnabled ? onUpload : null,
-              tooltip: 'Upload session',
-              color: uploadEnabled ? Colors.green : Colors.grey,
-            ),
-          // Delete button - always available
+        ),
+        // Upload button - only when not uploaded
+        if (!isUploaded)
           IconButton(
-            icon: const Icon(Icons.delete_outline),
-            onPressed: uploadEnabled ? onDelete : null,
-            tooltip: 'Delete session',
-            color: Colors.red,
+            icon: const Icon(Icons.cloud_upload),
+            onPressed: uploadEnabled ? onUpload : null,
+            tooltip: 'Upload session',
+            color: uploadEnabled ? Colors.green : Colors.grey,
           ),
-        ],
-      ),
+        // Delete button - always available
+        IconButton(
+          icon: const Icon(Icons.delete_outline),
+          onPressed: uploadEnabled ? onDelete : null,
+          tooltip: 'Delete session',
+          color: Colors.red,
+        ),
+      ],
     );
+    return LayoutBuilder(builder: (context, constraints) {
+      // A trailing button strip can leave too little room to identify a file.
+      final compact = constraints.maxWidth < 440 ||
+          MediaQuery.textScalerOf(context).scale(16) > 20;
+      return ListTile(
+        onTap: (isUploaded && _hasSummary)
+            ? () => _showSummaryDialog(context)
+            : null,
+        leading: Icon(
+          isUploaded ? Icons.cloud_done : Icons.cloud_off,
+          color: isUploaded ? Colors.green : Colors.orange,
+        ),
+        title: Text(session.filename),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('${session.recordSummary} • ${session.displayDate}'),
+            if (session.localOnly && !isUploaded)
+              const Text(
+                  'Recording proof unavailable. Keep this file or export its data.',
+                  style: TextStyle(fontSize: 12)),
+            if (recording)
+              const Text('Finish recording before uploading',
+                  style: TextStyle(fontSize: 12)),
+            if (isUploaded)
+              Text(
+                _hasSummary ? 'Uploaded · ${_placementSummary()}' : 'Uploaded',
+                style: const TextStyle(
+                    color: Colors.green,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500),
+              ),
+            if (session.deviceName != null)
+              Text(
+                'Device: ${session.deviceName}',
+                style: TextStyle(color: Colors.grey.shade600, fontSize: 11),
+              ),
+            if (compact) actions,
+          ],
+        ),
+        isThreeLine: session.deviceName != null || isUploaded || recording,
+        trailing: compact ? null : actions,
+      );
+    });
   }
 }
