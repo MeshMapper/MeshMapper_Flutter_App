@@ -10,11 +10,29 @@ import '../../utils/debug_logger_io.dart';
 import '../server_config.dart';
 import 'models.dart';
 
+/// Display only. An unknown or missing hint leaves the original verdict intact.
+enum VerificationDetail {
+  bootloader('bootloader_unlocked'),
+  operatingSystem('os_unrecognized'),
+  bootState('boot_unsupported'),
+  appSigner('app_signer_unrecognized');
+
+  const VerificationDetail(this.code);
+  final String code;
+  static VerificationDetail? parse(String? code) {
+    for (final detail in values) {
+      if (code == detail.code) return detail;
+    }
+    return null;
+  }
+}
+
 /// A redacted error suitable for routing to a driver action.
 class GrantFailure implements Exception {
-  const GrantFailure(this.status, {this.retryAfter, this.requestId});
+  const GrantFailure(this.status, {this.retryAfter, this.requestId, this.detail});
 
   final AuthStatus status;
+  final VerificationDetail? detail;
   final Duration? retryAfter;
   final String? requestId;
 
@@ -28,7 +46,7 @@ const invalidProof = GrantFailure(AuthStatus.proofInvalid);
 /// Apply one deadline to the request and response, including a stalled body.
 Future<http.Response> sendGrantRequest(
     http.Client client, Uri url, List<int> body, int limit,
-    {String? appleDistribution, String? portalFallback}) {
+    {String? appleDistribution, String? portalFallback, bool explain = false}) {
   final abort = Completer<void>();
   final request = http.AbortableRequest('POST', url, abortTrigger: abort.future)
     ..followRedirects = false
@@ -37,6 +55,7 @@ Future<http.Response> sendGrantRequest(
       'User-Agent': AppConstants.userAgent,
       if (appleDistribution != null) 'X-MM-IOS-Distribution': appleDistribution,
       if (portalFallback != null) 'X-MM-Portal-Fallback': portalFallback,
+      if (explain) 'X-MM-Explain-Verification': '1',
     })
     ..bodyBytes = body;
   return _readGrantResponse(client, request, limit).timeout(
@@ -124,7 +143,7 @@ class EnrollmentClient {
   }
 
   Future<AuthGrant> exchange(AuthPurpose purpose, String envelope,
-      {String? appleDistribution, String? portalFallback}) async {
+      {String? appleDistribution, String? portalFallback, bool explain = false}) async {
     final route = switch (purpose) {
       AuthPurpose.collect ||
       AuthPurpose.recover ||
@@ -134,12 +153,14 @@ class EnrollmentClient {
       _ => 'enroll',
     };
     return AuthGrant.fromJson(await _post(route, envelope,
+        explain: explain &&
+            (purpose == AuthPurpose.enroll || purpose == AuthPurpose.rotate),
         appleDistribution: appleDistribution,
         portalFallback: purpose == AuthPurpose.portalConsent ? portalFallback : null));
   }
 
   Future<Map<String, Object?>> _post(String route, String body,
-      {String? appleDistribution, String? portalFallback}) async {
+      {String? appleDistribution, String? portalFallback, bool explain = false}) async {
     if (_revision != ServerConfig.revision.value ||
         server != ServerConfig.environment) {
       throw unavailable;
@@ -155,7 +176,8 @@ class EnrollmentClient {
     try {
       response = await sendGrantRequest(_client,
           Uri.parse('${server.audience}/app-auth/$route'), encoded, 16384,
-          appleDistribution: appleDistribution, portalFallback: portalFallback);
+          appleDistribution: appleDistribution, portalFallback: portalFallback,
+          explain: explain);
     } catch (error) {
       final reason = switch (error) {
         TimeoutException() => 'timeout',
@@ -194,7 +216,10 @@ class EnrollmentClient {
                 reply.status == AuthStatus.signInRequired)) {
       throw unavailable;
     }
-    throw GrantFailure(reply.status, requestId: reply.requestId);
+    throw GrantFailure(reply.status, requestId: reply.requestId,
+        detail: explain && reply.status == AuthStatus.verificationUnsupported
+            ? VerificationDetail.parse(response.headers['x-mm-verification-detail'])
+            : null);
   }
 
   void close() => _client.close();

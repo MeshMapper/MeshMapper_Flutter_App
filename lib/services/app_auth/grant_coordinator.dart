@@ -68,6 +68,40 @@ class GrantCoordinator extends ChangeNotifier {
         _keys = keys {
     portal.onUploadSignOut = signOutUpload;
     portal.onUploadCallback = _callback;
+    final ref = _journal['portalFallback'];
+    if (platform == AuthPlatform.android &&
+        ref is String &&
+        ref.startsWith('check.')) {
+      unawaited(_restoreDetail(ref));
+    }
+  }
+
+  (String, VerificationDetail)? _detail;
+  VerificationDetail? _retryDetail;
+
+  VerificationDetail? get verificationDetail {
+    if (personalCheckUnsupported) return _retryDetail;
+    final cached = _detail;
+    if (cached == null ||
+        status != AuthStatus.verificationUnsupported ||
+        cached.$1 != _journal['portalFallback']) {
+      return null;
+    }
+    return cached.$2;
+  }
+
+  Future<void> _restoreDetail(String ref) async {
+    final value = await SecureTokenStore().readVerificationDetail(store.server);
+    if (!current ||
+        ref != _journal['portalFallback'] ||
+        value == null ||
+        !value.startsWith('$ref:')) {
+      return;
+    }
+    final detail = VerificationDetail.parse(value.substring(ref.length + 1));
+    if (detail == null) return;
+    _detail = (ref, detail);
+    notifyListeners();
   }
 
   final AuthStore store;
@@ -225,6 +259,14 @@ class GrantCoordinator extends ChangeNotifier {
 
   AuthStatus? get status => _hold ?? _event;
 
+  // An optional upgrade can fail without revoking the existing approval.
+  bool get personalCheckUnsupported =>
+      personal &&
+      enrolled &&
+      _state?.approvalId != null &&
+      _hold == null &&
+      _event == AuthStatus.verificationUnsupported;
+
   /// The server refused a proof and dated its reply more than the proof
   /// window away from this phone's clock, which explains the refusal. Known
   /// only until the next change of authority or restart, and never for any
@@ -328,7 +370,10 @@ class GrantCoordinator extends ChangeNotifier {
         // A synchronous refusal invalidates this epoch before persisting its
         // hold. Preserve the typed refusal for the initiating UI.
         debugLog('[AUTH] verification status=${failure.status.name}');
-        if (current && epoch == _epoch) _event = failure.status;
+        if (current && epoch == _epoch) {
+          _event = failure.status;
+          _retryDetail = failure.detail;
+        }
         rethrow;
       } catch (error) {
         // Never stringify an exception. It can include raw verification data.
@@ -1038,6 +1083,12 @@ class GrantCoordinator extends ChangeNotifier {
             final ref = authDigest(
                 utf8.encode('portal-fallback:${_original!.challengeId}'));
             journal['portalFallback'] = 'check.$ref';
+            final detail = failure.detail;
+            _detail = detail == null ? null : ('check.$ref', detail);
+            if (detail != null) {
+              unawaited(SecureTokenStore().writeVerificationDetail(
+                  store.server, 'check.$ref:${detail.code}'));
+            }
           }
           final nextEpoch = _invalidate(hold);
           await _save(
@@ -1271,6 +1322,7 @@ class GrantCoordinator extends ChangeNotifier {
     final started = _now();
     if (c.expiresAt <= _seconds) throw unavailable;
     final response = await _client.exchange(c.purpose, envelope,
+        explain: c.provider == AuthProvider.android,
         appleDistribution: distribution,
         portalFallback: _journal['portalFallback'] as String?);
     _check(epoch);

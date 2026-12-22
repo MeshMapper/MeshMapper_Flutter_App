@@ -15,6 +15,7 @@ String installationStatus(GrantCoordinator? access) {
   if (access == null) return 'Status unavailable';
   if (access.keyMissing) return 'Installation key missing';
   if (access.awaitingConsent) return 'Waiting for browser confirmation';
+  if (access.personalCheckUnsupported) return 'Personal uploads approved';
   if (access.status case final status?) {
     if (status == AuthStatus.deviceUnsupported ||
         status == AuthStatus.verificationUnsupported) {
@@ -32,6 +33,17 @@ String installationStatus(GrantCoordinator? access) {
   if (access.personalBuild) return 'Personal approval needed';
   return 'Not yet verified';
 }
+
+String _automaticCheckReason(VerificationDetail detail) => switch (detail) {
+  VerificationDetail.bootloader =>
+    'Android reported that this phone’s bootloader is unlocked.',
+  VerificationDetail.operatingSystem =>
+    'MeshMapper doesn’t recognize the signing key for this version of Android.',
+  VerificationDetail.bootState =>
+    'Android couldn’t confirm a supported boot state.',
+  VerificationDetail.appSigner =>
+    'MeshMapper doesn’t recognize the key that signed this copy of the app.',
+};
 
 class InstallationStatusPage extends StatelessWidget {
   const InstallationStatusPage({super.key});
@@ -68,6 +80,7 @@ class InstallationStatusPage extends StatelessWidget {
   Widget _uploadAccess(BuildContext context, AppStateProvider appState,
       GrantCoordinator access) {
     final status = access.status;
+    final detail = access.verificationDetail;
     final name = access.accountName;
     final user = access.portal.uploadAccount?.username;
     final userId = access.portal.uploadAccount?.id;
@@ -78,7 +91,8 @@ class InstallationStatusPage extends StatelessWidget {
         !appState.isConnecting;
     final active = access.hasApplication;
     final personal = access.personal;
-    final paused = access.needsRecovery || status != null;
+    final paused = access.needsRecovery ||
+        (status != null && !access.personalCheckUnsupported);
     final showConsent = access.canConsent;
     final canReturn = access.requiresReauthentication &&
         access.sameAccount != false &&
@@ -98,6 +112,16 @@ class InstallationStatusPage extends StatelessWidget {
             'Your saved drives stay on this phone.',
       _ when access.awaitingConsent =>
         'Finish authorizing uploads in your browser or cancel this request.',
+      AuthStatus.verificationUnsupported when access.personalCheckUnsupported =>
+        '${detail == null ? "Automatic verification is unavailable." : _automaticCheckReason(detail)} '
+            'Your personal upload approval still applies.',
+      AuthStatus.verificationUnsupported when detail != null =>
+        '${_automaticCheckReason(detail)} '
+            'You can request personal uploads through My MeshMapper.',
+      AuthStatus.deviceUnsupported when access.platform != AuthPlatform.other =>
+        'This phone or app version cannot be verified automatically. '
+            '${access.platform == AuthPlatform.android ? "Android key attestation" : "Apple App Attest"} '
+            'is unavailable. You can request personal uploads through My MeshMapper.',
       final reason? => verificationMessage(reason, clockOff: access.clockOff),
       _ when access.busy => 'Checking this installation with the server.',
       _ when access.needsRecovery => 'Try again to finish verification.',
@@ -108,7 +132,7 @@ class InstallationStatusPage extends StatelessWidget {
       _ when access.enrolled =>
         'The server allowed uploads at the last check. You can check again without connecting your radio.',
       _ when access.personalBuild =>
-        'Sign in to request personal uploads for this installation.',
+        'Personal builds use My MeshMapper for upload access. Sign in to request personal uploads.',
       _ =>
         'MeshMapper checks this installation when you connect online. You can record offline at any time.',
     };
@@ -225,7 +249,7 @@ class InstallationStatusPage extends StatelessWidget {
                       })
                   : null,
               child: Text(switch (status) {
-                null when !paused => 'Check now',
+                _ when !paused => 'Check now',
                 AuthStatus.approvalPending => 'Check approval',
                 AuthStatus.verificationUnavailable ||
                 AuthStatus.rateLimited =>

@@ -168,6 +168,14 @@ class SecureTokenStore implements PortalTokenStore, RepeaterPasswordStore {
     }
   }
 
+  // Display-only cache. Keep it outside the versioned authorization state
+  // so older clients can still read their installation after a downgrade.
+  Future<String?> readVerificationDetail(ServerEnvironment server) =>
+      _readSafely('verification_detail_${server.name}');
+
+  Future<void> writeVerificationDetail(ServerEnvironment server, String value) =>
+      _writeSafely('verification_detail_${server.name}', value);
+
   @override
   Future<String?> readToken() => _readSafely(tokenKey);
 

@@ -1746,7 +1746,13 @@ On mobile, **Account & Access** groups **MeshMapper Account** and
 signed out or when Developer Tools is locked. Opening Installation Status
 reads the selected server’s local state without starting verification.
 
-Only the explicit portal consent exchange can carry an optional diagnostic
+Android enrollment and rotation opt in with `X-MM-Explain-Verification: 1`.
+Installation Status can explain a confirmed unsupported decision using an
+allowlisted `X-MM-Verification-Detail` code. A separate secure display cache
+per server ties the code to the current fallback reference. Missing or unknown
+codes leave the general message in place. Never use this cache for access.
+
+Only the explicit portal consent exchange can carry an optional fallback
 header. It reports a personal build, a device without attestation, or a
 one-time digest of the Android challenge ID for an unsupported decision.
 The diagnostic never determines access or changes the signed request.

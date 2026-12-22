@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:hive/hive.dart';
@@ -165,6 +166,10 @@ void main() {
     final input = jsonDecode(request.body) as Map<String, dynamic>;
     final source = request.headers['X-MM-IOS-Distribution'];
     final fallback = request.headers['X-MM-Portal-Fallback'];
+    final explains = request.url.path == '/app-auth/enroll' &&
+        input['provider'] == 'android_key_attestation' &&
+        ['enroll', 'rotate'].contains(input['purpose']);
+    expect(request.headers['X-MM-Explain-Verification'], explains ? '1' : null);
     if (input['purpose'] == 'portal_consent' && request.url.path == '/app-auth/enroll') {
       fallbackReports.add(fallback);
     } else {
@@ -7497,6 +7502,95 @@ void main() {
       expect((await require()).credentials.approvalId, approval);
       expect(coordinator.accountName, 'second');
     });
+  });
+
+  for (final entry in {
+    'bootloader_unlocked': 'bootloader is unlocked',
+    'os_unrecognized': 'signing key for this version of Android',
+    'boot_unsupported': 'supported boot state',
+    'app_signer_unrecognized': 'key that signed this copy',
+    'unexpected detail': 'This installation could not be verified',
+  }.entries) {
+    testWidgets('Installation Status explains ${entry.key}', (tester) async {
+      final app = (await tester.runAsync(() async {
+        respond = (_) => http.Response(
+            denial(AuthStatus.verificationUnsupported).body, 403,
+            headers: {'x-mm-verification-detail': entry.key});
+        await expectLater(require(), failed);
+        return provider((_, __, ___, ____) async => fail('no drive'));
+      }))!;
+      await tester.pumpWidget(ChangeNotifierProvider.value(
+          value: app, child: const MaterialApp(home: InstallationStatusPage())));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(entry.value), findsOneWidget);
+      expect(find.textContaining(entry.key), findsNothing);
+      expect(find.text('Request personal uploads'), findsOneWidget);
+      expect(starts, isEmpty);
+    });
+  }
+
+  test('older replies cannot inherit another check’s explanation', () async {
+    FlutterSecureStorage.setMockInitialValues({
+      'verification_detail_${store.server.name}': 'check.other:bootloader_unlocked',
+    });
+    await unsupported();
+    await restart();
+    await Future<void>.delayed(Duration.zero);
+    expect(coordinator.status, AuthStatus.verificationUnsupported);
+    expect(coordinator.verificationDetail, isNull);
+  });
+
+  test('automatic failure detail survives restart and clears on approval',
+      () async {
+    FlutterSecureStorage.setMockInitialValues({});
+    respond = (_) => http.Response(
+        denial(AuthStatus.verificationUnsupported).body, 403,
+        headers: {'x-mm-verification-detail': 'bootloader_unlocked'});
+    await expectLater(require(), failed);
+    expect(coordinator.verificationDetail, VerificationDetail.bootloader);
+    await restart();
+    await Future<void>.delayed(Duration.zero);
+    expect(coordinator.verificationDetail, VerificationDetail.bootloader);
+    respond = null;
+    await coordinator.beginConsent(AuthPurpose.portalConsent);
+    await callback();
+    expect((await require()).provider, AuthProvider.portal);
+    expect(coordinator.verificationDetail, isNull);
+  });
+
+  testWidgets('unsupported automatic retry keeps existing personal approval',
+      (tester) async {
+    final app = (await tester.runAsync(() async {
+      // Start with portal approval so rotation uses the second fixture key.
+      personalBuild = true;
+      await restart();
+      await coordinator.beginConsent(AuthPurpose.portalConsent);
+      await callback();
+      expect((await require()).provider, AuthProvider.portal);
+      respond = (_) => http.Response(
+          denial(AuthStatus.verificationUnsupported).body, 403,
+          headers: {'x-mm-verification-detail': 'bootloader_unlocked'});
+      await expectLater(coordinator.verifyAgain(rotate: true), failed);
+      expect(exchanges.last['purpose'], 'rotate');
+      expect(installationStatus(coordinator), 'Personal uploads approved');
+      return provider((_, __, ___, ____) async => fail('no drive'));
+    }))!;
+    await tester.pumpWidget(ChangeNotifierProvider.value(
+        value: app, child: const MaterialApp(home: InstallationStatusPage())));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('bootloader is unlocked'), findsOneWidget);
+    expect(find.textContaining('approval still applies'), findsOneWidget);
+    expect(find.text('Request personal uploads'), findsNothing);
+    expect(find.text('Check now'), findsOneWidget);
+  });
+
+  test('a verification hint cannot soften a rejection', () async {
+    respond = (_) => http.Response(denial(AuthStatus.proofInvalid).body, 403,
+        headers: {'x-mm-verification-detail': 'bootloader_unlocked'});
+    await expectLater(require(), failed);
+    expect(coordinator.status, AuthStatus.proofInvalid);
+    expect(coordinator.verificationDetail, isNull);
+    expect(coordinator.canConsent, isFalse);
   });
 
   testWidgets(
