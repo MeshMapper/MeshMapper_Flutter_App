@@ -23,6 +23,19 @@ final claimB = RepeaterClaim(
 );
 
 void main() {
+  test('the account list only uses linked radios, even while disconnected', () {
+    final cache = RepeaterClaimsCache({
+      companionA: [claimA],
+      companionB: [claimB],
+    });
+    final linked = [companionB.toLowerCase()];
+    expect(cache.claimsFor(null, linked: linked), [claimB]);
+    expect(cache.claimsFor(companionA, linked: linked), isEmpty);
+    expect(cache.claimsFor(companionB, linked: linked), [claimB]);
+    expect(cache.claimsFor(null, linked: const []), isEmpty);
+    expect(cache.claimsFor(companionA), [claimA]);
+  });
+
   test('returns the cached union only while no companion is connected', () {
     final cache = RepeaterClaimsCache({
       companionA: [claimA],

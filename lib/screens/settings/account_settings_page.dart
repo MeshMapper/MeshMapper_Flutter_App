@@ -90,6 +90,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage>
     final connectedPubkey =
         appState.isConnected ? appState.devicePublicKey?.toUpperCase() : null;
     final account = appState.portalAccount;
+    final claims = appState.portalRepeaterClaims;
     final overview = appState.portalOverview;
 
     return Scaffold(
@@ -239,15 +240,15 @@ class _AccountSettingsPageState extends State<AccountSettingsPage>
           // confirms a login, without changing radio administration on the map.
           if (account != null)
             SettingsSectionCard(title: 'My Repeaters', children: [
-              if (appState.repeaterClaims.isEmpty)
+              if (claims.isEmpty)
                 const ListTile(
                   leading: Icon(Icons.cell_tower),
-                  title: Text('No repeaters claimed yet'),
+                  title: Text('No cached claims for linked radios'),
                   subtitle: Text('Pick a repeater on the map and tap Manage to '
                       'log in with its admin password'),
                 )
               else
-                for (final claim in appState.repeaterClaims)
+                for (final claim in claims)
                   ListTile(
                     leading: const Icon(Icons.cell_tower),
                     title: Text(claim.name.isEmpty

@@ -938,6 +938,37 @@ void main() {
       expect(service.account!.displayName, 'sparkgap');
     });
 
+    test('an identity change cannot inherit cached radios without a list',
+        () async {
+      final service = await signedIn(recordingClient(
+          (_) => http.Response(tokenBody(), 200)));
+      service.hydrateAccount(const PortalAccount(
+          id: 8, username: 'old', displayName: 'Old'));
+      service.hydrateLinkedPubkeys(['AE' * 32]);
+      expect(await service.refreshMe(), isTrue);
+      expect(service.uploadAccount?.username, 'sparkgap');
+      expect(service.linkedPubkeys, isEmpty);
+    });
+
+    test('bad profile fields cannot crash refresh or attribute old radios',
+        () async {
+      final service = await signedIn(recordingClient((_) => http.Response(
+          '{"ok":true,"user":{"id":"oops","username":"unknown"},'
+          '"pubkeys":[{"pubkey":"AA","points":"unknown"}]}', 200)));
+      expect(await service.refreshMe(), isFalse);
+      expect(service.uploadAccount, isNull);
+      expect(service.isSignedIn, isTrue);
+    });
+
+    test('a malformed companion score does not interrupt a valid login',
+        () async {
+      final service = await signedIn(recordingClient((_) => http.Response(
+          '{"ok":true,"user":{"id":7,"username":"sparkgap"},'
+          '"pubkeys":[{"pubkey":"AA","points":"unknown"}]}', 200)));
+      expect(await service.refreshMe(), isTrue);
+      expect(service.linkedPubkeys.single.points, 0);
+    });
+
     test('me is throttled to once an hour unless forced', () async {
       final service = await signedIn(recordingClient((_) => http.Response(
           '{"ok":true,"user":{"id":7,"username":"a"},"pubkeys":[]}', 200)));
@@ -955,8 +986,9 @@ void main() {
       // failed reconnect rather than a skipped refresh.
       final service = await signedIn(recordingClient(
           (_) => http.Response('{"ok":true,"user":[],"pubkeys":[]}', 200)));
-      expect(await service.refreshMe(), isTrue);
+      expect(await service.refreshMe(), isFalse);
       expect(service.account, isNull);
+      expect(service.isSignedIn, isTrue);
     });
 
     String meBodyWithOverview() => jsonEncode({

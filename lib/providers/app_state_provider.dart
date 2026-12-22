@@ -1526,6 +1526,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   List<RepeaterClaim> get repeaterClaims =>
       _repeaterClaimsCache.claimsFor(_devicePublicKey);
 
+  List<RepeaterClaim> get portalRepeaterClaims => portalAccount == null
+      ? const []
+      : _repeaterClaimsCache.claimsFor(_devicePublicKey,
+          linked: _portalLinkedPubkeys);
+
   bool isRepeaterClaimed(String hex) {
     final wanted = hex.toUpperCase();
     return repeaterClaims.any((c) => c.repeaterHex == wanted);

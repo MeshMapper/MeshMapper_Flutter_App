@@ -16,17 +16,23 @@ class RepeaterClaimsCache {
         });
 
   /// Claims for the connected companion, or the deduplicated offline list.
-  List<RepeaterClaim> claimsFor(String? connectedPublicKey) {
+  /// The account menu supplies its linked keys. Radio management can still
+  /// use the local cache independently of a portal login.
+  List<RepeaterClaim> claimsFor(String? connectedPublicKey,
+      {Iterable<String>? linked}) {
+    final allowed = linked?.map((key) => key.toUpperCase()).toSet();
     final key = _normalizedKey(connectedPublicKey);
     if (key != null) {
+      if (allowed != null && !allowed.contains(key)) return const [];
       return List<RepeaterClaim>.unmodifiable(
           _claimsByPubkey[key] ?? const <RepeaterClaim>[]);
     }
 
     final seen = <String>{};
     final claims = <RepeaterClaim>[];
-    for (final list in _claimsByPubkey.values) {
-      for (final claim in list) {
+    for (final entry in _claimsByPubkey.entries) {
+      if (allowed != null && !allowed.contains(entry.key)) continue;
+      for (final claim in entry.value) {
         if (seen.add(claim.repeaterHex.toUpperCase())) claims.add(claim);
       }
     }

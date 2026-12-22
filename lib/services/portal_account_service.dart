@@ -85,9 +85,11 @@ class PortalAccount {
   /// lazily-added nullable column server-side, so it coalesces to `username`.
   static PortalAccount? fromJson(Map<String, dynamic>? json) {
     if (json == null) return null;
-    final id = (json['id'] as num?)?.toInt();
+    final id = json['id'];
     final username = json['username'];
-    if (id == null || username is! String || username.isEmpty) return null;
+    if (id is! int || id <= 0 || username is! String || username.isEmpty) {
+      return null;
+    }
     final display = json['display_name'];
     return PortalAccount(
       id: id,
@@ -106,9 +108,11 @@ class PortalAccount {
 
   static PortalAccount? fromCache(Map<dynamic, dynamic>? cache) {
     if (cache == null) return null;
-    final id = (cache['user_id'] as num?)?.toInt();
+    final id = cache['user_id'];
     final username = cache['username'];
-    if (id == null || username is! String || username.isEmpty) return null;
+    if (id is! int || id <= 0 || username is! String || username.isEmpty) {
+      return null;
+    }
     final display = cache['display_name'];
     return PortalAccount(
       id: id,
@@ -135,12 +139,13 @@ class LinkedPubkey {
 
   static LinkedPubkey? fromJson(Map<String, dynamic> json) {
     final pubkey = json['pubkey'];
+    final points = json['points'];
     if (pubkey is! String || pubkey.isEmpty) return null;
     return LinkedPubkey(
       pubkey: pubkey.toUpperCase(),
       label: json['label'] is String ? json['label'] as String : '',
       name: json['name'] is String ? json['name'] as String : '',
-      points: (json['points'] as num?)?.toInt() ?? 0,
+      points: points is num && points.isFinite ? points.toInt() : 0,
     );
   }
 
@@ -161,7 +166,7 @@ class LinkedPubkey {
       pubkey: pubkey.toUpperCase(),
       label: cache['label'] is String ? cache['label'] as String : '',
       name: cache['name'] is String ? cache['name'] as String : '',
-      points: points is num ? points.toInt() : 0,
+      points: points is num && points.isFinite ? points.toInt() : 0,
     );
   }
 }
@@ -442,8 +447,8 @@ class PortalAccountService {
   /// fetched, signed out, or a server that does not send the block yet.
   PortalOverview? get overview => _overview;
 
-  /// Restore the identity cached in Hive so the UI has a name before any
-  /// network call happens.
+  /// Restore the owner of the Hive cache. Only a server response can
+  /// confirm which account is signed in.
   void hydrateAccount(PortalAccount account) => _account = account;
 
   /// Restore the cached linked-device list from Hive.
@@ -1151,7 +1156,14 @@ class PortalAccountService {
     final rawUser = response.json['user'];
     final account = PortalAccount.fromJson(
         rawUser is Map<String, dynamic> ? rawUser : null);
-    if (account != null) _authenticatedAccount = _account = account;
+    if (account == null) {
+      _warn('me returned an unusable profile');
+      return false;
+    }
+    // A restored profile may belong to a different login. Never combine
+    // that radio list with a new identity if the response omits pubkeys.
+    if (_account?.id != account.id) _linkedPubkeys = const [];
+    _authenticatedAccount = _account = account;
 
     final raw = response.json['pubkeys'];
     if (raw is List) {

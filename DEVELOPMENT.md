@@ -2633,7 +2633,8 @@ the app shows as "This region does not support claiming yet."
   `proven_neighbours` back as a "Proven neighbours (via app)" list; that was both unwanted
   and dead, since the parser read `hex`/`prefix` and the server has always sent `key`, so
   every row failed to parse and the section never rendered. The app ignores the field.
-  My Repeaters shows cached radio claims only after the portal confirms the account.
+  My Repeaters shows claims from radios linked to the confirmed portal account.
+  While disconnected it combines only those radios' cached results.
   Signing out preserves the radio cache. A row opens the sheet when a radio is
   connected. Labels prefer the server's nonempty `group_code` (such as BALTIC), otherwise
   `iata`. Both fields persist in the JSON claim cache; older rows without `group_code`
