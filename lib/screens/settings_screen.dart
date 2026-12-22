@@ -83,15 +83,6 @@ class SettingsScreen extends StatelessWidget {
               subtitle: 'Queued pings, map markers, offline sessions',
               builder: (_) => const DataSettingsPage(),
             ),
-            // MeshMapper Account is mobile only. The sign-in flow needs an
-            // OS-registered URL scheme, which the web build cannot have.
-            if (!kIsWeb)
-              _FolderTile(
-                icon: Icons.account_circle_outlined,
-                title: 'MeshMapper Account',
-                subtitle: accountSubtitle,
-                builder: (_) => const AccountSettingsPage(),
-              ),
             _FolderTile(
               icon: Icons.cloud_outlined,
               title: 'API Endpoints',
@@ -109,18 +100,27 @@ class SettingsScreen extends StatelessWidget {
                     WatchDiagnosticsScreen(bridge: appState.watchBridge),
               ),
           ]),
-          // Ko-fi link above About & Support. Hidden on iOS: external
-          // donation links break Apple guideline 3.1.1.
-          if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS)
-            const SettingsSectionCard(children: [SupportKofiTile()]),
-          SettingsSectionCard(children: [
-            if (!kIsWeb)
+          // These mobile pages open independently, even when signed out.
+          if (!kIsWeb)
+            SettingsSectionCard(title: 'Account & Access', children: [
+              _FolderTile(
+                icon: Icons.account_circle_outlined,
+                title: 'MeshMapper Account',
+                subtitle: accountSubtitle,
+                builder: (_) => const AccountSettingsPage(),
+              ),
               _FolderTile(
                 icon: Icons.verified_outlined,
                 title: InstallationStatusPage.title,
                 subtitle: installationStatus(appState.grants),
                 builder: (_) => const InstallationStatusPage(),
               ),
+            ]),
+          // Ko-fi link above About & Support. Hidden on iOS: external
+          // donation links break Apple guideline 3.1.1.
+          if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS)
+            const SettingsSectionCard(children: [SupportKofiTile()]),
+          SettingsSectionCard(children: [
             _FolderTile(
               icon: Icons.info_outline,
               title: 'About & Support',

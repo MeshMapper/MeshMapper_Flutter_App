@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart'
-    show debugDefaultTargetPlatformOverride;
+    show debugDefaultTargetPlatformOverride, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -4873,7 +4873,7 @@ void main() {
         value: app, child: const MaterialApp(home: SettingsScreen())));
     await tester.pumpAndSettle();
     final about = find.text('About & Support');
-    await tester.ensureVisible(about);
+    await tester.scrollUntilVisible(about, 200);
     await tester.pumpAndSettle();
     await tester.tap(about);
     await tester.pumpAndSettle();
@@ -4885,7 +4885,7 @@ void main() {
   });
 
   testWidgets(
-      'Installation Status is visible signed out, separate from Account',
+      'Account & Access has separate routes for signed-out users',
       (tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 1100));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -4896,15 +4896,32 @@ void main() {
     await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
         value: app, child: const MaterialApp(home: SettingsScreen())));
     await tester.pumpAndSettle();
+    final account = find.text('MeshMapper Account');
     final status = find.text('Installation Status');
     final about = find.text('About & Support');
-    expect(find.text('Developer Tools'), findsNothing);
-    expect(
-        find.descendant(
-            of: find.ancestor(of: about, matching: find.byType(Card)),
-            matching: status),
-        findsOneWidget);
+    final access = find.ancestor(
+        of: find.text('Account & Access'), matching: find.byType(Card));
+    expect(find.descendant(of: access, matching: account), findsOneWidget);
+    expect(find.descendant(of: access, matching: status), findsOneWidget);
+    expect(find.descendant(of: access, matching: about), findsNothing);
+    final endpoints = find.text('API Endpoints');
+    expect(find.descendant(of: access, matching: endpoints), findsNothing);
+    expect(tester.getTopLeft(endpoints).dy,
+        lessThan(tester.getTopLeft(account).dy));
+    expect(tester.getTopLeft(account).dy,
+        lessThan(tester.getTopLeft(status).dy));
     expect(tester.getTopLeft(status).dy, lessThan(tester.getTopLeft(about).dy));
+    expect(find.text('Developer Tools'), findsNothing);
+    final android = defaultTargetPlatform == TargetPlatform.android;
+    if (android) {
+      await tester.scrollUntilVisible(find.text('Close App'), 200);
+      await tester.pumpAndSettle();
+    }
+    final androidOnly = android ? findsOneWidget : findsNothing;
+    expect(find.text('Close App'), androidOnly);
+    expect(find.text('Support MeshMapper on Ko-fi'), androidOnly);
+    await tester.ensureVisible(status);
+    await tester.pumpAndSettle();
     expect(find.text('Not yet verified'), findsOneWidget);
     await tester.tap(status);
     await tester.pumpAndSettle();
@@ -4915,14 +4932,17 @@ void main() {
     expect(browser, isEmpty);
     await tester.pageBack();
     await tester.pumpAndSettle();
-    await tester.tap(find.text('MeshMapper Account'));
+    await tester.ensureVisible(account);
+    await tester.pumpAndSettle();
+    await tester.tap(account);
     await tester.pumpAndSettle();
     expect(find.byType(AccountSettingsPage), findsOneWidget);
     expect(find.text('Delete account'), findsNothing);
     expect(find.text('Sign in to MyMeshMapper'), findsOneWidget);
     expect(find.text('Upload access'), findsNothing);
     expect(status, findsNothing);
-  });
+  }, variant: const TargetPlatformVariant(
+      {TargetPlatform.android, TargetPlatform.iOS}));
 
   testWidgets('account return hides an unchecked cached name in Settings',
       (tester) async {

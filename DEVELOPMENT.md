@@ -1741,9 +1741,10 @@ for personal uploads, or use **Try again** to verify the usual way. The
 server still decides eligibility and approves each installation. On an
 enrolled installation the same code is only a failed attempt.
 
-On mobile, **Installation Status** appears above **About & Support** even
-when signed out or when Developer Tools is locked. Opening the page reads
-the selected server’s local state without starting verification.
+On mobile, **Account & Access** groups **MeshMapper Account** and
+**Installation Status** as separate Settings rows. Both are available when
+signed out or when Developer Tools is locked. Opening Installation Status
+reads the selected server’s local state without starting verification.
 
 For personal uploads, confirm the intended account and complete the separate
 browser authorization. The portal token authenticates `upload_start` only on
@@ -4140,7 +4141,7 @@ All API endpoints may return maintenance mode:
 - `lib/main.dart` - App entry point, platform detection, theme
 - `lib/providers/app_state_provider.dart` - Global state management
 - `lib/screens/settings_screen.dart` - Settings tab: one row per settings folder, each opening a page under `lib/screens/settings/`
-- `lib/screens/settings/` - Settings folder pages (General, Map, Wardriving, Data, MeshMapper Account, API Endpoints, Installation Status, About & Support, Developer Tools) plus the shared section card and auto-ping lock banner
+- `lib/screens/settings/` - Settings folder pages (General, Map, Wardriving, Data, API Endpoints, MeshMapper Account, Installation Status, About & Support, Developer Tools) plus the shared section card and auto-ping lock banner
 - `lib/services/meshcore/connection.dart` - 9-step connection workflow, MeshCore protocol
 - `lib/services/meshcore/unified_rx_handler.dart` - Packet routing (TX vs RX)
 - `lib/services/meshcore/tx_tracker.dart` - Repeater echo detection (5s window)
