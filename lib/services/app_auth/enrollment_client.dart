@@ -28,7 +28,7 @@ const invalidProof = GrantFailure(AuthStatus.proofInvalid);
 /// Apply one deadline to the request and response, including a stalled body.
 Future<http.Response> sendGrantRequest(
     http.Client client, Uri url, List<int> body, int limit,
-    {String? appleDistribution}) {
+    {String? appleDistribution, String? portalFallback}) {
   final abort = Completer<void>();
   final request = http.AbortableRequest('POST', url, abortTrigger: abort.future)
     ..followRedirects = false
@@ -36,6 +36,7 @@ Future<http.Response> sendGrantRequest(
       'Content-Type': 'application/json',
       'User-Agent': AppConstants.userAgent,
       if (appleDistribution != null) 'X-MM-IOS-Distribution': appleDistribution,
+      if (portalFallback != null) 'X-MM-Portal-Fallback': portalFallback,
     })
     ..bodyBytes = body;
   return _readGrantResponse(client, request, limit).timeout(
@@ -123,7 +124,7 @@ class EnrollmentClient {
   }
 
   Future<AuthGrant> exchange(AuthPurpose purpose, String envelope,
-      {String? appleDistribution}) async {
+      {String? appleDistribution, String? portalFallback}) async {
     final route = switch (purpose) {
       AuthPurpose.collect ||
       AuthPurpose.recover ||
@@ -132,12 +133,13 @@ class EnrollmentClient {
       AuthPurpose.firstBinding => throw invalidProof,
       _ => 'enroll',
     };
-    return AuthGrant.fromJson(
-        await _post(route, envelope, appleDistribution: appleDistribution));
+    return AuthGrant.fromJson(await _post(route, envelope,
+        appleDistribution: appleDistribution,
+        portalFallback: purpose == AuthPurpose.portalConsent ? portalFallback : null));
   }
 
   Future<Map<String, Object?>> _post(String route, String body,
-      {String? appleDistribution}) async {
+      {String? appleDistribution, String? portalFallback}) async {
     if (_revision != ServerConfig.revision.value ||
         server != ServerConfig.environment) {
       throw unavailable;
@@ -153,7 +155,7 @@ class EnrollmentClient {
     try {
       response = await sendGrantRequest(_client,
           Uri.parse('${server.audience}/app-auth/$route'), encoded, 16384,
-          appleDistribution: appleDistribution);
+          appleDistribution: appleDistribution, portalFallback: portalFallback);
     } catch (error) {
       final reason = switch (error) {
         TimeoutException() => 'timeout',

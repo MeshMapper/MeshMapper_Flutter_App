@@ -119,6 +119,7 @@ void main() {
   String? attestRefusal;
   String? distribution;
   final reported = <String?>[];
+  final fallbackReports = <String?>[];
   bool attestPeer = true;
   int attestChain = 4;
   int? profileId;
@@ -163,6 +164,12 @@ void main() {
     expect(request.headers.containsKey('authorization'), isFalse);
     final input = jsonDecode(request.body) as Map<String, dynamic>;
     final source = request.headers['X-MM-IOS-Distribution'];
+    final fallback = request.headers['X-MM-Portal-Fallback'];
+    if (input['purpose'] == 'portal_consent' && request.url.path == '/app-auth/enroll') {
+      fallbackReports.add(fallback);
+    } else {
+      expect(fallback, isNull);
+    }
     if (input['provider'] != 'app_attest' ||
         request.url.path == '/app-auth/challenge') {
       expect(source, isNull);
@@ -279,6 +286,7 @@ void main() {
     attestRefusal = null;
     distribution = null;
     reported.clear();
+    fallbackReports.clear();
     attestPeer = true;
     attestChain = 4;
     exchanges.clear();
@@ -646,6 +654,8 @@ void main() {
     await Future.wait([callback(), callback()]);
     expect(exchanges.length, 2);
     expect(exchanges.last['purpose'], 'portal_consent');
+    final ref = authDigest(utf8.encode('portal-fallback:${exchanges.first['challenge_id']}'));
+    expect(fallbackReports, ['check.$ref']);
     expect(exchanges.last['consent_code'], b(14, 32));
     expect(PkcePair.challengeFor(exchanges.last['code_verifier']),
         start['code_challenge']);
@@ -689,6 +699,7 @@ void main() {
       expect(grant.credentials.approvalId, approval);
       expect(exchanges.map((x) => x['purpose']), ['portal_consent']);
       expect(exchanges.single.containsKey('evidence'), false);
+      expect(fallbackReports, ['device_unsupported']);
       expect(coordinator.status, isNull);
     });
     test(
@@ -4003,6 +4014,7 @@ void main() {
     await coordinator.beginConsent(AuthPurpose.portalConsent);
     await callback();
     final original = await require();
+    expect(fallbackReports, ['personal_build']);
     expect(methods.contains('createAppleKey'), false);
     keys.remove(original.keyAlias);
     await restart();

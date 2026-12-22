@@ -392,6 +392,7 @@ class GrantCoordinator extends ChangeNotifier {
         'session',
         'account',
         'confirmedOwnerId',
+        'portalFallback',
         'retryUpgrade',
         'hold',
         'holdBuild',
@@ -729,9 +730,18 @@ class GrantCoordinator extends ChangeNotifier {
           throw invalidProof;
         }
         final fresh = initial && !enrolled && !personal;
+        // Carry a diagnostic through the browser round trip, even after a
+        // restart. It is never part of eligibility or the signed operation.
+        final fallback = switch (_hold) {
+          AuthStatus.deviceUnsupported => 'device_unsupported',
+          _ when state == null && personalBuild => 'personal_build',
+          _ => _journal['portalFallback'],
+        };
         final base = fresh
             ? InstallationState(
-                requestKeyAlias: _alias(), provider: AuthProvider.portal)
+                requestKeyAlias: _alias(),
+                provider: AuthProvider.portal,
+                journal: {if (fallback != null) 'portalFallback': fallback})
             : state!;
         if (fresh) await _save(epoch, base);
         final proposed = rotating ? _alias() : null;
@@ -1023,6 +1033,12 @@ class GrantCoordinator extends ChangeNotifier {
           final nextEpoch = _invalidate(hold);
           await _restoreRotation(nextEpoch, hold: hold);
         } else {
+          if (hold == AuthStatus.verificationUnsupported &&
+              method == AuthProvider.android && _original != null) {
+            final ref = authDigest(
+                utf8.encode('portal-fallback:${_original!.challengeId}'));
+            journal['portalFallback'] = 'check.$ref';
+          }
           final nextEpoch = _invalidate(hold);
           await _save(
               nextEpoch,
@@ -1255,7 +1271,8 @@ class GrantCoordinator extends ChangeNotifier {
     final started = _now();
     if (c.expiresAt <= _seconds) throw unavailable;
     final response = await _client.exchange(c.purpose, envelope,
-        appleDistribution: distribution);
+        appleDistribution: distribution,
+        portalFallback: _journal['portalFallback'] as String?);
     _check(epoch);
     return (response, c, started);
   }

@@ -1746,6 +1746,11 @@ On mobile, **Account & Access** groups **MeshMapper Account** and
 signed out or when Developer Tools is locked. Opening Installation Status
 reads the selected server’s local state without starting verification.
 
+Only the explicit portal consent exchange can carry an optional diagnostic
+header. It reports a personal build, a device without attestation, or a
+one-time digest of the Android challenge ID for an unsupported decision.
+The diagnostic never determines access or changes the signed request.
+
 For personal uploads, confirm the intended account and complete the separate
 browser authorization. The portal token authenticates `upload_start` only on
 the portal origin. A fresh PKCE pair, consent ID and any proposed request ID
