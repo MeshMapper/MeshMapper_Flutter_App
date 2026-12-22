@@ -24,10 +24,11 @@ String installationStatus(GrantCoordinator? access) {
   }
   if (access.busy) return 'Checking upload access…';
   if (access.needsRecovery) return 'Verification incomplete';
+  if (access.enrolled && !access.hasMappingGrant) return 'Access not checked';
   if (access.personal && access.hasApplication) {
     return access.enrolled ? 'Personal uploads approved' : 'Awaiting approval';
   }
-  if (access.enrolled) return 'Verified';
+  if (access.enrolled) return 'Last check passed';
   if (access.personalBuild) return 'Personal approval needed';
   return 'Not yet verified';
 }
@@ -86,7 +87,7 @@ class InstallationStatusPage extends StatelessWidget {
         !appState.isConnected &&
         !appState.isAutoReconnecting &&
         !appState.isUploadingOfflineSession;
-    final verified = access.enrolled &&
+    final verified = access.hasMappingGrant &&
         !paused &&
         !access.keyMissing &&
         !access.busy &&
@@ -100,10 +101,12 @@ class InstallationStatusPage extends StatelessWidget {
       final reason? => verificationMessage(reason, clockOff: access.clockOff),
       _ when access.busy => 'Checking this installation with the server.',
       _ when access.needsRecovery => 'Try again to finish verification.',
+      _ when access.enrolled && !access.hasMappingGrant =>
+        'This installation is registered. Check upload access now or when you next connect online.',
       _ when personal && active =>
         'This installation uses a personal approval.',
       _ when access.enrolled =>
-        'MeshMapper verified this installation. You can upload drives without signing in.',
+        'The server allowed uploads at the last check. You can check again without connecting your radio.',
       _ when access.personalBuild =>
         'Sign in to request personal uploads for this installation.',
       _ =>
@@ -196,7 +199,8 @@ class InstallationStatusPage extends StatelessWidget {
             child: const Text('Cancel request'))
       else ...[
         if (!access.requiresReauthentication &&
-            (access.needsRecovery ||
+            (access.enrolled && !paused ||
+                access.needsRecovery ||
                 status == AuthStatus.approvalPending ||
                 status == AuthStatus.verificationUnavailable ||
                 status == AuthStatus.rateLimited ||
@@ -206,12 +210,13 @@ class InstallationStatusPage extends StatelessWidget {
                 status == AuthStatus.buildBlocked ||
                 status == AuthStatus.deviceUnsupported))
           TextButton(
-              onPressed: enabled
+              onPressed: (!paused ? mayChange : enabled)
                   ? () => run(() async {
-                        await access.verifyAgain();
+                        await access.verifyAgain(fresh: true);
                       })
                   : null,
               child: Text(switch (status) {
+                null when !paused => 'Check now',
                 AuthStatus.approvalPending => 'Check approval',
                 AuthStatus.verificationUnavailable ||
                 AuthStatus.rateLimited =>

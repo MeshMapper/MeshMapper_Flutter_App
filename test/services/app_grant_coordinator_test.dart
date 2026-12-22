@@ -4921,6 +4921,47 @@ void main() {
     expect(status, findsNothing);
   });
 
+  testWidgets('Installation Status checks the server even with a cached grant',
+      (tester) async {
+    final app = (await tester.runAsync(() async {
+      await portal.logout();
+      await require();
+      respond = (_) => denial(AuthStatus.installRevoked);
+      return provider((_, __, ___, ____) async => fail('no drive'));
+    }))!;
+    await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+        value: app, child: const MaterialApp(home: InstallationStatusPage())));
+    expect(find.text('Last check passed'), findsOneWidget);
+    expect(find.text('Verified'), findsNothing);
+    expect(exchanges, hasLength(1));
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Check now'));
+      await pumpEventQueue();
+    });
+    await tester.pumpAndSettle();
+    expect(exchanges, hasLength(2));
+    expect(coordinator.status, AuthStatus.installRevoked);
+    expect(find.text('Uploads paused'), findsOneWidget);
+    expect(find.text('Request review by email'), findsOneWidget);
+    expect(find.text('Check now'), findsNothing);
+    expect(find.byIcon(Icons.verified_outlined), findsNothing);
+  });
+
+  test('stored enrollment and expired grants never claim current access',
+      () async {
+    await require();
+    time += 3601;
+    expect(installationStatus(coordinator), 'Access not checked');
+    await restart();
+    expect(coordinator.enrolled, isTrue);
+    expect(installationStatus(coordinator), 'Access not checked');
+    expect(exchanges, hasLength(1));
+    await coordinator.handleStatus(AuthStatus.installRevoked);
+    await restart();
+    expect(installationStatus(coordinator), 'Uploads paused');
+    expect(exchanges, hasLength(1));
+  });
+
   testWidgets('Installation Status distinguishes an outage from a block',
       (tester) async {
     final app = (await tester.runAsync(() async {
@@ -4931,7 +4972,7 @@ void main() {
     }))!;
     await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
         value: app, child: const MaterialApp(home: InstallationStatusPage())));
-    expect(find.text('Verified'), findsOneWidget);
+    expect(find.text('Last check passed'), findsOneWidget);
     await tester.runAsync(
         () => coordinator.handleStatus(AuthStatus.verificationUnavailable));
     await tester.pumpAndSettle();

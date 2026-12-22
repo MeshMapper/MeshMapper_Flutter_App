@@ -266,6 +266,15 @@ class GrantCoordinator extends ChangeNotifier {
 
   bool usable(Grant grant) => owns(grant) && _now().isBefore(grant.expiresAt);
 
+  // A saved install ID survives restarts and remote revocations. Only a
+  // recent grant is evidence of a successful check in this app session.
+  bool get hasMappingGrant {
+    final grant = _grant;
+    return grant != null &&
+        usable(grant) &&
+        grant.scopes.contains(AuthScope.mapping);
+  }
+
   /// The enrolled installation with its method, approval and key generation,
   /// as every grant of it carries them. Null while nothing is enrolled or
   /// this coordinator is not the current one: unknown, never "changed".
@@ -476,7 +485,8 @@ class GrantCoordinator extends ChangeNotifier {
 
   Future<Grant> requireGrant(AuthScope scope) => _refresh(scope, manual: false);
 
-  Future<Grant> _refresh(AuthScope scope, {required bool manual}) async {
+  Future<Grant> _refresh(AuthScope scope,
+      {required bool manual, bool fresh = false}) async {
     if (scope == AuthScope.regionRead) throw invalidProof;
     _backoff();
     if (!current) throw unavailable;
@@ -486,6 +496,7 @@ class GrantCoordinator extends ChangeNotifier {
       throw GrantFailure(held);
     }
     Grant? cached() {
+      if (fresh) return null;
       final active = _grant;
       return active != null && usable(active) && active.scopes.contains(scope)
           ? active
@@ -514,7 +525,7 @@ class GrantCoordinator extends ChangeNotifier {
       if (!manual || personal || !current || _epoch != failure.epoch) rethrow;
       // The user already requested fresh proof. Join the new authority's
       // flight instead of requiring a second tap for the same decision.
-      return _refresh(scope, manual: true);
+      return _refresh(scope, manual: true, fresh: fresh);
     }
     if (!usable(grant) || !grant.scopes.contains(scope)) throw invalidProof;
     return grant;
@@ -539,9 +550,9 @@ class GrantCoordinator extends ChangeNotifier {
       });
 
   /// Explicit retry after review or restoration. It never resumes a drive.
-  Future<Grant> verifyAgain({bool rotate = false}) => rotate
+  Future<Grant> verifyAgain({bool rotate = false, bool fresh = false}) => rotate
       ? _exclusive((epoch) => _require(epoch, manual: true, rotate: true))
-      : _refresh(AuthScope.mapping, manual: true);
+      : _refresh(AuthScope.mapping, manual: true, fresh: fresh);
 
   Future<StartChoice?> authorizeStart({
     required VerificationPrompt prompt,
