@@ -732,6 +732,17 @@ class DebugSubmitService {
       }
 
       return data;
+    } on GrantFailure catch (failure) {
+      debugWarn('[BUG REPORT] Ticket access check: ${failure.status.name}');
+      const settings = 'Settings → Account & Access → Installation Status';
+      final message = switch (failure.status) {
+        AuthStatus.verificationUnavailable || AuthStatus.rateLimited =>
+          'We couldn’t verify upload access. Open $settings or try again later.',
+        AuthStatus.verificationUnsupported || AuthStatus.deviceUnsupported =>
+          'To send feedback, request personal upload access in $settings.',
+        _ => 'Check your upload access in $settings before sending feedback.',
+      };
+      return {'success': false, 'message': message};
     } catch (e, stackTrace) {
       debugError('[BUG REPORT] Create ticket exception: ${_describe(e)}');
       debugError('[BUG REPORT] Stack trace: $stackTrace');

@@ -80,12 +80,14 @@ class _Installation implements ProofAuthority {
   final _Key key;
   int issued = 0;
   int refreshCount = 0;
+  GrantFailure? grantFailure;
   bool _dropped = false;
   final refused = <(AuthStatus, Duration?)>[];
   final tokens = <String>[];
 
   @override
   Future<ProofCredential> credential(PreparedOperation operation) async {
+    if (grantFailure case final failure?) throw failure;
     if (operation.purpose == AuthScope.regionRead) throw invalidProof;
     if (tokens.isEmpty || _dropped) {
       if (_dropped) refreshCount++;
@@ -1259,6 +1261,38 @@ void main() {
         expect(request.url.toString(), isNot(contains(token)));
       }
       expect(installation.issued, 1);
+    });
+
+    test('a failed access check directs feedback to Installation Status',
+        () async {
+      for (final status in [
+        AuthStatus.verificationUnavailable,
+        AuthStatus.verificationUnsupported,
+        AuthStatus.installRevoked,
+      ]) {
+        installation.grantFailure = GrantFailure(status);
+        final result = await service().submitBugReport(
+            title: 'Feedback',
+            body: 'Test',
+            platform: 'app',
+            ticketType: 'bug',
+            deviceId: 'dev',
+            publicKey: 'AB' * 32,
+            appVersion: '1.5.0',
+            devicePlatform: 'android');
+        expect(result.success, isFalse);
+        expect(result.errorMessage, contains('Installation Status'));
+        expect(result.errorMessage, isNot(contains('GrantFailure')));
+        expect(result.errorMessage, isNot(contains('Network error')));
+        expect(
+            result.errorMessage,
+            contains(switch (status) {
+              AuthStatus.verificationUnavailable => 'try again later',
+              AuthStatus.verificationUnsupported => 'request personal',
+              _ => 'Check your upload access',
+            }));
+        expect(calls, isEmpty);
+      }
     });
 
     test('a refused report is described without asking for verification',
