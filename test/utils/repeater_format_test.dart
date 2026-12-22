@@ -1,8 +1,36 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mesh_mapper/models/repeater.dart';
 import 'package:mesh_mapper/utils/distance_formatter.dart';
 import 'package:mesh_mapper/utils/repeater_format.dart';
 
 void main() {
+  group('formatRepeaterHopBytes', () {
+    Repeater fromRow(Map<String, int> widths) => Repeater.fromJson({
+          'id': '12A2',
+          'hex_id': '12A2BC34',
+          'lat': 1,
+          'lon': 2,
+          ...widths,
+        });
+
+    test('both views use the advertised width without a legacy hop_bytes', () {
+      for (final bytes in [1, 2, 3]) {
+        final repeater = fromRow({'advert_bytes': bytes});
+        expect(formatRepeaterHopBytes(repeater, compact: true), '${bytes}B');
+        expect(formatRepeaterHopBytes(repeater),
+            bytes == 1 ? 'Hop Bytes: 1 byte' : 'Hop Bytes: $bytes bytes');
+      }
+    });
+
+    test('prefers the advertised width and falls back for older records', () {
+      final cached = fromRow({'advert_bytes': 2, 'hop_bytes': 1});
+      expect(formatRepeaterHopBytes(cached, compact: true), '2B');
+      expect(formatRepeaterHopBytes(cached), 'Hop Bytes: 2 bytes');
+      expect(formatRepeaterHopBytes(fromRow({'hop_bytes': 3})),
+          'Hop Bytes: 3 bytes');
+    });
+  });
+
   group('formatDateOnly / daysAgo', () {
     test('formats a date as MM/DD/YY (local)', () {
       final secs = DateTime(2026, 6, 16).millisecondsSinceEpoch ~/ 1000;

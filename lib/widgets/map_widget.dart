@@ -9145,7 +9145,8 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
           runSpacing: 6,
           children: [
             _pillStat(Icons.open_in_full, range, iconColor: _pillDistBlue),
-            _pillStat(Icons.swap_horiz, '${repeater.hopBytes}B'),
+            _pillStat(Icons.swap_horiz,
+                formatRepeaterHopBytes(repeater, compact: true)),
             _pillStat(Icons.schedule, clock.status,
                 iconColor: clockColor, valueColor: clockColor),
             _pillStat(Icons.history, lastHeard),
@@ -11195,7 +11196,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                             context,
                             Icons.swap_horiz,
                             Text(
-                              'Hop Bytes: ${repeater.hopBytes} byte${repeater.hopBytes == 1 ? '' : 's'}',
+                              formatRepeaterHopBytes(repeater),
                               style: const TextStyle(fontSize: 13),
                             ),
                           ),

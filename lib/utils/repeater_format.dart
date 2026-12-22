@@ -7,6 +7,15 @@ library;
 
 import 'package:intl/intl.dart';
 
+import '../models/repeater.dart';
+
+/// Use the same advertised ID width as the map marker in both repeater views.
+String formatRepeaterHopBytes(Repeater repeater, {bool compact = false}) {
+  final bytes = repeater.advertBytes;
+  if (compact) return '${bytes}B';
+  return 'Hop Bytes: $bytes byte${bytes == 1 ? '' : 's'}';
+}
+
 DateTime? _toDateTime(num? ts) {
   if (ts == null) return null;
   var v = ts.toDouble();
