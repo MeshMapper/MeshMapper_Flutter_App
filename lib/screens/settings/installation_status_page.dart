@@ -119,6 +119,15 @@ class InstallationStatusPage extends StatelessWidget {
       } on GrantFailure catch (failure) {
         if (!context.mounted || appState.grants != access) return;
         final delay = failure.retryAfter;
+        // Only suppress a duplicate of the explanation on this visible page.
+        // Keep retry timings and failures that did not update the card.
+        if (ModalRoute.isCurrentOf(context) == true &&
+            delay == null &&
+            !access.keyMissing &&
+            !access.awaitingConsent &&
+            access.status == failure.status) {
+          return;
+        }
         AppToast.error(
             context,
             delay == null

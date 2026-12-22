@@ -2625,8 +2625,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// True when a MyMeshMapper portal token is held.
   bool get isPortalLoggedIn => _portalAccountService.isSignedIn;
 
-  /// Cached portal identity, or null when signed out.
-  PortalAccount? get portalAccount => _portalAccount;
+  /// A restored token needs a successful profile check before naming its owner.
+  PortalAccount? get portalAccount => _portalAccountService.uploadAccount;
 
   /// Every companion linked to the account, for the Account page's list.
   List<LinkedPubkey> get portalCompanions =>
@@ -2661,6 +2661,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// dropped silently inside `PortalAccountService` on purpose: a deep link is
   /// unauthenticated, so any app on the device could otherwise raise this.
   String? get portalSignInError => _portalSignInError;
+  bool get portalSignInInterrupted => _portalAccountService.signInInterrupted;
 
   /// Device name for the link prompt copy (anonymity-aware).
   String? get portalLinkPromptDeviceName => displayDeviceName;
@@ -16329,8 +16330,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     debugLog('[ACCOUNT] Sign-in requested');
     // A retry must not inherit the previous attempt's verdict.
     _portalSignInError = null;
+    final attempt = _portalAccountService.beginSignIn();
     notifyListeners();
-    return _portalAccountService.beginSignIn();
+    return attempt;
   }
 
   /// Drop the pending sign-in failure once the user has been shown it.

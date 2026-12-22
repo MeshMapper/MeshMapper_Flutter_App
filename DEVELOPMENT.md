@@ -2367,7 +2367,11 @@ a connection.** Mobile only (`!kIsWeb`). Server contract:
   atomic test-and-set at the guard (it must sit ahead of the first `await`), and
   the claim is released again on every path that declines to exchange — no
   pending pair, expired pair, state mismatch — so the genuine callback carrying
-  that same code is never locked out.
+  that same code is never locked out. Startup also checks the latest link in
+  case it arrived before subscription. For a matching sign-in callback the app
+  waits for the foreground, then exchanges the code once on a fresh connection.
+  An invalid saved bearer can expire during this flow. Its cleanup finishes
+  before saving the new token. Only explicit logout cancels the pending login.
 - **An `error=` callback is honoured only when it answers a live attempt**: a
   pending pair must exist and its `state` must match, and the code is allowlisted
   (`^[a-z_]{1,32}$`, anything else collapses to `denied`). A deep link is
@@ -2379,6 +2383,8 @@ a connection.** Mobile only (`!kIsWeb`). Server contract:
   `onSignInComplete` lands with no live caller left to answer. The provider
   parks the sanitized code in `portalSignInError`; the scaffold drains it on the
   next frame, maps it to user-facing copy and calls `clearPortalSignInError()`.
+  A network failure during exchange also leaves retry guidance on the Account
+  page until the next attempt.
   Only failures attributable to an attempt THIS app started get that far — an
   unsolicited callback (no pending pair, state mismatch) still returns silently
   by design, for the same reason the `error=` rule above exists.
@@ -2410,9 +2416,10 @@ a connection.** Mobile only (`!kIsWeb`). Server contract:
   (per pubkey, so a BLE flap mid-drive cannot re-ask). Time-dependent backoff
   and the 5-attempt cap live in `AppStateProvider` just before that call; the
   dialog additionally gates on `isConnected`, since a pending prompt survives a
-  disconnect but the handshake needs a radio to sign. Control flow reads
-  `isPortalLoggedIn` (the live token), never `portalAccount != null` — the
-  cached account is a display name that outlives the token.
+  disconnect but the handshake needs a radio to sign. `isPortalLoggedIn` means
+  the app holds a token. Settings requests a throttled profile refresh on entry.
+  `portalAccount` exposes only the identity confirmed for this session by the
+  token exchange or `me`. A cached name alone cannot identify the user.
 - **Two strikes before a radio is written off**: an `unsupported` SignException
   bumps an in-memory strike and is persisted to `portal_sign_unsupported_devices`
   only on the SECOND one, because a stats/battery poller ERR already in flight
@@ -2625,7 +2632,9 @@ the app shows as "This region does not support claiming yet."
   fetched off the radio for upload. The detail sheet used to echo the server's own
   `proven_neighbours` back as a "Proven neighbours (via app)" list; that was both unwanted
   and dead, since the parser read `hex`/`prefix` and the server has always sent `key`, so
-  every row failed to parse and the section never rendered. The app ignores the field. My Repeaters lists the cached claims; a row opens the sheet when a radio is
+  every row failed to parse and the section never rendered. The app ignores the field.
+  My Repeaters shows cached radio claims only after the portal confirms the account.
+  Signing out preserves the radio cache. A row opens the sheet when a radio is
   connected. Labels prefer the server's nonempty `group_code` (such as BALTIC), otherwise
   `iata`. Both fields persist in the JSON claim cache; older rows without `group_code`
   retain their IATA label until a successful refresh supplies a group.

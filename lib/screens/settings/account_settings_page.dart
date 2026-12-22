@@ -89,6 +89,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage>
     final isAutoMode = appState.autoPingEnabled;
     final connectedPubkey =
         appState.isConnected ? appState.devicePublicKey?.toUpperCase() : null;
+    final account = appState.portalAccount;
     final overview = appState.portalOverview;
 
     return Scaffold(
@@ -121,16 +122,20 @@ class _AccountSettingsPageState extends State<AccountSettingsPage>
               ListTile(
                 leading: const Icon(Icons.account_circle_outlined),
                 title: const Text('Sign in to MyMeshMapper'),
-                subtitle: const Text(
-                    'Link your radios so wardriving counts toward your account'),
+                subtitle: Text(appState.portalSignInInterrupted
+                    ? 'Couldn’t reach MyMeshMapper. Tap to sign in again.'
+                    : 'Link your radios so wardriving counts toward your account'),
                 trailing: const Icon(Icons.open_in_new, size: 18),
                 onTap: () => startPortalSignIn(context, appState),
               )
             else ...[
               ListTile(
-                leading: const Icon(Icons.account_circle, color: Colors.green),
-                title: Text(appState.portalAccount?.displayName ?? 'Signed in'),
-                subtitle: Text('@${appState.portalAccount?.username ?? ''}'),
+                leading: Icon(Icons.account_circle,
+                    color: account == null ? null : Colors.green),
+                title: Text(account?.displayName ?? 'Sign-in not confirmed'),
+                subtitle: Text(account == null
+                    ? 'Refresh to check your saved sign-in.'
+                    : '@${account.username}'),
               ),
               ListTile(
                 leading: const Icon(Icons.logout, color: Colors.orange),
@@ -144,8 +149,8 @@ class _AccountSettingsPageState extends State<AccountSettingsPage>
                 leading: const Icon(Icons.delete_outline),
                 title: const Text('Delete account'),
                 subtitle: Text(
-                  appState.portalAccount?.username.isNotEmpty == true
-                      ? 'Confirm @${appState.portalAccount!.username} in your browser'
+                  account != null && account.username.isNotEmpty
+                      ? 'Confirm @${account.username} in your browser'
                       : 'Confirm your account in your browser',
                   style: TextStyle(
                       color: Theme.of(context).colorScheme.onSurfaceVariant),
@@ -155,12 +160,12 @@ class _AccountSettingsPageState extends State<AccountSettingsPage>
               ),
             ],
           ]),
-          if (appState.isPortalLoggedIn && overview != null)
+          if (account != null && overview != null)
             AccountOverviewCard(
               overview: overview,
               companionCount: appState.portalCompanions.length,
             ),
-          if (appState.isPortalLoggedIn)
+          if (account != null)
             SettingsSectionCard(title: 'Devices', children: [
               ListTile(
                 leading: Icon(
@@ -230,29 +235,30 @@ class _AccountSettingsPageState extends State<AccountSettingsPage>
                   onTap: () => _resetPortalDeclines(context, appState),
                 ),
             ]),
-          // Repeaters this account has logged in to. The rows come from the
-          // local claim cache, so the card shows with no radio connected.
-          SettingsSectionCard(title: 'My Repeaters', children: [
-            if (appState.repeaterClaims.isEmpty)
-              const ListTile(
-                leading: Icon(Icons.cell_tower),
-                title: Text('No repeaters claimed yet'),
-                subtitle: Text('Pick a repeater on the map and tap Manage to '
-                    'log in with its admin password'),
-              )
-            else
-              for (final claim in appState.repeaterClaims)
-                ListTile(
-                  leading: const Icon(Icons.cell_tower),
-                  title: Text(claim.name.isEmpty
-                      ? claim.repeaterHex.substring(0, 8)
-                      : claim.name),
-                  subtitle: Text('${claim.repeaterHex.substring(0, 8)}'
-                      '${claim.regionLabel != null ? '  ${claim.regionLabel}' : ''}'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => _openClaim(context, appState, claim),
-                ),
-          ]),
+          // Claims belong to the radio. Hide the cache here until the portal
+          // confirms a login, without changing radio administration on the map.
+          if (account != null)
+            SettingsSectionCard(title: 'My Repeaters', children: [
+              if (appState.repeaterClaims.isEmpty)
+                const ListTile(
+                  leading: Icon(Icons.cell_tower),
+                  title: Text('No repeaters claimed yet'),
+                  subtitle: Text('Pick a repeater on the map and tap Manage to '
+                      'log in with its admin password'),
+                )
+              else
+                for (final claim in appState.repeaterClaims)
+                  ListTile(
+                    leading: const Icon(Icons.cell_tower),
+                    title: Text(claim.name.isEmpty
+                        ? claim.repeaterHex.substring(0, 8)
+                        : claim.name),
+                    subtitle: Text('${claim.repeaterHex.substring(0, 8)}'
+                        '${claim.regionLabel != null ? '  ${claim.regionLabel}' : ''}'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => _openClaim(context, appState, claim),
+                  ),
+            ]),
         ],
       ),
     );

@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:app_links/app_links.dart';
+import 'package:flutter/widgets.dart'
+    show AppLifecycleListener, AppLifecycleState, WidgetsBinding;
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 
@@ -362,11 +364,15 @@ class _PortalResponse {
 /// (form vs. JSON). Nothing here may block or fail a wardriving connection.
 class PortalAccountService {
   final http.Client _client;
+  final bool _useFreshTokenClient;
+  bool _signInInterrupted = false;
+  bool get signInInterrupted => _signInInterrupted;
   final PortalTokenStore _store;
   final AppLinks? _appLinks;
   final Future<bool> Function(Uri uri) _launcher;
 
   int _loginGeneration = 0;
+  Future<void>? _signOutCleanup;
   Future<void> Function()? onUploadSignOut;
   Future<bool> Function(String state, String? code)? onUploadCallback;
 
@@ -418,6 +424,7 @@ class PortalAccountService {
     AppLinks? appLinks,
     Future<bool> Function(Uri uri)? launcher,
   })  : _client = client ?? http.Client(),
+        _useFreshTokenClient = client == null,
         _store = store ?? SecureTokenStore(),
         _appLinks = appLinks,
         _launcher = launcher ?? _launchExternally;
@@ -484,6 +491,7 @@ class PortalAccountService {
   /// nobody signed out, and the stored sign-in of the previous server is
   /// there again when the app returns to it.
   Future<void> reloadForServer() async {
+    _signInInterrupted = false;
     final generation = ++_loginGeneration;
     _token = null;
     _account = null;
@@ -535,21 +543,32 @@ class PortalAccountService {
     // the feature's own cold-start path, and awaiting it here would stall BLE
     // setup and auto-connect behind it. The token read and the stream subscribe
     // above are the only parts startup actually has to wait for.
-    unawaited(links.getInitialLink().then<void>((initial) async {
+    unawaited(_checkStartupLinks(links));
+  }
+
+  Future<void> _checkStartupLinks(AppLinks links) async {
+    // A browser return can arrive after the launch URL but before the stream
+    // subscription. The plugin then has a newer link than its initial one.
+    Uri? initial;
+    try {
+      initial = await links.getInitialLink();
       if (initial != null) await handleAuthCallback(initial);
-    }).catchError((Object e) {
+    } catch (e) {
       _warn('getInitialLink failed: ${e.runtimeType}');
-    }));
+    }
+    await checkLinkOnResume(alreadyHandled: initial);
   }
 
   /// Re-check the last deep link on app resume — iOS can deliver the callback
   /// while the Dart isolate is suspended.
-  Future<void> checkLinkOnResume() async {
+  Future<void> checkLinkOnResume({Uri? alreadyHandled}) async {
     final links = _appLinks;
-    if (links == null) return;
+    if (links == null || _linkSub == null) return;
     try {
       final latest = await links.getLatestLink();
-      if (latest != null) await handleAuthCallback(latest);
+      if (latest != null && latest != alreadyHandled) {
+        await handleAuthCallback(latest);
+      }
     } catch (e) {
       _warn('getLatestLink failed: ${e.runtimeType}');
     }
@@ -599,6 +618,7 @@ class PortalAccountService {
           .replace(queryParameters: {'upload_authorize': '1', 'nonce': nonce}));
 
   Future<bool> beginSignIn() async {
+    _signInInterrupted = false;
     final generation = ++_loginGeneration;
     final revision = ServerConfig.revision.value;
     final pkce = PkcePair.generate();
@@ -708,6 +728,27 @@ class PortalAccountService {
     // the backstop would be inert for the rest of this flow, which is exactly
     // the stretch that handles the verifier and the token.
     _pendingPkce = pending;
+
+    // iOS can deliver the browser URL while the app is still suspended.
+    // Keep the one-time pair intact until the app returns to the foreground.
+    if (pending.state == state &&
+        _appLinks != null &&
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      final resumed = Completer<void>();
+      final listener = AppLifecycleListener(onResume: () {
+        if (!resumed.isCompleted) resumed.complete();
+      });
+      try {
+        await resumed.future.timeout(PortalApi.pkceTtl, onTimeout: () {});
+      } finally {
+        listener.dispose();
+      }
+      if (generation != _loginGeneration ||
+          revision != ServerConfig.revision.value ||
+          _pendingPkce != pending) {
+        return;
+      }
+    }
 
     if (DateTime.now().difference(pending.createdAt) > PortalApi.pkceTtl) {
       _consumedCodes.remove(code);
@@ -856,6 +897,7 @@ class PortalAccountService {
       return;
     }
 
+    _signInInterrupted = response.status == 0;
     if (!response.ok) {
       _warn('token exchange failed (status=${response.status}, '
           'error=${response.error ?? 'none'})');
@@ -876,11 +918,25 @@ class PortalAccountService {
       return;
     }
 
+    // An expired saved login can still be deleting its bearer while the
+    // browser returns. Finish that work before saving the replacement.
+    if (_signOutCleanup != null) {
+      await _signOutCleanup;
+      if (generation != _loginGeneration ||
+          revision != ServerConfig.revision.value) {
+        return;
+      }
+    }
     if (_token != null && _token != token) await onUploadSignOut?.call();
     if (generation != _loginGeneration ||
         revision != ServerConfig.revision.value) {
       return;
     }
+    // A new session must never display the previous session's radios or
+    // points, even if its first profile fetch fails. Keep server backoffs.
+    _linkedPubkeys = const [];
+    _overview = null;
+    _lastMeAt = null;
     _token = token;
     _authenticatedAccount = _account = account;
     await _store.writeToken(token);
@@ -1197,18 +1253,24 @@ class PortalAccountService {
     // must not touch the new one's state: it reads as a network failure.
     final serverRevision = ServerConfig.revision.value;
     final generation = _loginGeneration;
+    // Avoid reusing a socket left idle while the browser was open. A lost
+    // response may already have consumed the code, so never replay it.
+    final exchange = action == 'token' && _useFreshTokenClient
+        ? http.Client()
+        : null;
     try {
       final request = http.Request('POST', PortalApi.action(action))
         ..followRedirects = false
         ..headers.addAll(headers)
         ..bodyFields = body;
-      final response = await _client
+      final response = await (exchange ?? _client)
           .send(request)
           .then(http.Response.fromStream)
           .timeout(PortalApi.requestTimeout);
       if (generation != _loginGeneration ||
-          ServerConfig.revision.value != serverRevision) {
-        _warn('$action answered after the server changed, dropped');
+          ServerConfig.revision.value != serverRevision ||
+          (token != null && action != 'logout' && token != _token)) {
+        _warn('$action answered after the session changed, dropped');
         return const _PortalResponse(0, {}, 'network');
       }
 
@@ -1242,33 +1304,42 @@ class PortalAccountService {
     } catch (e) {
       _warn('$action network failure: ${e.runtimeType}');
       return const _PortalResponse(0, {}, 'network');
+    } finally {
+      exchange?.close();
     }
   }
 
   /// Drop local credentials. Called for an explicit sign-out and for the one
   /// server answer that means "this token is dead": 401 + `token_invalid`.
   Future<void> _forceSignOut(String reason) async {
-    final revision = ServerConfig.revision.value;
-    final generation = ++_loginGeneration;
+    // A refusal belongs to the old bearer. A pending browser sign-in has
+    // its own state and verifier and may already be exchanging its code.
+    final cancelSignIn = reason == 'user';
+    if (cancelSignIn) {
+      _signInInterrupted = false;
+      _loginGeneration++;
+      _pendingPkce = null;
+    }
     _token = null;
     _account = null;
     _authenticatedAccount = null;
     _linkedPubkeys = const [];
     _overview = null;
     _lastMeAt = null;
-    _pendingPkce = null;
-    await Future.wait([
+    final cleanup = Future.wait([
       _store.deleteToken(),
-      _store.deletePendingPkce(),
+      if (cancelSignIn) _store.deletePendingPkce(),
       if (onUploadSignOut != null) onUploadSignOut!(),
     ]);
-    if (generation != _loginGeneration ||
-        revision != ServerConfig.revision.value) {
-      return;
-    }
+    _signOutCleanup = cleanup;
     _log('signed out ($reason)');
     onSignedOut?.call(reason);
     onAccountChanged?.call();
+    try {
+      await cleanup;
+    } finally {
+      if (identical(_signOutCleanup, cleanup)) _signOutCleanup = null;
+    }
   }
 
   /// 8-char uppercase prefix — full public keys never reach a log.
@@ -1311,6 +1382,7 @@ class PortalAccountService {
   }
 
   void dispose() {
+    _loginGeneration++;
     _linkSub?.cancel();
     _linkSub = null;
     _client.close();

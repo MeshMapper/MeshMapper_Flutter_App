@@ -35,7 +35,7 @@ class SettingsScreen extends StatelessWidget {
     final isAutoMode = appState.autoPingEnabled;
 
     final accountSubtitle = appState.isPortalLoggedIn
-        ? (appState.portalAccount?.displayName ?? 'Signed in')
+        ? (appState.portalAccount?.displayName ?? 'Check sign-in status')
         : 'Sign in to link your radios';
     final aboutSubtitle = kIsWeb
         ? 'Version ${AppConstants.appVersion}, feedback'

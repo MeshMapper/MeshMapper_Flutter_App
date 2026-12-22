@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:app_links/app_links.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -135,6 +137,179 @@ void main() {
       expect(opened!.queryParameters['state'], pending.state);
       expect(opened!.queryParameters['code_challenge']!.length, 43);
       expect(requests, isEmpty, reason: 'sign-in must not hit the API');
+    });
+  });
+
+  group('account return', () {
+    testWidgets('waits for foreground and exchanges duplicate callbacks once',
+        (tester) async {
+      await seedPending('fresh');
+      final service = PortalAccountService(
+        client: recordingClient((_) => http.Response(tokenBody(), 200)),
+        store: store,
+        appLinks: _BrowserLinks(),
+      );
+      addTearDown(service.dispose);
+      await service.init();
+      final uri = Uri.parse('meshmapper-auth://callback?code=one&state=fresh');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      final callbacks = List.generate(4, (_) => service.handleAuthCallback(uri));
+      await tester.pump();
+      final sentBeforeResume = callsTo('token');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await Future.wait(callbacks);
+      expect(sentBeforeResume, 0);
+      expect(callsTo('token'), 1);
+      expect(service.uploadAccount?.username, 'sparkgap');
+    });
+
+    test('uses a fresh connection for the one-time browser exchange', () async {
+      await seedPending('fresh');
+      var clients = 0;
+      await http.runWithClient(() async {
+        final service = PortalAccountService(store: store);
+        addTearDown(service.dispose);
+        await service.handleAuthCallback(
+            Uri.parse('meshmapper-auth://callback?code=one&state=fresh'));
+        expect(service.uploadAccount?.username, 'sparkgap');
+        expect(callsTo('token'), 1);
+      }, () {
+        final id = ++clients;
+        return recordingClient((request) {
+          if (id == 1 && request.url.query == 'action=token') {
+            throw http.ClientException('stale connection');
+          }
+          return http.Response(tokenBody(), 200);
+        });
+      });
+    });
+
+    testWidgets('the latest browser return survives startup before subscription',
+        (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await seedPending('fresh');
+      final links = _BrowserLinks()
+        ..latest = Uri.parse('meshmapper-auth://callback?code=one&state=fresh');
+      final service = PortalAccountService(
+        client: recordingClient((_) => http.Response(tokenBody(), 200)),
+        store: store,
+        appLinks: links,
+      );
+      addTearDown(service.dispose);
+      await service.init();
+      await tester.pump();
+      expect(service.uploadAccount?.username, 'sparkgap');
+      await service.checkLinkOnResume();
+      expect(callsTo('token'), 1);
+    });
+
+    test('an expired saved login cannot discard a pending browser return',
+        () async {
+      store.token = 'old';
+      await seedPending('fresh');
+      final service = buildService(recordingClient((request) =>
+          request.headers['Authorization'] == 'Bearer old'
+              ? http.Response('{"error":"token_invalid"}', 401)
+              : http.Response(tokenBody(), 200)));
+      await service.init();
+      await service.refreshMe();
+      expect(service.isSignedIn, isFalse);
+      await service.handleAuthCallback(
+          Uri.parse('meshmapper-auth://callback?code=one&state=fresh'));
+      expect(service.uploadAccount?.username, 'sparkgap');
+      expect(callsTo('token'), 1);
+    });
+
+    test('a late saved-session refusal cannot cancel a new exchange',
+        () async {
+      store.token = 'old';
+      await seedPending('fresh');
+      final started = Completer<void>();
+      final exchange = Completer<http.Response>();
+      final service = buildService(MockClient((request) async {
+        if (request.url.query == 'action=token') {
+          started.complete();
+          return exchange.future;
+        }
+        if (request.headers['Authorization'] == 'Bearer old') {
+          return http.Response('{"error":"token_invalid"}', 401);
+        }
+        return http.Response(tokenBody(), 200);
+      }));
+      await service.init();
+      final returning = service.handleAuthCallback(
+          Uri.parse('meshmapper-auth://callback?code=one&state=fresh'));
+      await started.future;
+      await service.refreshMe();
+      expect(service.isSignedIn, isFalse);
+      exchange.complete(http.Response(tokenBody(), 200));
+      await returning;
+      expect(service.uploadAccount?.username, 'sparkgap');
+    });
+
+    test('old session cleanup cannot delete the newly saved token', () async {
+      final slow = _SlowDeleteStore()..token = 'old';
+      final service = PortalAccountService(
+        store: slow,
+        launcher: (_) async => true,
+        client: recordingClient((request) =>
+            request.headers['Authorization'] == 'Bearer old'
+                ? http.Response('{"error":"token_invalid"}', 401)
+                : http.Response(tokenBody(), 200)),
+      );
+      await service.init();
+      await service.beginSignIn();
+      final state = slow.pending!.state;
+      final refresh = service.refreshMe();
+      await slow.started.future;
+      final login = service.handleAuthCallback(
+          Uri.parse('meshmapper-auth://callback?code=one&state=$state'));
+      await pumpEventQueue();
+      slow.finish.complete();
+      await refresh;
+      await login;
+      expect(slow.token, 'f' * 64);
+    });
+
+    test('explicit logout still cancels the outstanding browser attempt',
+        () async {
+      final service =
+          buildService(recordingClient((_) => http.Response(tokenBody(), 200)));
+      await service.beginSignIn();
+      final state = store.pending!.state;
+      await service.logout();
+      await service.handleAuthCallback(
+          Uri.parse('meshmapper-auth://callback?code=one&state=$state'));
+      expect(service.isSignedIn, isFalse);
+      expect(callsTo('token'), 0);
+    });
+
+    test('a new login discards cached radios and refreshes its own list',
+        () async {
+      store.token = 'old';
+      final service = buildService(recordingClient((request) {
+        if (request.url.query == 'action=token') {
+          return http.Response(tokenBody(), 200);
+        }
+        if (request.headers['Authorization'] == 'Bearer old') {
+          return http.Response('{"ok":true,"user":{"id":9,"username":"old"}}', 200);
+        }
+        return http.Response('offline', 503);
+      }));
+      await service.init();
+      await service.refreshMe();
+      service.hydrateLinkedPubkeys(['AB' * 32]);
+      await service.beginSignIn();
+      final state = store.pending!.state;
+      await service.handleAuthCallback(
+          Uri.parse('meshmapper-auth://callback?code=one&state=$state'));
+      expect(service.account?.username, 'sparkgap');
+      expect(service.linkedPubkeys, isEmpty);
+      expect(callsTo('me'), 2);
     });
   });
 
@@ -1330,4 +1505,26 @@ class _ThrowingDeletePendingStore extends InMemoryTokenStore {
   @override
   Future<void> deletePendingPkce() async =>
       throw StateError('keystore unavailable');
+}
+
+class _BrowserLinks extends Fake implements AppLinks {
+  Uri? latest;
+  @override
+  Stream<Uri> get uriLinkStream => const Stream.empty();
+  @override
+  Future<Uri?> getInitialLink() async => null;
+  @override
+  Future<Uri?> getLatestLink() async => latest;
+}
+
+class _SlowDeleteStore extends InMemoryTokenStore {
+  final started = Completer<void>();
+  final finish = Completer<void>();
+
+  @override
+  Future<void> deleteToken() async {
+    started.complete();
+    await finish.future;
+    await super.deleteToken();
+  }
 }

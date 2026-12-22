@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -769,7 +770,7 @@ class _MainScaffoldState extends State<MainScaffold> {
             : Theme.of(context).colorScheme.onSurfaceVariant);
 
     return GestureDetector(
-      onTap: () => setState(() => _selectedIndex = index),
+      onTap: () => _selectTab(index),
       behavior: HitTestBehavior.opaque,
       child: SizedBox(
         width: 64,
@@ -788,15 +789,21 @@ class _MainScaffoldState extends State<MainScaffold> {
     );
   }
 
+  void _selectTab(int index) {
+    setState(() => _selectedIndex = index);
+    // The tab stays mounted offstage. Check a restored login on entry,
+    // sharing the account page's hourly throttle and server backoff.
+    if (index == 4 && !kIsWeb) {
+      final app = context.read<AppStateProvider>();
+      if (app.isPortalLoggedIn) unawaited(app.refreshPortalAccount());
+    }
+  }
+
   /// Standard navigation bar for portrait mode
   Widget _buildStandardNavBar(AppStateProvider appState) {
     return BottomNavigationBar(
       currentIndex: _selectedIndex,
-      onTap: (index) {
-        setState(() {
-          _selectedIndex = index;
-        });
-      },
+      onTap: _selectTab,
       backgroundColor: Theme.of(context).colorScheme.surface,
       selectedItemColor: Theme.of(context).colorScheme.primary,
       unselectedItemColor: Theme.of(context).colorScheme.onSurfaceVariant,

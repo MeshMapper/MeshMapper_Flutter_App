@@ -144,6 +144,9 @@ void main() {
                 }
               });
       }
+      if (request.url.query == 'action=token') {
+        throw http.ClientException('connection interrupted');
+      }
       if (request.url.query == 'action=logout') return reply({'ok': true});
       expect(request.url.query, 'action=upload_start');
       expect(request.headers['authorization'], 'Bearer ${tokens.token}');
@@ -4921,7 +4924,76 @@ void main() {
     expect(status, findsNothing);
   });
 
-  testWidgets('Installation Status checks the server even with a cached grant',
+  testWidgets('account return hides an unchecked cached name in Settings',
+      (tester) async {
+    final app = (await tester.runAsync(() async {
+      await portal.reloadForServer();
+      portal.hydrateAccount(const PortalAccount(
+          id: 42, username: 'previous', displayName: 'Previous User'));
+      return provider((_, __, ___, ____) async => fail('no drive'));
+    }))!;
+    await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+        value: app, child: const MaterialApp(home: SettingsScreen())));
+    expect(app.isPortalLoggedIn, isTrue);
+    expect(find.text('MeshMapper Account'), findsOneWidget);
+    expect(find.text('Previous User'), findsNothing);
+  });
+
+  testWidgets('account return keeps My Repeaters out of a signed-out account',
+      (tester) async {
+    final app = (await tester.runAsync(() async {
+      await portal.logout();
+      return provider((_, __, ___, ____) async => fail('no drive'));
+    }))!;
+    await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+        value: app, child: const MaterialApp(home: AccountSettingsPage())));
+    expect(find.text('Sign in to MyMeshMapper'), findsOneWidget);
+    expect(find.text('My Repeaters'), findsNothing);
+  });
+
+  testWidgets('account return explains a network failure on the sign-in tile',
+      (tester) async {
+    final app = (await tester.runAsync(() async {
+      await portal.logout();
+      await portal.beginSignIn();
+      final state = tokens.pending!.state;
+      await portal.handleAuthCallback(
+          Uri.parse('meshmapper-auth://callback?code=one&state=$state'));
+      return provider((_, __, ___, ____) async => fail('no drive'));
+    }))!;
+    await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+        value: app, child: const MaterialApp(home: AccountSettingsPage())));
+    expect(find.textContaining('Tap to sign in again'), findsOneWidget);
+  });
+
+  testWidgets('account return shows a block alert after leaving Installation Status',
+      (tester) async {
+    final response = Completer<http.Response>();
+    final app = (await tester.runAsync(() async {
+      await portal.logout();
+      await require();
+      respond = (_) => response.future;
+      return provider((_, __, ___, ____) async => fail('no drive'));
+    }))!;
+    await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+        value: app, child: const MaterialApp(home: InstallationStatusPage())));
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Check now'));
+      await pumpEventQueue();
+    });
+    final nav = tester.state<NavigatorState>(find.byType(Navigator));
+    unawaited(nav.push(MaterialPageRoute<void>(
+        builder: (_) => const Scaffold(body: Text('Another page')))));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      response.complete(denial(AuthStatus.installRevoked));
+      await pumpEventQueue();
+    });
+    await tester.pumpAndSettle();
+    expect(find.byType(SnackBar), findsOneWidget);
+  });
+
+  testWidgets('account return: Installation Status checks even with a cached grant',
       (tester) async {
     final app = (await tester.runAsync(() async {
       await portal.logout();
@@ -4943,6 +5015,7 @@ void main() {
     expect(coordinator.status, AuthStatus.installRevoked);
     expect(find.text('Uploads paused'), findsOneWidget);
     expect(find.text('Request review by email'), findsOneWidget);
+    expect(find.byType(SnackBar), findsNothing);
     expect(find.text('Check now'), findsNothing);
     expect(find.byIcon(Icons.verified_outlined), findsNothing);
   });
