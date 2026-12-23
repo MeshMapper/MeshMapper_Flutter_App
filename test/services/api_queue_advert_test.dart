@@ -18,6 +18,8 @@ void main() {
     'radio_freq': '915,125,7,5'
   };
   const rx = <String, dynamic>{'type': 'RX'};
+  const accepted = '{"success":true,"advert_summary":{"received":1,'
+      '"accepted":1,"duplicates":0,"rejected":0,"errors":0}}';
   Future<bool> record(ApiQueueService queue, {int? generation}) =>
       queue.enqueueAdvert(
           packet: '1200AB',
@@ -44,10 +46,10 @@ void main() {
     expect(changesCoverage('ADVERT'), isFalse);
   });
 
-  for (final offered in [false, true]) {
+  for (final succeeds in [false, true]) {
     for (final mixed in [false, true]) {
       test(
-          'offline offered=$offered mixed=$mixed preserves deferred suffix and never forwards adverts',
+          'offline success=$succeeds mixed=$mixed preserves failed suffix and never forwards adverts',
           () async {
         final input = [advert, if (mixed) rx];
         final posted = <Map<String, dynamic>>[];
@@ -55,29 +57,27 @@ void main() {
         var stored = input;
         final result = await runOfflineChunkedUpload(input,
             scopeDiscoveryOffered: true,
-            advertCollectionOffered: offered,
             batchSize: 50,
             persistRows: (rows) async {
               stored = rows;
             },
             uploadChunk: (rows, n, count) async {
               posted.addAll(rows);
-              return true;
+              return succeeds || rows.single['type'] != 'ADVERT';
             },
             forwardChunk: (rows, n) => forwarded.addAll(rows));
-        expect(posted, [if (mixed) rx, if (offered) advert]);
+        expect(posted, [if (mixed) rx, advert]);
         expect(forwarded, [if (mixed) rx]);
         expect(result.orderedRows, stored);
-        expect(stored.skip(result.uploadedCount), [if (!offered) advert]);
+        expect(stored.skip(result.uploadedCount), [if (!succeeds) advert]);
       });
     }
   }
 
-  for (final withdraw in [true, false]) {
+  for (final reconnect in [true, false]) {
     test(
-        'live batch excludes adverts from stats and checks withdrawal on replay=$withdraw',
+        'live batch excludes adverts from stats and retries a stale socket on reconnect=$reconnect',
         () async {
-      var allowed = true;
       final posts = <List<dynamic>>[];
       late ApiService api;
       Future<void> auth() => api.requestAuth(
@@ -88,22 +88,25 @@ void main() {
               jsonEncode({
                 'success': true,
                 'session_id': 'YOW-20260927-0001',
-                'advert_collection': allowed
               }),
               200);
         }
         posts.add(jsonDecode(request.body)['data'] as List);
-        if (withdraw && posts.length == 1) {
-          allowed = false;
+        if (reconnect && posts.length == 1) {
           await auth();
           throw http.ClientException(
               'Connection closed before full header was received', request.url);
         }
-        return http.Response('{"success":true}', 200);
+        return http.Response(
+            posts.last.single['type'] == 'ADVERT'
+                ? accepted
+                : '{"success":true}',
+            200);
       }));
       addTearDown(api.dispose);
       await auth();
       final queue = ApiQueueService(apiService: api);
+      addTearDown(queue.dispose);
       final uploaded = <String>[];
       queue.onUploadSuccess = (count, items) {
         expect(count, 1);
@@ -114,7 +117,7 @@ void main() {
           latitude: 45, longitude: -75, held: 'TX', timestamp: 42);
       await queue.flushQueue();
       await queue.flushQueue();
-      expect(posts, hasLength(2));
+      expect(posts, hasLength(reconnect ? 3 : 2));
       expect(posts.first.single, advert);
       expect(posts.last.map((row) => row['type']), ['DEFER']);
       expect(uploaded, ['DEFER']);
@@ -127,11 +130,11 @@ void main() {
     final api = ApiService(client: MockClient((request) async {
       if (request.url.path.endsWith('/auth')) {
         return http.Response(
-            '{"success":true,"session_id":"YOW-20260927-0001","advert_collection":true}',
-            200);
+            '{"success":true,"session_id":"YOW-20260927-0001"}', 200);
       }
       posts.add(jsonDecode(request.body)['data'].single['type'] as String);
-      return http.Response('{"success":true}', 200);
+      return http.Response(
+          posts.last == 'ADVERT' ? accepted : '{"success":true}', 200);
     }));
     addTearDown(api.dispose);
     await api.requestAuth(
@@ -149,8 +152,7 @@ void main() {
   test('an outage cannot grow the online advert queue without bound', () async {
     final api = ApiService(
         client: MockClient((request) async => http.Response(
-            '{"success":true,"session_id":"YOW-20260927-0001","advert_collection":true}',
-            200)));
+            '{"success":true,"session_id":"YOW-20260927-0001"}', 200)));
     addTearDown(api.dispose);
     await api.requestAuth(
         reason: 'connect', publicKey: 'AB' * 32, lat: 45, lon: -75);
@@ -165,6 +167,70 @@ void main() {
     queue.dispose();
   });
 
+  test(
+      'live adverts retry a processing outage until the batch is accounted for',
+      () async {
+    var attempts = 0;
+    final api = ApiService(client: MockClient((request) async {
+      if (request.url.path.endsWith('/auth')) {
+        return http.Response(
+            '{"success":true,"session_id":"YOW-20260927-0001"}', 200);
+      }
+      expect(jsonDecode(request.body)['data'], [advert]);
+      attempts++;
+      if (attempts <= 6) {
+        return http.Response('{"success":false,"reason":"db_busy"}', 503);
+      }
+      if (attempts == 7) return http.Response('{"success":true}', 200);
+      return http.Response(accepted, 200);
+    }));
+    addTearDown(api.dispose);
+    await api.requestAuth(
+        reason: 'connect', publicKey: 'AB' * 32, lat: 45, lon: -75);
+    final queue = ApiQueueService(apiService: api);
+    addTearDown(queue.dispose);
+    expect(await record(queue), isTrue);
+    for (var i = 0; i < 7; i++) {
+      await queue.flushQueue();
+      expect(queue.queueSize, 1);
+      queue.heldItems.single.lastRetryAt = DateTime.utc(2000);
+    }
+    await queue.flushQueue();
+    expect(attempts, 8);
+    expect(queue.queueSize, 0);
+    api.clearSession();
+    expect(await record(queue), isFalse);
+  });
+
+  test('duplicates and invalid packets are terminal, incomplete counts retry',
+      () {
+    const summary = {
+      'received': 2,
+      'accepted': 0,
+      'duplicates': 1,
+      'rejected': 1,
+      'errors': 0
+    };
+    expect(validAdvertSummary(summary, 2), isTrue);
+    expect(validAdvertSummary(summary, 3), isFalse);
+    expect(validAdvertSummary({...summary, 'duplicates': 0}, 2), isFalse);
+    expect(validAdvertSummary({...summary, 'errors': 1}, 2), isFalse);
+  });
+
+  test('offline rate limit keeps the batch for the next upload', () async {
+    var attempts = 0;
+    final api = ApiService(
+        client: MockClient((request) async => ++attempts == 1
+            ? http.Response('{"success":false,"reason":"rate_limited"}', 429,
+                headers: {'retry-after': '60'})
+            : http.Response(accepted, 200)));
+    addTearDown(api.dispose);
+    expect(await api.uploadBatchWithSessionId([advert], 'offline'),
+        UploadResult.held);
+    expect(await api.uploadBatchWithSessionId([advert], 'next'),
+        UploadResult.success);
+  });
+
   test('partial advert errors can retry without replaying pings', () async {
     final api = ApiService(
         client: MockClient((request) async => http.Response(
@@ -173,7 +239,7 @@ void main() {
     expect(await api.uploadBatchWithSessionId([advert], 'offline'),
         UploadResult.retryable);
     expect(await api.uploadBatchWithSessionId([rx, advert], 'offline'),
-        UploadResult.success);
+        UploadResult.retryable);
   });
 
   test('activity drives marker age while last heard stays intact', () {

@@ -233,9 +233,6 @@ enum OfflineUploadResult {
   /// Network/timeout error reaching the API (not an auth rejection) — retryable
   networkError,
 
-  /// Stored adverts are waiting for an upload session that supports them.
-  advertsDeferred,
-
   /// Some pings failed to upload
   partialFailure,
 
@@ -12082,7 +12079,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         // not need to advertise.
         return OfflineUploadResult.verificationRefused;
       }
-      if (upload.advertsDeferred) return OfflineUploadResult.advertsDeferred;
       if (response?['result'] == UploadResult.retryable) {
         return OfflineUploadResult.partialFailure;
       }
@@ -12347,11 +12343,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       //    actually sent when the file already holds the same order that was
       //    chunked.
       checkUpload();
-      final allowAdverts = effectiveAuth['advert_collection'] == true;
       final chunkedResult = await runOfflineChunkedUpload(
         pings,
         scopeDiscoveryOffered: effectiveAuth.containsKey('scope_discovery'),
-        advertCollectionOffered: allowAdverts,
         batchSize: 50,
         persistRows: (orderedRows) async {
           checkUpload();
@@ -12462,12 +12456,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         debugWarn(
             '[OFFLINE] Partial upload: $uploadedCount uploaded, $remainingPings preserved in $filename');
         notifyListeners();
-        if (!allowAdverts &&
-            orderedPings
-                .skip(uploadedCount)
-                .every((row) => row['type'] == 'ADVERT')) {
-          return OfflineUploadResult.advertsDeferred;
-        }
         return OfflineUploadResult.partialFailure;
       }
     } finally {
@@ -14248,9 +14236,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           '${authResult['flood_disabled']}');
     }
 
-    // Radio and tag availability say nothing about regional capacity.
-    if (authResult['reason'] == 'rx_only' ||
-        authResult['reason'] == 'tags_unavailable') {
+    // Radio availability says nothing about regional capacity.
+    if (authResult['reason'] == 'rx_only') {
       _slotEstimate.admit(_currentZone!, authResult);
       notifyListeners();
       return;

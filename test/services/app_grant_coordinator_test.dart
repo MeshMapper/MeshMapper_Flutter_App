@@ -7011,13 +7011,12 @@ void main() {
     expect(calls.toSet(), hasLength(2));
   });
 
-  test('saved adverts require both capability and matching advert totals',
+  test('saved adverts retry processing failures and require matching totals',
       () async {
-    var admissions = 0, chunks = 0;
+    var chunks = 0;
     final app = await provider((_, leg, body, op) async {
       if (body['reason'] == 'disconnect') return reply({'success': true});
       if (leg == 'auth') {
-        admissions++;
         return reply({
           'success': true,
           'offline_mode': true,
@@ -7026,10 +7025,12 @@ void main() {
           'rx_allowed': true,
           'expires_at': time + 300,
           'session_id': 'offline-20261217-0001',
-          if (admissions > 1) 'advert_collection': true,
         });
       }
       chunks++;
+      if (chunks == 1) {
+        return http.Response('', 503, headers: {'retry-after': '5'});
+      }
       expect(jsonDecode(body['data']), offline.sessions.single.data['pings']);
       return reply({
         'success': true,
@@ -7038,7 +7039,7 @@ void main() {
         'placement_counts': {'AAA': 1},
         'too_far_region': 0,
         'rejected': 0,
-        if (chunks > 1)
+        if (chunks > 2)
           'advert_summary': {
             'received': 1,
             'accepted': 1,
@@ -7053,12 +7054,14 @@ void main() {
       {'type': 'ADVERT', 'packet': '00'}
     ], devicePublicKey: 'ab' * 32);
     final name = offline.sessions.single.filename;
-    expect(await app.uploadOfflineSessionWithAuth(name),
-        OfflineUploadResult.advertsDeferred);
-    expect(chunks, 0);
     expect(await app.uploadOfflineSession(name), false);
-    expect(await app.uploadOfflineSession(name), true);
+    expect(chunks, 1);
+    expect(offline.sessions.single.uploaded, false);
+    time += 6;
+    expect(await app.uploadOfflineSession(name), false);
     expect(chunks, 2);
+    expect(await app.uploadOfflineSession(name), true);
+    expect(chunks, 3);
   });
 
   test('missing first key is local recovery, never a new legacy file',

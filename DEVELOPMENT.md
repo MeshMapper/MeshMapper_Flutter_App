@@ -1381,8 +1381,8 @@ Off by default until a region turns it on.
 
 In every automatic mode, `UnifiedRxHandler` passes adverts to the provider before
 TX echo processing can yield or normal RX logging can drop a zero-hop packet.
-The normal RX path continues unchanged. Online collection requires a live session
-whose `/auth` returned boolean `advert_collection: true`. There is no setting.
+The normal RX path continues unchanged. Every live session and offline
+recording collects repeater adverts during automatic mapping or Record RX.
 Collection pauses during handoff, recovery, reconnect, mode changes and airborne
 lockout. The current GPS fix must pass `validatePositionForPing`.
 
@@ -1399,13 +1399,14 @@ only `type: ADVERT`, `packet` (uppercase hex), the phone's `lat`, `lon` and
 `timestamp` (Unix seconds), and `radio_freq` when reported at reception.
 The queue checks generation and session around storage writes. It sends adverts
 in separate batches so transient ingest errors can retry without duplicating
-coverage. A live withdrawal blocks queued adverts and socket replays. Adverts
-never reach custom endpoints, increment successful ping counts or refresh tiles.
+coverage. Adverts never reach custom endpoints, increment successful ping
+counts or refresh tiles.
 
-Offline Mode collects by default. The isolated upload auth determines whether
-the server takes adverts. `runOfflineChunkedUpload` persists them after the ping
-chunks so prefix cleanup preserves unsupported adverts, including sessions made
-entirely of adverts. Those sessions remain available for a later upload.
+Live adverts retry with backoff until the server accounts for every advert
+as accepted, duplicate or rejected. The queue retains batches on processing
+errors or incomplete receipts. Legacy offline uploads save adverts after
+the ping chunks so a failed chunk leaves the remaining rows on disk. Signed
+recordings retry the original immutable chunks on the next upload.
 
 Repeater marker age and the 30-day visibility filter use `last_activity` with a
 `last_heard` fallback. A supplied `stale_time` still controls active colour.

@@ -595,7 +595,7 @@ class ApiQueueItem extends HiveObject {
   /// Calculate next retry delay using exponential backoff
   Duration get nextRetryDelay {
     // Exponential backoff: 1s, 2s, 4s, 8s, 16s, 32s, max 60s
-    final seconds = (1 << retryCount).clamp(1, 60);
+    final seconds = retryCount >= 6 ? 60 : (1 << retryCount).clamp(1, 60);
     return Duration(seconds: seconds);
   }
 

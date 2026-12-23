@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import '../api_service.dart' show UploadResult;
+import '../api_service.dart' show UploadResult, validAdvertSummary;
 import '../offline_session_service.dart';
 import 'enrollment_client.dart';
 import 'grant_coordinator.dart';
@@ -39,7 +39,6 @@ class RecordingUpload {
 
   /// The server's maintenance notice, which it can add to any accepted reply.
   final void Function(String? message, String? url)? maintenance;
-  bool advertsDeferred = false;
 
   static const _notice = [
     'maintenance',
@@ -303,17 +302,7 @@ class RecordingUpload {
     }
     final ads = reply['advert_summary'];
     if (adverts == 0 && reply.containsKey('advert_summary')) return false;
-    if (adverts != 0 &&
-        (ads is! Map ||
-            ads['received'] != adverts ||
-            ads.length != 5 ||
-            !['received', 'accepted', 'duplicates', 'rejected', 'errors']
-                .every((k) => count(ads[k])) ||
-            ads['errors'] != 0 ||
-            ads['received'] !=
-                ads['accepted'] + ads['duplicates'] + ads['rejected'])) {
-      return false;
-    }
+    if (adverts != 0 && !validAdvertSummary(ads, adverts)) return false;
     return total + adverts <= bound;
   }
 
@@ -399,10 +388,6 @@ class RecordingUpload {
         if (receipts.containsKey('$i')) continue;
         final rows =
             RecordingManifest.rows(file.bytes[i]).cast<RecordingFields>();
-        if (rows.any(_advert) && admission['advert_collection'] != true) {
-          advertsDeferred = true;
-          continue;
-        }
         final pending = state['pending'];
         final op = pending != null &&
                 pending['session'] == sid &&

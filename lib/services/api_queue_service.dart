@@ -210,17 +210,12 @@ class OfflineChunkedUploadResult {
 /// results. A chunk that failed and every
 /// chunk after it are never forwarded, and no chunk is forwarded twice.
 ///
-/// Keep unsupported adverts after the sendable prefix. The caller removes
-/// only the successfully uploaded prefix, leaving even advert-only sessions
-/// available for a later retry.
-///
 /// Every row also loses a bare altitude first (`withoutUnlabelledAltitude`),
 /// so a session saved by an older build never uploads or forwards an
 /// altitude without its reference.
 Future<OfflineChunkedUploadResult> runOfflineChunkedUpload(
   List<Map<String, dynamic>> rows, {
   required bool scopeDiscoveryOffered,
-  bool advertCollectionOffered = false,
   required int batchSize,
   required Future<void> Function(List<Map<String, dynamic>> orderedRows)
       persistRows,
@@ -236,7 +231,7 @@ Future<OfflineChunkedUploadResult> runOfflineChunkedUpload(
   final scopesStripped =
       scopeDiscoveryOffered ? cleaned : withoutScopesItems(cleaned);
   final removedScopesCount = rows.length - scopesStripped.length;
-  // Keep adverts last, even when enabled. Their transient ingest errors
+  // Keep adverts last. Their transient ingest errors
   // can then retry without resubmitting any accepted coverage.
   final ordered = orderDiscBeforeScopes(withoutAdvertItems(scopesStripped));
   final adverts =
@@ -247,7 +242,7 @@ Future<OfflineChunkedUploadResult> runOfflineChunkedUpload(
   }
 
   final chunks = <List<Map<String, dynamic>>>[];
-  for (final group in [ordered, if (advertCollectionOffered) adverts]) {
+  for (final group in [ordered, adverts]) {
     for (var i = 0; i < group.length; i += batchSize) {
       chunks.add(group.sublist(i, (i + batchSize).clamp(0, group.length)));
     }
@@ -399,7 +394,7 @@ class ApiQueueService {
   /// Bound live outage storage without limiting coverage or offline drives.
   bool get canRecordAdvert {
     if (offlineMode) return !_offlineRecordingPaused;
-    if (_scheduledUploadsPaused || !_apiService.advertCollectionOffered) {
+    if (_scheduledUploadsPaused || !_apiService.hasSession) {
       return false;
     }
     if (queueSize < maxQueuedAdverts) return true;
@@ -1584,9 +1579,7 @@ class ApiQueueService {
         stillAllowed: () =>
             offlineMode == offline &&
             session == _apiService.sessionId &&
-            (offline ||
-                (!_scheduledUploadsPaused &&
-                    _apiService.advertCollectionOffered)));
+            (offline || (!_scheduledUploadsPaused && _apiService.hasSession)));
   }
 
   /// Queue a repeater's scope discovery answer. The public key rides in the
@@ -1835,13 +1828,6 @@ class ApiQueueService {
   Future<void> _dropDisallowedScopesItems() => _dropDisallowedItems(
       'SCOPES', scopesAllowedGetter, 'scope discovery not offered');
 
-  /// The same for ADVERT items when the server has not offered advert
-  /// collection.
-  Future<void> _dropDisallowedAdvertItems() => _dropDisallowedItems(
-      'ADVERT',
-      () => _apiService.advertCollectionOffered,
-      'advert collection not offered');
-
   Future<void> _dropDisallowedItems(
       String type, bool Function()? allowedGetter, String why) async {
     if (_owner != null || allowedGetter?.call() != false) return;
@@ -1921,8 +1907,6 @@ class ApiQueueService {
       if (generation != _generation || revision != _uploadRevision) return;
       await _dropDisallowedScopesItems();
       if (generation != _generation) return;
-      await _dropDisallowedAdvertItems();
-      if (generation != _generation) return;
 
       final hiveEmpty = _safeRead((box) => box.isEmpty, true);
       final memoryEmpty = _memoryQueue.isEmpty;
@@ -1948,21 +1932,11 @@ class ApiQueueService {
       // filter below decides what fills the batch, not this read, or a run
       // of blocked SCOPES at the head of the queue could crowd out the
       // non-SCOPES items behind them.
+      bool ready(ApiQueueItem item) =>
+          !_failed(item) && item.isReadyForRetry && item.isUploadEligible;
       final eligibleHive = _safeRead(
-          (box) => box.values
-              .where((item) =>
-                  item.retryCount < _maxRetries &&
-                  item.isReadyForRetry &&
-                  item.isUploadEligible)
-              .toList(),
-          <ApiQueueItem>[]);
-
-      final eligibleMemory = _memoryQueue
-          .where((item) =>
-              item.retryCount < _maxRetries &&
-              item.isReadyForRetry &&
-              item.isUploadEligible)
-          .toList();
+          (box) => box.values.where(ready).toList(), <ApiQueueItem>[]);
+      final eligibleMemory = _memoryQueue.where(ready).toList();
 
       // Every item currently held, regardless of retry eligibility: a DISC
       // still climbing the retry ladder has not been delivered, so its
@@ -1978,11 +1952,8 @@ class ApiQueueService {
       // (logged there) must not let a disallowed SCOPES item back into the
       // batch, or the custom-API forward that rides the same `pings` list.
       final scopesBlocked = scopesAllowedGetter?.call() == false;
-      final advertsBlocked = !_apiService.advertCollectionOffered;
       final eligible = [...eligibleHive, ...eligibleMemory]
-          .where((item) =>
-              !(scopesBlocked && item.type == 'SCOPES') &&
-              !(advertsBlocked && item.type == 'ADVERT'))
+          .where((item) => !(scopesBlocked && item.type == 'SCOPES'))
           .toList();
 
       // An outage can leave hundreds of adverts ahead of the last TX.
@@ -2004,9 +1975,8 @@ class ApiQueueService {
       final batch = _batch;
       final items = batch?.items ?? (sendAdverts ? adverts : pingsReady);
       if (batch != null &&
-          items.any((item) =>
-              item.type == 'SCOPES' && scopesBlocked ||
-              item.type == 'ADVERT' && advertsBlocked)) {
+          scopesBlocked &&
+          items.any((item) => item.type == 'SCOPES')) {
         return;
       }
       if (items.isEmpty) {
@@ -2432,17 +2402,16 @@ class ApiQueueService {
   @visibleForTesting
   set testBox(Box<ApiQueueItem>? box) => _box = box;
 
-  /// Get failed items (exceeded max retries)
-  List<ApiQueueItem> get failedItems {
-    final hiveItems = _safeRead(
-      (box) =>
-          box.values.where((item) => item.retryCount >= _maxRetries).toList(),
-      <ApiQueueItem>[],
-    );
-    final memoryItems =
-        _memoryQueue.where((item) => item.retryCount >= _maxRetries).toList();
-    return [...hiveItems, ...memoryItems];
-  }
+  // Adverts have their own bounded queue. Keep retrying with backoff even
+  // when there are no successful coverage uploads to revive failed rows.
+  bool _failed(ApiQueueItem item) =>
+      item.type != 'ADVERT' && item.retryCount >= _maxRetries;
+
+  List<ApiQueueItem> get failedItems => [
+        ..._safeRead(
+            (box) => box.values.where(_failed).toList(), <ApiQueueItem>[]),
+        ..._memoryQueue.where(_failed),
+      ];
 
   /// Get a snapshot of accumulated offline pings without clearing.
   /// Used for periodic auto-saves to persist data without losing the in-memory accumulator.

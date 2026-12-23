@@ -258,7 +258,6 @@ class ApiService {
   int _apiSmartPingDays = 14;
   bool _apiSmartPingFloodOnly = true;
   bool _scopeDiscoveryOffered = false;
-  bool _advertCollectionOffered = false;
   bool _enforceScopeDiscovery = false;
   int _apiScopeRefreshDays = 14;
 
@@ -316,9 +315,6 @@ class ApiService {
   /// sends it, and the app must never ask a repeater for its scopes without
   /// it, whatever the user's own switch says.
   bool get scopeDiscoveryOffered => _scopeDiscoveryOffered;
-
-  /// Only an explicit opt-in by this live session permits raw packets.
-  bool get advertCollectionOffered => hasSession && _advertCollectionOffered;
 
   /// Whether scope discovery is forced on by the regional admin.
   bool get enforceScopeDiscovery => _enforceScopeDiscovery;
@@ -1627,10 +1623,6 @@ class ApiService {
           // awaited: a lookup already out could otherwise complete and send
           // its scope request while the queue cleanup below runs.
           _applyScopeDiscovery(data, withdrawOnly: true);
-          if (data['advert_collection'] != true ||
-              previousSessionId != newSessionId) {
-            _advertCollectionOffered = false;
-          }
           if (previousSessionId != null &&
               newSessionId != null &&
               previousSessionId != newSessionId) {
@@ -1738,7 +1730,6 @@ class ApiService {
           // server that predates the feature would store a SCOPES item as a
           // TX row.
           _applyScopeDiscovery(data);
-          _advertCollectionOffered = data['advert_collection'] == true;
           final sdDays = data['scope_refresh_days'];
           _apiScopeRefreshDays = sdDays is num && sdDays.isFinite
               ? (sdDays.toInt() < 7 ? 7 : sdDays.toInt())
@@ -1902,9 +1893,6 @@ class ApiService {
       throw Exception('Cannot submit: no session_id');
     }
 
-    if (!advertCollectionOffered && entries.any((e) => e['type'] == 'ADVERT')) {
-      throw StateError('Advert collection unavailable');
-    }
     final stopwatch = Stopwatch()..start();
     try {
       final autoMode = currentAutoMode?.call();
@@ -1928,8 +1916,8 @@ class ApiService {
           : await _send(
               'POST /wardrive-api.php/wardrive',
               () => post(payload),
-              // Auth may change while a stale socket is failing. Recheck both
-              // capabilities before replaying any part of this batch.
+              // Auth may change while a stale socket is failing. Keep adverts
+              // bound to the original session and recheck scope discovery.
               prepareReplay: () {
                 final kept = entries.where((row) {
                   if (row['type'] == 'SCOPES' && !_scopeDiscoveryOffered) {
@@ -1937,8 +1925,7 @@ class ApiService {
                     return false;
                   }
                   if (row['type'] == 'ADVERT') {
-                    return advertCollectionOffered &&
-                        _sessionId == payload['session_id'];
+                    return _sessionId == payload['session_id'];
                   }
                   return true;
                 }).toList();
@@ -2543,7 +2530,6 @@ class ApiService {
     _sessionRevision = null;
     _configurationPending = false;
     _terminal = false;
-    _advertCollectionOffered = false;
     _driveEpoch++;
     _tagsOffered = false;
     _lastCapacityCheck = null;
@@ -2837,14 +2823,10 @@ class ApiService {
     }
   }
 
-  /// A partial advert ingest is safe to replay only in its own batch.
-  bool _retryAdverts(
-      Map<String, dynamic> result, List<Map<String, dynamic>> rows) {
-    final summary = result['advert_summary'];
-    final errors = summary is Map ? summary['errors'] : null;
-    return errors is int &&
-        errors > 0 &&
-        rows.every((row) => row['type'] == 'ADVERT');
+  /// A successful HTTP response alone cannot acknowledge a batch of adverts.
+  bool _retryAdverts(Map<String, dynamic> result, List rows) {
+    final count = rows.where((row) => row['type'] == 'ADVERT').length;
+    return count > 0 && !validAdvertSummary(result['advert_summary'], count);
   }
 
   /// Upload batch of wardrive data
@@ -3031,6 +3013,7 @@ class ApiService {
           rows.where((row) => (row as Map)['wire_tag'] != null).length;
       final rejected = result['rejected'];
       if (result['success'] != true ||
+          _retryAdverts(result, rows) ||
           rejected is! int ||
           rejected < 0 ||
           rejected > tagged ||
@@ -3365,7 +3348,12 @@ class ApiService {
 
     try {
       final result = await submitWardriveDataWithSessionId(pings, sessionId);
-      if (result?['reason'] == 'upload_paused') return UploadResult.held;
+      // The short offline retry loop would restart the rate limit window.
+      // Preserve the remaining rows for the next explicit upload.
+      if (result?['reason'] == 'upload_paused' ||
+          result?['reason'] == 'rate_limited') {
+        return UploadResult.held;
+      }
 
       if (result == null) {
         debugError('[API] Offline upload batch failed: no response');
@@ -3443,4 +3431,23 @@ class ApiService {
     _heartbeatRetryTimer = null;
     _client.close();
   }
+}
+
+/// Invalid adverts are terminal. Storage errors and missing receipts need retry.
+bool validAdvertSummary(Object? summary, int expected) {
+  if (summary is! Map || summary.length != 5) return false;
+  for (final key in [
+    'received',
+    'accepted',
+    'duplicates',
+    'rejected',
+    'errors'
+  ]) {
+    final count = summary[key];
+    if (count is! int || count < 0 || count > expected) return false;
+  }
+  return summary['errors'] == 0 &&
+      summary['received'] == expected &&
+      summary['accepted'] + summary['duplicates'] + summary['rejected'] ==
+          expected;
 }
