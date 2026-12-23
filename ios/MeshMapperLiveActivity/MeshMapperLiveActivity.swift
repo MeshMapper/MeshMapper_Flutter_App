@@ -17,7 +17,7 @@ struct MeshMapperLiveActivity: Widget {
     } dynamicIsland: { context in
       DynamicIsland {
         DynamicIslandExpandedRegion(.leading) {
-          MeshMapperModeBadge(mode: context.state.mode)
+          MeshMapperModeBadge(mode: context.state.displayMode)
         }
         DynamicIslandExpandedRegion(.trailing) {
           MeshMapperIslandOutcome(state: context.state, isStale: context.isStale)
@@ -114,7 +114,7 @@ private struct MeshMapperLockScreenContent: View {
       )
 
       HStack(spacing: 8) {
-        MeshMapperModeBadge(mode: state.mode)
+        MeshMapperModeBadge(mode: state.displayMode)
         // Counts describe the session, so they belong beside its mode. Keeping
         // them out of the repeater stack prevents the last row from reading as
         // though TX, RX, and queue values belong to that individual node.
@@ -313,11 +313,15 @@ private struct MeshMapperSmallActivityContent: View {
       // The mode icon earns its place only beside the wide band's title; on
       // the watch the logo owns identity and the zone reads better bigger.
       if isWide {
-        Image(systemName: state.modeSymbol)
-          .font(.system(size: 9, weight: .bold))
+        if state.displayMode == "Discovery" {
+          DiscoveryRadar(size: 11)
+        } else {
+          Image(systemName: state.modeSymbol)
+            .font(.system(size: 9, weight: .bold))
+        }
       }
       if showsModeWord {
-        Text(state.mode.uppercased())
+        Text(state.displayMode.uppercased())
           .font(.system(size: 10, weight: .bold))
           .tracking(0.3)
       }
@@ -777,11 +781,37 @@ private struct MeshMapperIslandBottom: View {
   }
 }
 
+private struct DiscoveryRadar: View {
+  let size: CGFloat
+
+  var body: some View {
+    ZStack {
+      Circle().strokeBorder(lineWidth: 1)
+      Circle().strokeBorder(lineWidth: 1).padding(size * 0.21)
+      Path { path in
+        path.move(to: CGPoint(x: size / 2, y: size / 2))
+        path.addLine(to: CGPoint(x: size * 0.85, y: size * 0.15))
+      }
+      .stroke(style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
+    }
+    .frame(width: size, height: size)
+    .accessibilityHidden(true)
+  }
+}
+
 private struct MeshMapperModeBadge: View {
   let mode: String
 
   var body: some View {
-    Label(mode.uppercased(), systemImage: "antenna.radiowaves.left.and.right")
+    Label {
+      Text(mode.uppercased())
+    } icon: {
+      if mode == "Discovery" {
+        DiscoveryRadar(size: 13)
+      } else {
+        Image(systemName: "antenna.radiowaves.left.and.right")
+      }
+    }
       .font(.caption2.weight(.bold))
       .tracking(0.6)
       .foregroundStyle(.white)
@@ -978,17 +1008,22 @@ extension MeshMapperActivityAttributes.ContentState {
     case "starting": return "Starting"
     // The resting title is "<mode> mode"; on the narrow band show the bare
     // mode word so it stays one word.
-    case "active": return mode
+    case "active": return displayMode
     default: return bandPhaseTitle
     }
   }
 
-  /// The app's own per-mode icon as an SF Symbol: swap arrows for Hybrid,
-  /// a paperplane for Active's send, an antenna for Discovery, a scope for Trace.
+  // An activity started by an earlier app can still carry the old display name.
+  fileprivate var displayMode: String {
+    switch mode.lowercased() {
+    case "passive", "discovery": return "Discovery"
+    default: return mode
+    }
+  }
+
   fileprivate var modeSymbol: String {
     switch mode.lowercased() {
     case "hybrid": return "arrow.left.arrow.right"
-    case "passive", "discovery": return "antenna.radiowaves.left.and.right"
     case "trace", "targeted": return "scope"
     default: return "paperplane.fill"
     }

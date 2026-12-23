@@ -78,7 +78,7 @@ class DriveDeadline {
       elapsedMs < _recoverUntil!;
 }
 
-/// Only automatic flooding needs a slot. Manual floods still need Flood on.
+/// Both flood actions use the session TX slot. Direct requests do not need it.
 enum RadioAction { direct, manualFlood, autoFlood }
 
 /// Carries the original drive and driver intent through async write queues.

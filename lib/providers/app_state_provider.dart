@@ -2895,18 +2895,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     await _recoverExpiredLiveSession();
   }
 
-  // Controls can offer a flood start before the slot is reserved. Only
-  // ApiService.permit can authorize the actual channel write.
-  bool get txAllowed =>
-      _apiService.txAllowed ||
-      (_apiService.directAllowed &&
-          !isTxModeRunning &&
-          !floodDisabled &&
-          (zoneSlotsAvailable ?? 1) > 0);
-  bool get manualAllowed => _apiService.manualAllowed;
-  AutoMode? _startingMode;
-  bool get _needsFloodSlot => _startingMode?.needsFloodSlot ?? isTxModeRunning;
-
+  bool get txAllowed => _apiService.txAllowed;
   bool get rxAllowed => _apiService.rxAllowed;
   bool get hasApiSession => _apiService.hasSession;
   bool get isApiRxOnlyMode => hasApiSession && listeningOnly && rxAllowed;
@@ -3492,7 +3481,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // what the wrist may offer while the other decides whether the radio may
     // transmit; letting those answers drift makes a stale watch payload unsafe.
     //
-    // A manual ping follows the flood setting independently of slot counts.
+    // Manual pings need the same session TX permission and Flood setting as Active and Hybrid.
     final floodAllowed = floodTrafficEnabled;
     final canPingManual = manualPingValidation == PingValidation.valid;
     final isAutoStarting = isAutoPingStarting;
@@ -3501,7 +3490,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     final cooldownActive = cooldownTimer.isRunning;
     final manualCooldownActive = manualPingCooldownTimer.isRunning;
     final txBlockedByOffline = offlineMode && isConnected;
-    final txNotAllowed = isConnected && !manualAllowed;
+    final txNotAllowed = isConnected && !txAllowed;
     final rxWindowActive = rxWindowTimer.isRunning;
     final pingSending = isPingSending;
     final discoveryWindowActive = discoveryWindowTimer.isRunning;
@@ -3596,12 +3585,12 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       // they keep Stop available even in a region where TX is permitted.
       //
       // Flood traffic belongs here rather than with the timing guards, for the
-      // same reason `manualAllowed` does: it is a stable configuration fact, not a
+      // same reason `txAllowed` does: it is a stable configuration fact, not a
       // transient one. Leaving it out would hand the map toolbar's one corner
       // to a Ping that can never fire — and that corner is where Stop lives.
       manualPingApplicable: !listeningOnly &&
           isConnected &&
-          manualAllowed &&
+          txAllowed &&
           floodTrafficEnabled &&
           !isTxModeRunning &&
           !isTargetedModeRunning,
@@ -5570,8 +5559,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       final result = await _admit(
         () => _apiService.requestAuth(
           reason: 'connect',
-          floodSlot:
-              _autoPingWasEnabled && _autoModeBeforeReconnect.needsFloodSlot,
           // An answer that lands after an abandon must not install a session
           // the disconnected app would then think it holds.
           shouldStoreSession: () => !superseded(),
@@ -5670,8 +5657,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       final registerResult = await _admit(
         () => _apiService.requestAuth(
           reason: 'register',
-          floodSlot:
-              _autoPingWasEnabled && _autoModeBeforeReconnect.needsFloodSlot,
           publicKey: publicKey,
           shouldStoreSession: () => !superseded(),
           contactUri: contactUri,
@@ -6948,8 +6933,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _pingService!.getExternalAntenna = () => _preferences.externalAntenna;
     _pingService!.getPowerLevel = () => _preferences.powerLevel;
     _pingService!.checkTxAllowed = () => txAllowed;
-    _pingService!.checkManualAllowed =
-        () => manualAllowed && floodTrafficEnabled;
     _pingService!.getDiscDropEnabled = () => discDropEnabled;
 
     // Wire-tag composition (privacy-preserving TX body by default).
@@ -9303,7 +9286,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (offlineMode ||
         listeningOnly ||
         _autoPingStarting ||
-        !manualAllowed ||
+        !txAllowed ||
         !floodTrafficEnabled) {
       return false;
     }
@@ -9380,35 +9363,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       // or success (RX window timer takes over showing the listening state)
       _isPingSending = false;
       notifyListeners();
-    }
-  }
-
-  // Keep the slot until the final automated ping has closed its echo window.
-  Future<void> _returnFloodSlot() async {
-    final service = _pingService;
-    if (service == null ||
-        !_apiService.directAllowed ||
-        !_apiService.txAllowed) {
-      return;
-    }
-    await service.waitForTxWindow();
-    if (_liveSessionRecoveryInFlight != null) {
-      await _waitForLiveSessionRecovery();
-    }
-    if (!identical(service, _pingService) ||
-        _isDisposed ||
-        !isConnected ||
-        _userRequestedDisconnect ||
-        _isSwitchingMode ||
-        _needsFloodSlot ||
-        !_apiService.directAllowed ||
-        !_apiService.txAllowed) {
-      return;
-    }
-    if (_apiService.wardriveBackoff != null ||
-        await _recoverExpiredLiveSession() == SessionRecoveryResult.failed) {
-      _apiService.deferFloodSlotReturn();
-      debugWarn('[CAPACITY] Flood slot release deferred');
     }
   }
 
@@ -9564,7 +9518,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     try {
       result = await _apiService.requestAuth(
         reason: 'connect',
-        floodSlot: _needsFloodSlot,
         publicKey: publicKey,
         who: deviceName,
         appVersion: _appVersion,
@@ -10046,7 +9999,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _recentCoverage.clearDeferred();
   }
 
-  Future<bool> _checkSessionBeforeAction({bool? flood}) async {
+  Future<bool> _checkSessionBeforeAction() async {
     _lastSessionCheckFailureReason = null;
     // A group handoff has released the old session and not yet stored the
     // new one for two round trips, and checkSessionValid answers no_session
@@ -10066,28 +10019,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       } catch (e) {
         debugWarn('[SESSION] Handoff failed while the session check waited '
             'for it, checking anyway: $e');
-      }
-    }
-    // Manual pings validate the session without changing the reservation.
-    if (flood != null && _apiService.directAllowed) {
-      // A live admission changes the reservation atomically on the same
-      // drive. Serialized with recovery, disconnect and group handoff.
-      if (_liveSessionRecoveryInFlight != null) {
-        await _waitForLiveSessionRecovery();
-      }
-      if (flood != _apiService.txAllowed) {
-        if (_apiService.wardriveBackoff != null ||
-            await _recoverExpiredLiveSession() !=
-                SessionRecoveryResult.recovered) {
-          return false;
-        }
-        if (flood && !_apiService.txAllowed) {
-          _lastSessionCheckFailureReason = ExternalCommandReason.zoneAtCapacity;
-          logError('No slots available for Active or Hybrid.',
-              severity: ErrorSeverity.warning, autoSwitch: false);
-          return false;
-        }
-        return !_apiService.listeningOnly && flood == _apiService.txAllowed;
       }
     }
     final pos = _gpsService.lastPosition;
@@ -10676,7 +10607,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _startIdleDisconnectTimer();
 
     _autoPingEnabled = false;
-    if (keepHeartbeat) unawaited(_returnFloodSlot());
     _resetIdleAutoStop();
     _finishLiveActivitySession();
 
@@ -10758,7 +10688,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       // double-tap / concurrent-heartbeat storm during the session check)
       if (_autoPingStarting ||
           _isPingSending ||
-          mode.needsFloodSlot && (offlineMode || !floodTrafficEnabled) ||
+          mode.needsFloodSlot &&
+              (offlineMode || !floodTrafficEnabled || !txAllowed) ||
           listeningOnly && !restore) {
         return false;
       }
@@ -10803,7 +10734,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       // Set starting state immediately for instant UI feedback, BEFORE the
       // (awaited, network) session check so the buttons lock the moment it's tapped
       _autoPingStarting = true;
-      _startingMode = mode;
       notifyListeners();
 
       try {
@@ -10811,12 +10741,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         _cancelIdleDisconnectTimer();
 
         // Check session validity before starting (skip in offline mode)
-        if (!offline &&
-            (!restore ||
-                _apiService.directAllowed &&
-                    mode.needsFloodSlot != _apiService.txAllowed)) {
-          final sessionCheck =
-              await _checkSessionBeforeAction(flood: mode.needsFloodSlot);
+        if (!offline && !restore) {
+          final sessionCheck = await _checkSessionBeforeAction();
           if (!sessionCheck) return false;
         }
 
@@ -10957,12 +10883,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         // Clear starting state on every path (session/cooldown/blocked early
         // returns, exceptions, and success) so the buttons never stay disabled
         _autoPingStarting = false;
-        _startingMode = null;
-        if (mode.needsFloodSlot &&
-            identical(service, _pingService) &&
-            !isTxModeRunning) {
-          unawaited(_returnFloodSlot());
-        }
         // The idle disconnect timer was cancelled at the top of this block. A
         // start that did not come up (a failed session check, which a cellular
         // dead spot is enough for; an expired external deadline; a refused
@@ -13477,7 +13397,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       case 'zone_disabled':
         return 'This zone is currently disabled. Try again later.';
       case 'zone_full':
-        return 'No slots available for Active or Hybrid.';
+        return 'No TX slot for this session. Discovery and Trace are available.';
       case 'gps_stale':
         return "Your phone's clock is out of sync. Turn on automatic date and time in your phone settings.";
       case 'gps_inaccurate':
@@ -14249,10 +14169,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           '${authResult['flood_disabled']}');
     }
 
-    // A direct drive can have open flood slots without holding one.
+    // Sync at_capacity with tx_allowed
     final authTxAllowed = authResult['tx_allowed'] == true;
-    _currentZone!['at_capacity'] =
-        !authTxAllowed && (authResult['slots_available'] ?? 0) == 0;
+    _currentZone!['at_capacity'] = !authTxAllowed;
 
     // If auth says TX not allowed and server didn't provide slot data, set slots to 0
     if (!authTxAllowed && !authResult.containsKey('slots_available')) {
@@ -14652,7 +14571,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           'Unknown';
       var result = await _apiService.requestAuth(
         reason: 'connect',
-        floodSlot: wasAutoPing && previousMode.needsFloodSlot,
         shouldStoreSession: owns,
         publicKey: _devicePublicKey!,
         who: deviceName,
@@ -14712,7 +14630,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
           final registerResult = await _apiService.requestAuth(
             reason: 'register',
-            floodSlot: wasAutoPing && previousMode.needsFloodSlot,
             publicKey: radio,
             shouldStoreSession: owns,
             contactUri: contactUri,

@@ -194,7 +194,6 @@ class ApiService {
   bool _txAllowed = false;
   // Signed mobile drives can map directly without reserving flood capacity.
   bool _directAllowed = false;
-  bool _manualAllowed = false;
   bool _rxAllowed = false;
   int? _sessionExpiresAt;
   int _pingCounter =
@@ -640,10 +639,6 @@ class ApiService {
   /// A server that supports slot-free Discovery and Trace.
   bool get directAllowed => _directAllowed;
 
-  /// Older builds have only a shared TX grant. New drives can also send
-  /// one-off tagged pings without holding an automatic slot.
-  bool get manualAllowed => _txAllowed || _manualAllowed;
-
   /// Whether this session holds a flood slot.
   bool get txAllowed => _txAllowed;
 
@@ -767,6 +762,7 @@ class ApiService {
           (!_txAllowed && (!_directAllowed || _floodModeRunning)) ||
           !_deadline.canTransmit(_elapsed(), _sessionId!));
   bool get tagsAvailable =>
+      _txAllowed &&
       _tagsOffered &&
       reservations.session == _sessionId &&
       reservations.available;
@@ -779,24 +775,12 @@ class ApiService {
     if (listeningOnly) _scheduleCapacityCheck(immediate: true);
   }
 
-  // A stopped drive may still hold a slot through a server backoff.
-  // Reuse the paced admission lane even when the phone is now idle.
-  bool _floodReturnPending = false;
-  void deferFloodSlotReturn() {
-    if (!_directAllowed || !_heartbeatEnabled || !driveCurrent) return;
-    _floodReturnPending = true;
-    _scheduleCapacityCheck(immediate: wardriveBackoff != null);
-  }
-
-  bool get _needsCapacityCheck =>
-      (_floodReturnPending && !_floodModeRunning) ||
-      (listeningOnly && isSessionIdle?.call() != true);
-
   void _scheduleCapacityCheck({bool immediate = false}) {
     if (installation == null ||
         !_heartbeatEnabled ||
         !driveCurrent ||
-        !_needsCapacityCheck) {
+        !listeningOnly ||
+        isSessionIdle?.call() == true) {
       return;
     }
     if (!immediate && _capacityTimer?.isActive == true) return;
@@ -807,7 +791,10 @@ class ApiService {
             last == null ? 0 : last + 30000 - _elapsed()));
     _capacityTimer?.cancel();
     _capacityTimer = Timer(Duration(milliseconds: delay), () async {
-      if (!_heartbeatEnabled || !driveCurrent || !_needsCapacityCheck) {
+      if (!_heartbeatEnabled ||
+          !driveCurrent ||
+          !listeningOnly ||
+          isSessionIdle?.call() == true) {
         return;
       }
       if (!_heartbeatInFlight && wardriveBackoff == null) {
@@ -832,9 +819,9 @@ class ApiService {
             (installation == null ||
                 (switch (action) {
                       RadioAction.direct => _directAllowed || _txAllowed,
-                      RadioAction.manualFlood =>
-                        manualAllowed && !floodDisabled,
-                      RadioAction.autoFlood => _txAllowed && !floodDisabled,
+                      RadioAction.manualFlood ||
+                      RadioAction.autoFlood =>
+                        _txAllowed && !floodDisabled,
                     }) &&
                     radio?.toLowerCase() == _radio &&
                     until != null &&
@@ -867,8 +854,7 @@ class ApiService {
         nowMs: _elapsed(),
         serverSeconds: serverDate(response.headers['date']),
         expiresAt: expiry);
-    // Two admissions can occur within the same server second. A change
-    // of reservation may use the remaining deadline but never extend it.
+    // A same-second confirmation may use the remaining deadline but never extend it.
     final sameDeadline =
         _sessionExpiresAt == expiry && _deadline.canTransmit(_elapsed(), id);
     if (accepted || sameDeadline && _directAllowed && (admission || !allowed)) {
@@ -887,7 +873,7 @@ class ApiService {
     if (!admission && _sessionExpiresAt != null) {
       scheduleHeartbeat(_sessionExpiresAt!);
     }
-    if (listeningOnly || _floodReturnPending) {
+    if (listeningOnly) {
       _scheduleCapacityCheck();
     } else {
       _capacityTimer?.cancel();
@@ -899,14 +885,14 @@ class ApiService {
   Future<IssuedTag?> reserveTag(String id, CaptureTx capture) async {
     if (id != _sessionId ||
         listeningOnly ||
-        !manualAllowed ||
+        !_txAllowed ||
         !_tagsOffered ||
         installation == null) {
       return null;
     }
     try {
       if (reservations.pending != null) await retryTagTransfer?.call();
-      if (id != _sessionId || listeningOnly || !manualAllowed) return null;
+      if (id != _sessionId || listeningOnly || !_txAllowed) return null;
       final result = await reservations.consume(id, ping: capture);
       if (reservations.low && id == _sessionId) _armFallback();
       return result;
@@ -920,7 +906,7 @@ class ApiService {
     if (_fallbackTimer?.isActive == true ||
         _refilling ||
         listeningOnly ||
-        !manualAllowed) {
+        !_txAllowed) {
       return;
     }
     _fallbackTimer = Timer(const Duration(seconds: 10), fallbackRefill);
@@ -929,7 +915,7 @@ class ApiService {
   Future<void> fallbackRefill() async {
     final id = _sessionId;
     if (id == null ||
-        !manualAllowed ||
+        !_txAllowed ||
         !_tagsOffered ||
         !reservations.low ||
         listeningOnly ||
@@ -999,7 +985,7 @@ class ApiService {
       }
       throw unavailable;
     }
-    var refill = manualAllowed &&
+    var refill = _txAllowed &&
             _tagsOffered &&
             !listeningOnly &&
             reservations.low &&
@@ -1115,7 +1101,7 @@ class ApiService {
     _freshAdmissionUsed = false;
     if (refill != null &&
         seq >= _applied &&
-        (data['tx_allowed'] == true || _manualAllowed) &&
+        data['tx_allowed'] == true &&
         data['tags'] != null) {
       await reservations.accept(id, refill, data);
       if (!current()) throw unavailable;
@@ -1365,7 +1351,6 @@ class ApiService {
     Map<String, dynamic>? extras,
     bool keepPolicy = false,
     bool configureBeforeTransmit = false,
-    bool floodSlot = false,
   }) async {
     final live = installation != null &&
         !skipSessionStore &&
@@ -1411,7 +1396,6 @@ class ApiService {
           throw Exception('GPS coordinates required for $reason');
         }
 
-        if (admitting) payload['flood_slot'] = floodSlot;
         if (who != null) payload['who'] = who;
         payload['ver'] = appVersion ?? 'UNKNOWN';
         // Offline ver belongs to the saved drive. Only the running build
@@ -1557,9 +1541,8 @@ class ApiService {
               onDriveStorageError?.call();
               throw unavailable;
             }
-            _tagsOffered = (data['tx_allowed'] == true ||
-                    data['manual_allowed'] == true) &&
-                data['issued_through'] is int;
+            _tagsOffered =
+                data['tx_allowed'] == true && data['issued_through'] is int;
             _owner = owner;
             _radio = radio;
           }
@@ -1589,11 +1572,7 @@ class ApiService {
           if (previousSessionId != _sessionId) _wardriveBlockedUntil = null;
           _rxAllowed = data['rx_allowed'] == true;
           if (admitting) {
-            _floodReturnPending = false;
             _directAllowed = data['direct_allowed'] == true && _rxAllowed;
-            _manualAllowed = _directAllowed &&
-                data['manual_allowed'] == true &&
-                data['flood_disabled'] != true;
             _configurationPending = configureBeforeTransmit;
             _terminal = false;
             _admitting = false;
@@ -2230,7 +2209,6 @@ class ApiService {
   /// Disable heartbeat mode (called when auto mode stops)
   void disableHeartbeat() {
     _heartbeatEnabled = false;
-    _floodReturnPending = false;
     _capacityTimer?.cancel();
     _gpsProvider = null;
     _heartbeatTimer?.cancel();
@@ -2485,8 +2463,6 @@ class ApiService {
   void _clearSession({bool keepPolicy = false}) {
     _sessionId = null;
     _directAllowed = false;
-    _manualAllowed = false;
-    _floodReturnPending = false;
     _configurationPending = false;
     _terminal = false;
     _advertCollectionOffered = false;

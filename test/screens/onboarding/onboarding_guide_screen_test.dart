@@ -636,15 +636,13 @@ void main() {
     );
     await openDetails(tester, 'Why modes differ offline');
     expect(
-      find.textContaining('checks out a regional airtime slot'),
+      find.textContaining('assigns a TX slot when you connect'),
       findsWidgets,
     );
+    expect(find.textContaining('Discovery and Trace work without a slot.'),
+        findsOneWidget);
     expect(
-        find.textContaining('Manual pings, Discovery and Trace use no slots.'),
-        findsOneWidget);
-    expect(find.textContaining('limit simultaneous flood traffic'),
-        findsOneWidget);
-    expect(find.textContaining('protect the mesh from excessive load'),
+        find.textContaining('Manual pings, Active and Hybrid share that slot'),
         findsOneWidget);
     expect(
       find.textContaining(

@@ -359,7 +359,7 @@ void main() {
     expect(journal.consumed, 1);
     ping.dispose();
   });
-  testWidgets('one manual press needs no auto slot and still has a cooldown',
+  testWidgets('manual pings use session TX permission and keep their cooldown',
       (tester) async {
     final radio = _FakeConnection();
     final ping = _build(
@@ -369,6 +369,10 @@ void main() {
     ping.checkTxAllowed = () => false;
     ping.reserveTag = (_, __) async => IssuedTag(1, token(1));
     expect(ping.canStartAutoMode(), PingValidation.txNotAllowed);
+    expect(ping.canPingManual(), PingValidation.txNotAllowed);
+    expect(await ping.sendTxPing(), false);
+    expect(radio.messages, isEmpty);
+    ping.checkTxAllowed = () => true;
     expect(await ping.sendTxPing(), true);
     expect(radio.messages, [token(1)]);
     await tester.pump(const Duration(seconds: 6));

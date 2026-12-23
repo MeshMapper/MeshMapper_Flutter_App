@@ -414,14 +414,14 @@ class _HomeScreenState extends State<HomeScreen> {
           if (!appState.txAllowed) {
             return (
               '${appState.displayZoneName ?? appState.shortZoneCode} Zone',
-              'No slots are available for Active or Hybrid. Manual pings, Discovery and Trace use no slots.',
+              'This session has no TX slot. Manual pings, Active and Hybrid are unavailable. Discovery and Trace still work.',
               Icons.flight,
               Colors.red
             );
           }
           return (
             '${appState.displayZoneName ?? appState.shortZoneCode} Zone',
-            'You\'re in an active zone with ${appState.zoneSlotsAvailable ?? "?"} slots available for Active or Hybrid.',
+            'You\'re in an active zone with ${appState.zoneSlotsAvailable ?? "?"} TX slots available.',
             Icons.flight,
             Colors.green
           );

@@ -158,7 +158,7 @@ ResolvedPhase resolveSessionPhase({
       ),
     // Intentional Passive still permits zero-hop discovery.
     SessionActivity.txBlocked => (
-        'Auto flood unavailable',
+        'Flood unavailable',
         isOfflineMode
             ? 'Discovery and Trace are available offline'
             : 'Discovery and Trace are available in this zone'

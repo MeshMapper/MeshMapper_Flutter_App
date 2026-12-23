@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:clock/clock.dart';
-import 'package:fake_async/fake_async.dart';
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride, defaultTargetPlatform;
 import 'package:flutter/material.dart';
@@ -3317,15 +3316,16 @@ void main() {
     queue.dispose();
   });
 
-  test('direct drives can discover and trace until expiry without a flood slot',
+  test(
+      'connect determines TX for the session, direct permission survives a full zone',
       () async {
     var ms = 0;
     var flood = false;
-    var manual = true;
+    var disabled = false;
     final radio = 'fe' * 32;
     final gateway =
         MappingAuthorization(() => coordinator, send: (_, leg, body, op) async {
-      if (leg == 'auth') expect(body['flood_slot'], flood);
+      if (leg == 'auth') expect(body.containsKey('flood_slot'), false);
       return http.Response(
           jsonEncode({
             'success': true,
@@ -3334,10 +3334,11 @@ void main() {
             'rx_allowed': true,
             'direct_allowed': true,
             'tx_allowed': flood,
-            'manual_allowed': manual,
-            'flood_disabled': !manual,
+            // An obsolete exemption must never authorize a send.
+            'manual_allowed': true,
+            'flood_disabled': disabled,
             'expires_at': time + 300,
-            if (manual && leg == 'auth') ...block(1),
+            if (flood && leg == 'auth') ...block(1),
             if (body['action'] == 'refill') ...block(65),
           }),
           200,
@@ -3354,48 +3355,49 @@ void main() {
     addTearDown(api.dispose);
     Future<void> admit() async {
       await api.requestAuth(
-          reason: 'connect',
-          publicKey: radio,
-          lat: 0,
-          lon: 0,
-          floodSlot: flood);
+          reason: 'connect', publicKey: radio, lat: 0, lon: 0);
     }
 
     await admit();
     expect(api.listeningOnly, false);
     expect(api.permit(radio).allowed(), false);
+    final id = api.sessionId!;
+    expect(api.permit(radio, action: RadioAction.manualFlood).allowed(), false);
+    expect(api.tagsAvailable, false);
+    expect(await api.reserveTag(id, capture), isNull);
+    final direct = api.permit(radio, action: RadioAction.direct);
+    expect(direct.allowed(), true);
+    expect(api.permit('ff' * 32, action: RadioAction.direct).allowed(), false);
+    await api.sendHeartbeat(lat: 0, lon: 0);
+    expect(direct.allowed(), true, reason: 'same-second direct heartbeat');
+    // A region can turn off Flood while retaining configured slots.
+    flood = true;
+    disabled = true;
+    await admit();
+    expect(api.txAllowed, true);
+    expect(api.permit(radio, action: RadioAction.manualFlood).allowed(), false);
+    expect(api.permit(radio, action: RadioAction.autoFlood).allowed(), false);
+    expect(api.permit(radio, action: RadioAction.direct).allowed(), true);
+    disabled = false;
+    await admit();
     final tap = api.permit(radio, action: RadioAction.manualFlood);
     expect(tap.allowed(), true);
     expect(api.tagsAvailable, true);
-    final id = api.sessionId!;
     for (var i = 1; i <= 56; i++) {
       expect((await api.reserveTag(id, capture))?.counter, i);
       await api.reservations.finish(id, i, (_, __) async {});
     }
     await api.fallbackRefill();
     expect(api.reservations.issued, 128);
-    expect(api.txAllowed, false);
-    final direct = api.permit(radio, action: RadioAction.direct);
-    expect(direct.allowed(), true);
-    expect(api.permit('ff' * 32, action: RadioAction.direct).allowed(), false);
-    await api.sendHeartbeat(lat: 0, lon: 0);
-    expect(direct.allowed(), true, reason: 'same-second direct heartbeat');
+    expect(api.txAllowed, true);
     expect(tap.allowed(), true);
-    manual = false;
-    await admit();
-    expect(tap.allowed(), false);
-    expect(api.permit(radio, action: RadioAction.manualFlood).allowed(), false);
-    expect(api.permit(radio, action: RadioAction.direct).allowed(), true);
-    manual = true;
-    flood = true;
-    await admit();
-    final channel = api.permit(radio);
-    expect(channel.allowed(), true);
+    expect(api.permit(radio).allowed(), true);
     expect(direct.allowed(), false);
     flood = false;
     await admit();
-    expect(channel.allowed(), false);
+    expect(tap.allowed(), false);
     expect(api.permit(radio).allowed(), false);
+    expect(await api.reserveTag(id, capture), isNull);
     api.currentAutoMode = () => 'hybrid';
     expect(api.listeningOnly, true,
         reason: 'a running flood mode lost its slot');
@@ -3406,65 +3408,6 @@ void main() {
     ms = 300000;
     expect(trace.allowed(), false);
     expect(api.listeningOnly, true);
-  });
-
-  test('an idle phone returns its flood slot after Retry-After', () async {
-    var ms = 0;
-    var attempts = 0;
-    final gateway =
-        MappingAuthorization(() => coordinator, send: (_, leg, body, op) async {
-      if (leg != 'auth') {
-        return http.Response('', 429, headers: {'retry-after': '90'});
-      }
-      return http.Response(
-          jsonEncode({
-            'success': true,
-            'session_id': 'ZZZ-20261217-0003',
-            'zone': {'code': 'ZZZ'},
-            'rx_allowed': true,
-            'direct_allowed': true,
-            'tx_allowed': true,
-            'expires_at': time + 300,
-          }),
-          200,
-          headers: {
-            'date': HttpDate.format(
-                DateTime.fromMillisecondsSinceEpoch(time * 1000, isUtc: true))
-          });
-    });
-    final api = ApiService(
-        installation: gateway,
-        elapsed: () => ms,
-        reservations:
-            TagReservations(load: (_) async => null, save: (_, __) async {}));
-    try {
-      await api.requestAuth(
-          reason: 'connect',
-          publicKey: 'fe' * 32,
-          lat: 0,
-          lon: 0,
-          floodSlot: true);
-      await api.sendHeartbeat(lat: 0, lon: 0);
-      final hold = api.wardriveBackoff!;
-      expect(hold, greaterThanOrEqualTo(const Duration(seconds: 90)));
-      api.isSessionIdle = () => true;
-      api.onSessionExpiredRecovery = () async {
-        attempts++;
-        return SessionRecoveryResult.superseded;
-      };
-      fakeAsync((async) {
-        api.enableHeartbeat();
-        api.deferFloodSlotReturn();
-        ms = hold.inMilliseconds - 1000;
-        async.elapse(Duration(milliseconds: ms));
-        expect(attempts, 0);
-        ms = hold.inMilliseconds;
-        async.elapse(const Duration(seconds: 1));
-        expect(attempts, 1);
-      });
-    } finally {
-      api.dispose();
-    }
   });
 
   test('late heartbeat cannot revive an expired or replaced grant', () async {

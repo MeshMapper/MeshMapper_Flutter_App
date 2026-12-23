@@ -736,27 +736,21 @@ Four auto-ping modes are available after connecting:
 - **Hybrid Mode**: Alternates between discovery and TX pings at the user-configured interval. Discovery, TX, Discovery, TX...
 - **Trace Mode**: Sends zero-hop trace path (CMD_SEND_TRACE_PATH, 0x24) to a specific repeater by ID at user-configured interval. Listens 7s for trace response (PUSH_CODE_TRACE_DATA, 0x89) via `TraceTracker`. Only successful traces are posted to API; failures are logged locally and shown as red markers on noise floor graph.
 
-**Flood slots.** Signed mobile drives connect with `flood_slot: false`.
-Discovery, its scope requests and Trace use `direct_allowed` and the live
-drive deadline, even with no open slots or with flood traffic off. A slot
-count only controls which automatic starts to offer. A manual ping needs
-`manual_allowed`, Flood enabled, a live drive and a tag. The 15 second
-manual cooldown still applies. A tap never changes the slot reservation.
-Before Active or Hybrid the provider uses the serialized live admission
-path with `flood_slot: true`. Only the server's `tx_allowed` authorizes
-automated floods. Both Hybrid legs need the reservation. Stop returns
-the slot by admitting the same drive with `false` after the echo window.
-The next recovery or group handoff requests the running mode's reservation.
-A running flood mode that loses capacity waits with Stop available.
-Explicit Offline Mode permits only direct Discovery and Trace.
+**Session slots.** Connect and register assign a TX slot when available.
+The server's `tx_allowed` is the session grant. Manual pings, Active and
+Hybrid use that same grant and require Flood enabled. Manual pings retain
+their 15 second cooldown. Starting, stopping or switching modes and sending
+a ping leave the reservation unchanged. Disconnect or expiry releases it.
+A signed drive with `direct_allowed` can use Discovery, scope requests
+and Trace with no slot or with Flood disabled. Live sends still require
+a current drive and deadline. Explicit Offline Mode permits Discovery and Trace.
 
 All modes also passively listen for RX packets via `RxLogger`, adding additional free coverage data to MeshMapper from nearby mesh traffic.
 
 Stopping any mode arms a 5 second shared cooldown before another can start
-(`AppStateProvider.toggleAutoPing`), and every button, Siri and the watch respect it. Passive
-used to be exempt on the grounds that it is listen-only, but a Passive start puts a discovery
-request on the air within milliseconds, so the toggle could be worked to flood the mesh. A
-user-initiated Passive or Hybrid stop also KEEPS the 25 m discovery anchor
+(`AppStateProvider.toggleAutoPing`), and every button, Siri and the watch respect it. Discovery
+sends a direct request immediately, so the cooldown applies to it too. A
+user-initiated Discovery or Hybrid stop also KEEPS the 25 m discovery anchor
 (`PingService._stopDiscoveryMode(keepDistanceAnchor: true)`), so restarting on the same spot
 is held by the distance rule instead of transmitting at once, which is how the TX side has
 always behaved (its anchor lives on `GpsService` and no stop clears it). A genuine teardown
@@ -784,13 +778,13 @@ landed in the queue. The discovery countdown is the one timer the user stop path
 and the hot switch stops, because a discovery window still open belongs to the session being
 torn down.
 
-Scope discovery (see below) rides Passive and Hybrid's own discovery results and never changes
+Scope discovery (see below) rides Discovery and Hybrid's own discovery results and never changes
 either mode's own schedule: no ping is ever skipped or rescheduled because of it, and the timer
 that decides when the next TX or discovery is due keeps running untouched. What CAN happen is a
 delay at the write itself: a TX, discovery, trace send, or a banked-ping release that is written
 while the short radio lease (see below) is held waits at the lease's own write gate until it
 releases, normally a few hundred milliseconds and at most about 4 seconds. It has nothing to do
-with Active or Trace mode in practice, since only Passive and Hybrid ever hold that lease.
+with Active or Trace mode in practice, since only Discovery and Hybrid ever hold that lease.
 
 ### GPS & Zone Validation
 
@@ -917,7 +911,7 @@ untouched. On by default with a 14 day window.
   green square) sends the discovery and keeps the banked TX waiting, instead of handing the leg
   to the TX.
 - **The bank**: one slot. `PingService._bankedPing` holds a `BankedPingType`, either `tx`
-  (Active or Hybrid) or `discovery` (Passive or Hybrid), readable through `bankedPing`. A
+  (Active or Hybrid) or `discovery` (Discovery or Hybrid), readable through `bankedPing`. A
   later deferral overwrites an earlier one, except that in Hybrid a held TX ping is never
   replaced by a discovery: a deferred discovery leaves the TX held (and its DEFER names the
   TX), and a discovery leg whose fresh fix is not covered (`clear` or `unknown`) and passes
@@ -1018,7 +1012,7 @@ untouched. On by default with a 14 day window.
 
 After a discovery sweep finds repeaters, the app can ask up to 3 of the strongest ones which
 scopes (the channels or contacts a repeater passes) they carry, and upload each answer as its
-own `SCOPES` item. It never runs on its own: it only follows a discovery that a Passive or
+own `SCOPES` item. It never runs on its own: it only follows a discovery that a Discovery or
 Hybrid session already made, and it never changes when a TX or discovery ping is due, or
 replaces one. A ping, trace send or banked-ping release that is written while the short radio
 lease is held does wait for it to release first, normally a few hundred milliseconds and at
@@ -1099,9 +1093,9 @@ Off by default until a region turns it on.
   (`AppStateProvider._refreshRepeatersForScopes`, `ScopeLifecycle.resultIfStillCurrent`'s discard
   when the zone or radio preset moved while it was in flight, and `scopeRefreshChangesMap`'s "did
   this change anything the map draws" check, all unchanged): at connect, a list missing or older
-  than 1 hour (`kScopeRepeaterListMaxAge`); when Passive or Hybrid mode starts, a list older than
+  than 1 hour (`kScopeRepeaterListMaxAge`); when Discovery or Hybrid mode starts, a list older than
   5 minutes (`scopeListRefreshOnStartAge`), refreshed at once rather than waiting on the other
-  two triggers; and, for as long as Passive or Hybrid keeps running, every 15 minutes
+  two triggers; and, for as long as Discovery or Hybrid keeps running, every 15 minutes
   (`scopeListRefreshPeriod`), unconditionally, since a phone driving for an hour needs more than
   the connect-time refresh caught at the start of the drive. All three are gated on
   `scopeDiscoveryActive` (offered, the effective switch on, not Offline Mode, firmware at or
@@ -1115,7 +1109,7 @@ Off by default until a region turns it on.
   next connect, mode-start or periodic tick asks again anyway.
   The periodic timer (`ScopeLifecycle.startRepeaterRefreshTimer`/`stopRepeaterRefreshTimer`) is
   a dumb repeating scheduler with no memory of the gate itself; every tick re-checks
-  `scopePeriodicRefreshShouldRun` (scope discovery active, Passive or Hybrid still the mode
+  `scopePeriodicRefreshShouldRun` (scope discovery active, Discovery or Hybrid still the mode
   running, a known zone), the same three facts the mode-start check reads, so a tick that lands
   after some OTHER path changed one of them without going through the timer's own stop still
   does nothing rather than refresh for a mode or a gate state that no longer holds.
@@ -1130,7 +1124,7 @@ Off by default until a region turns it on.
   running (a gate closing between sweeps must not leave the timer ticking on into a session that
   can no longer ask anything).
 
-  **Reopening the gate re-arms it.** A gate that closes and reopens while Passive or Hybrid never
+  **Reopening the gate re-arms it.** A gate that closes and reopens while Discovery or Hybrid never
   stopped (a live `/auth` answer withdrawing and then restoring `scope_discovery`, or the user
   flipping their own switch back on) must not leave the refresh stopped for the rest of the
   session: `onGateChanged` takes `passiveOrHybridRunning` and a `startRepeaterRefresh` callback
@@ -1302,7 +1296,7 @@ Off by default until a region turns it on.
   leave the borrowed zero-hop route on the radio until firmware relearns a path to that
   repeater.
 
-- **The "Scopes" badge**: a small pill on the Passive and Hybrid ping buttons only (never
+- **The "Scopes" badge**: a small pill on the Discovery and Hybrid ping buttons only (never
   Active or Trace, neither of which runs a discovery) while a request is out
   (`AppStateProvider.isScopeRequestActive`, a plain `notifyListeners()`, never a `mapRevision`
   bump, per Rule 9). It never changes a button's label or its countdown text, only adds the
@@ -3005,7 +2999,7 @@ after both `_currentZone = newZone` assignments in the `/status` handler.
   the enforce, hop-width, Smart Pinging and scope-discovery terms stay for the mint to overwrite,
   so the ping buttons, the status bar and the Smart Pinging lookup, whose `_syncRecentCoverage`
   gate reads `hasApiSession || _groupHandoffOwnsRecoverySlot`, never show the two round trips as
-  "Passive only" with no session; a handoff that ends without a session forgets them in full
+  "Flood unavailable" with no session. A handoff that ends without a session forgets them in full
   through `ApiService.clearSession`, and a release the server did not confirm is a `[ZONE]`
   warning), then `_mintAndApplyReplacementSession` with the new member's
   code. A lost release can return the same session. Use the confirmed
@@ -3023,11 +3017,11 @@ after both `_currentZone = newZone` assignments in the `/status` handler.
   never on itself. Only after a successful apply do
   `_sessionZoneCode` and `_sessionGroupCode` move, the keepalive is re-armed with
   `enableHeartbeat` (the release cancelled its timers and a connect auth never schedules one),
-  the periodic scope repeater refresh is re-armed when Passive or Hybrid is running and the timer
+  the periodic scope repeater refresh is re-armed when Discovery or Hybrid is running and the timer
   is not, and `notifyListeners()` runs. The TX hold and the upload pause are released in a
   `finally` on every path. Back in `_startGroupHandoff`, a `recovered` handoff into a member
   with no TX capacity while Active or Hybrid runs is remapped the way the visible transfer's
-  restore is (`_remapAutoModeAfterHandoff` through `_resolveAutoModeForZone`, Passive when RX is
+  restore is (`_remapAutoModeAfterHandoff` through `_resolveAutoModeForZone`, Discovery when RX is
   allowed, the shared cooldown cleared first), with a `[ZONE]` line and a warning in the error
   log: the one case a hidden handoff changes what is on screen. A stop already pending
   (`isPendingDisable`, a parked disable or the stop teardown) outranks the remap, which returns
@@ -3244,9 +3238,9 @@ and the buttons ask the same question through `isTxStopping` / `isPassiveStoppin
 `isTraceStopping` in `ping_control_labels.dart`. Exactly one is true whenever a stop is
 pending, Active taking anything no other mode claims, so a stop is never rendered nowhere and
 never on a button whose mode was not running. `isPendingDisable` used to be a lane-less
-boolean that every renderer put on the Active/Hybrid button, so stopping Passive turned
+boolean that every renderer put on the Active/Hybrid button, so stopping Discovery turned
 Active orange and read "Stopping" for a mode that had never been enabled. The button that
-owns the stop also stops taking taps while it drains, which Active always did and Passive and
+owns the stop also stops taking taps while it drains, which Active always did and Discovery and
 Trace did not (their `isXRunning ||` short-circuited past the guard, and a second tap tore the
 lane down without clearing the parked disable, leaving the stop up for the full 12 second
 backstop).
@@ -3467,11 +3461,10 @@ a lost ack.
   before, because refusing those would strand a wearer whose Stop button the
   phone had quietly stopped honouring.
 - `resolveSessionStartAvailability` is the single start gate for both the
-  offered button and the admitted command. **Passive counts as transmitting** —
-  it sends a discovery request on start and every 30 s — so the manual-ping,
-  RX-window and cooldown guards apply to every mode. Only offline mode,
-  passive-only zones, flood traffic being off, and TX validation are
-  transmit-only.
+  offered button and the admitted command. Discovery sends a direct request
+  on start and every 30 seconds, so the manual ping, RX window and cooldown
+  guards apply to every mode. Hybrid also needs an online session with
+  TX permission and Flood enabled.
 - **Flood traffic is an existence policy, not a preference.** The phone builds
   Send Ping and the Active/Hybrid button inside
   `if (!txNotAllowed && floodTrafficVisible)`, so with flood off those controls
@@ -3644,7 +3637,7 @@ than two, and it is rechecked at three points:
      that wait where abandoning is still free; it is awaited only on that path,
      so ordinary pings keep queuing exactly as before.
 
-Point 3 is the one that matters: Passive and Hybrid await a GPS fix *inside*
+Point 3 is the one that matters: Discovery and Hybrid await a GPS fix *inside*
 `enableAutoPing`, so points 1 and 2 alone would let the radio key up after Siri
 had already reported cancellation. When the gate fires there,
 `_abandonAutoPingStart()` unwinds the half-started session and `enableAutoPing`
@@ -3674,7 +3667,7 @@ last action. `SiriGpsStart` lets the Shortcut continue immediately in that
 case. Its answer asks the user to open MeshMapper now and does not claim the
 session has started. A cached lock on a stopped stream cannot release Start.
 If GPS is already acquiring a fix, the action waits for the actual result.
-A live lock and Passive starts take the usual path.
+A live lock and Discovery starts take the usual path.
 
 Only Active and Hybrid requests that pass the other checks can wait. The
 single pending request lives in memory and keeps the original deadline,
@@ -3741,7 +3734,7 @@ session's results.
 
 The boundary must be captured *before* the session's first transmission, not
 after it: `enableAutoPing()` sends and records the opening discovery before it
-returns, so taking the timestamp afterwards would push a Passive or Hybrid
+returns, so taking the timestamp afterwards would push a Discovery or Hybrid
 session's own first observation outside its boundary. `toggleAutoPing` therefore
 reads the clock before the call and passes it to `_startLiveActivitySession`,
 and the filter is inclusive of that instant. A manual ping that is later upgraded

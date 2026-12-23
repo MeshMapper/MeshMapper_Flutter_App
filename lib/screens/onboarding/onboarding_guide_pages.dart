@@ -1208,13 +1208,13 @@ Widget buildOnlineOfflinePage(BuildContext context) {
         children: [
           GuideCallout(
             text:
-                'Before Hybrid or Active sends flood traffic, MeshMapper checks out a regional airtime slot. These slots limit simultaneous flood traffic and protect the mesh from excessive load. Manual pings, Discovery and Trace use no slots.',
+                'MeshMapper assigns a TX slot when you connect if one is available. Manual pings, Active and Hybrid share that slot and require Flood Traffic. Discovery and Trace work without a slot.',
             icon: Icons.air,
             color: accent,
           ),
           GuideCallout(
             text:
-                'Hybrid and Active are unavailable offline because the app cannot reach MeshMapper to check out a regional airtime slot. Smart Pinging is also unavailable because the app cannot check recent server coverage.',
+                'Manual pings, Hybrid and Active require an online session. Smart Pinging is also unavailable because the app cannot check recent server coverage.',
             icon: Icons.cloud_off,
             color: Colors.blueGrey,
           ),

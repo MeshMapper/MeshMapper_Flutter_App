@@ -282,7 +282,7 @@ A repeater's answer to a direct scope discovery question, sent after a discovery
 
 ## Batch Examples
 
-A forwarded batch can mix all the ping types above. `DEFER` items only appear while the user has Smart Pinging on (the default) in Active or Hybrid mode, or in Passive mode with Delay only flood pings turned off, so your endpoint must accept batches both with and without them. `SCOPES` items only appear while scope discovery is on, either enforced by the region or switched on by the user, so your endpoint must accept batches with and without them too. Dispatch on `type` and ignore any value you do not handle rather than rejecting the batch: a `4xx` is shown to the user as an error.
+A forwarded batch can mix all the ping types above. `DEFER` items only appear while the user has Smart Pinging on (the default) in Active or Hybrid mode, or in Discovery mode with Delay only flood pings turned off, so your endpoint must accept batches both with and without them. `SCOPES` items only appear while scope discovery is on, either enforced by the region or switched on by the user, so your endpoint must accept batches with and without them too. Dispatch on `type` and ignore any value you do not handle rather than rejecting the batch: a `4xx` is shown to the user as an error.
 
 **Batch without a DEFER** (a TX ping and a passive RX observation):
 

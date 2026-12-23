@@ -57,7 +57,7 @@ SessionStatus resolveSessionStatus({
     isPendingDisable: isPendingDisable,
     isGpsLocked: isGpsLocked,
     requiresSlot:
-        isSessionActive && !isManualSession && autoMode.needsFloodSlot,
+        isSessionActive && (isManualSession || autoMode.needsFloodSlot),
     txAllowed: txAllowed,
   );
   if (sessionWide != null) {

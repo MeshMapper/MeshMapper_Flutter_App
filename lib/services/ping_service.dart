@@ -300,7 +300,6 @@ class PingService {
 
   /// Callback to check if TX is allowed by API (zone capacity check)
   bool Function()? checkTxAllowed;
-  bool Function()? checkManualAllowed;
 
   String? Function()? getSessionId;
   Future<IssuedTag?> Function(String, CaptureTx)? reserveTag;
@@ -727,8 +726,8 @@ class PingService {
       return PingValidation.notConnected;
     }
 
-    // A single press needs Flood enabled but no automatic slot.
-    if (checkManualAllowed?.call() == false) {
+    // Manual pings share the session TX grant with Active and Hybrid.
+    if (checkTxAllowed?.call() == false) {
       return PingValidation.txNotAllowed;
     }
 

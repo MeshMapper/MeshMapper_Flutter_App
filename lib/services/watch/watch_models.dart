@@ -448,8 +448,7 @@ bool resolveShouldShowWatchDiagnostics({
 /// on offered the wearer a button every start refuses with 'Offline Mode' — a
 /// permanently dead option on a screen with room for two.
 ///
-/// Hybrid needs Flood enabled and an available automatic slot. A manual
-/// ping has a separate gate and never competes for these slots.
+/// Hybrid and manual pings both require Flood enabled and a session TX slot.
 List<WatchStartMode> resolveAvailableWatchStartModes({
   required bool isConnected,
   required bool txAllowed,

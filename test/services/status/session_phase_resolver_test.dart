@@ -355,7 +355,7 @@ void main() {
           isNot(LiveActivityPhase.waitingForGps));
     });
 
-    test('Only automatic floods are blocked without a slot', () {
+    test('Floods are blocked without a session slot', () {
       for (final mode in [
         AutoMode.active,
         AutoMode.hybrid,
@@ -365,7 +365,7 @@ void main() {
           ..txAllowed = false;
         expectRow(_resolve(a),
             phase: LiveActivityPhase.txBlocked,
-            title: 'Auto flood unavailable',
+            title: 'Flood unavailable',
             detail: 'Discovery and Trace are available in this zone');
 
         // Offline is the other cause of the same block, and it names itself
@@ -376,7 +376,7 @@ void main() {
           ..isOfflineMode = true;
         expectRow(_resolve(offline),
             phase: LiveActivityPhase.txBlocked,
-            title: 'Auto flood unavailable',
+            title: 'Flood unavailable',
             detail: 'Discovery and Trace are available offline');
       }
       final trace = _Args()
@@ -643,18 +643,12 @@ void main() {
     // single-branch row would notice.
     for (var upper = 0; upper < _ladder.length; upper++) {
       for (var lower = upper + 1; lower < _ladder.length; lower++) {
-        final u = _ladder[upper];
-        final l = _ladder[lower];
-        final a = _Args();
-        u.on(a);
-        l.on(a);
-        // Slot capacity only applies to automatic floods. A single tap
-        // still owns its send and cooldown even with no slots free.
-        final manual =
-            u.phase == LiveActivityPhase.txBlocked && a.isManualSession;
-        final winner = manual ? l : u;
-        final other = manual ? u : l;
+        final winner = _ladder[upper];
+        final other = _ladder[lower];
         test('${winner.name} outranks ${other.name}', () {
+          final a = _Args();
+          winner.on(a);
+          other.on(a);
           expect(_resolve(a).phase, winner.phase,
               reason: '${winner.name} should win over ${other.name}');
         });
