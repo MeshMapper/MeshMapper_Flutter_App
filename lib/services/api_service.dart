@@ -231,8 +231,6 @@ class ApiService {
     onTransmitChanged?.call();
   }
 
-  // Signed mobile drives can map directly without reserving flood capacity.
-  bool _directAllowed = false;
   bool _rxAllowed = false;
   int? _sessionExpiresAt;
   int _pingCounter =
@@ -679,9 +677,6 @@ class ApiService {
   /// Check if we have a valid session
   bool get hasSession => _sessionId != null;
 
-  /// A server that supports slot-free Discovery and Trace.
-  bool get directAllowed => _directAllowed;
-
   /// Whether this session holds a flood slot.
   bool get txAllowed => _txAllowed && !mappingHeld;
 
@@ -790,7 +785,6 @@ class ApiService {
           installation!.ownerFor(_sessionId!, _radio!) == _owner &&
           _owner != null);
   // A running flood mode waits for capacity and retains its Stop button.
-  // Idle, Discovery and Trace can all use a current direct admission.
   bool get _floodModeRunning {
     final mode = currentAutoMode?.call();
     return mode == 'active' || mode == 'hybrid';
@@ -806,11 +800,11 @@ class ApiService {
   // At a group boundary the old mode may still be Hybrid or Active. Its
   // missing slot must hold that mode without blocking the switch to Discovery.
   bool get canResumeDiscovery =>
-      installation != null && _directAllowed && !_driveBlocked;
+      installation != null && _rxAllowed && !_driveBlocked;
 
   bool get listeningOnly =>
       installation != null &&
-      (_driveBlocked || (!txAllowed && (!_directAllowed || _floodModeRunning)));
+      (_driveBlocked || (!txAllowed && (!_rxAllowed || _floodModeRunning)));
 
   bool get tagsAvailable =>
       txAllowed &&
@@ -874,7 +868,7 @@ class ApiService {
             !listeningOnly &&
             (installation == null ||
                 (switch (action) {
-                      RadioAction.direct => _directAllowed || _txAllowed,
+                      RadioAction.direct => _rxAllowed,
                       RadioAction.manualFlood ||
                       RadioAction.autoFlood =>
                         txAllowed && !floodDisabled,
@@ -927,7 +921,7 @@ class ApiService {
     // Activity can renew an existing slot. Only admission can acquire one.
     final allowed =
         data['tx_allowed'] == true && !mappingHeld && (admission || _txAllowed);
-    if (accepted || sameDeadline && _directAllowed && (admission || !allowed)) {
+    if (accepted || sameDeadline && _rxAllowed && (admission || !allowed)) {
       if (!allowed && _txAllowed) _permitEpoch++;
       _txAllowed = allowed;
       _sessionExpiresAt = expiry;
@@ -1193,7 +1187,7 @@ class ApiService {
         _applied = seq;
         _publishActivity(data, response, sent);
       } else if (data['tx_allowed'] != true) {
-        if (!_directAllowed) pauseTransmissions();
+        if (!_rxAllowed) pauseTransmissions();
         _scheduleCapacityCheck();
       }
     }
@@ -1657,7 +1651,6 @@ class ApiService {
           if (previousSessionId != _sessionId) _wardriveBlockedUntil = null;
           _rxAllowed = data['rx_allowed'] == true;
           if (admitting) {
-            _directAllowed = data['direct_allowed'] == true && _rxAllowed;
             _configurationPending = configureBeforeTransmit;
             _terminal = false;
             _admitting = false;
@@ -2548,7 +2541,6 @@ class ApiService {
   void _clearSession({bool keepPolicy = false}) {
     _sessionId = null;
     _sessionRevision = null;
-    _directAllowed = false;
     _configurationPending = false;
     _terminal = false;
     _advertCollectionOffered = false;

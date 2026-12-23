@@ -23,7 +23,7 @@ void main() {
           preferredHybrid: preferred,
         );
 
-    test('without TX, fall back to Discovery only with a direct grant', () {
+    test('without TX, fall back to Discovery only with a current RX session', () {
       for (final mode in AutoMode.values) {
         expect(restore(mode), AutoMode.passive);
         expect(restore(mode, direct: false), mode);

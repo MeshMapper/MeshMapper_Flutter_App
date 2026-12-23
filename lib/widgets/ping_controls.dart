@@ -244,7 +244,7 @@ _TargetedDeps _targetedDepsOf(AppStateProvider s) {
   );
 }
 
-// A direct admission keeps Discovery and Trace available even without a
+// A live RX session keeps Discovery and Trace available even without a
 // flood slot. Offer silent recording alongside those actions in all layouts.
 List<Widget> _receiveOnlyAction(AppStateProvider state) {
   if (!state.isConnected ||

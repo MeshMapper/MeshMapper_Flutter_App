@@ -740,7 +740,7 @@ The server's `tx_allowed` is the session grant. Manual pings, Active and
 Hybrid use that same grant and require Flood enabled. Manual pings retain
 their 15 second cooldown. Starting, stopping or switching modes and sending
 a ping leave the reservation unchanged. Disconnect or expiry releases it.
-A signed drive with `direct_allowed` can use Discovery, scope requests
+A signed drive with `rx_allowed` can use Discovery, scope requests
 and Trace with no slot or with Flood disabled. Live sends still require
 a current drive and deadline. Explicit Offline Mode permits Discovery and Trace.
 

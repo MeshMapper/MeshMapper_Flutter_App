@@ -3345,9 +3345,10 @@ void main() {
   });
 
   test(
-      'connect determines TX for the session, direct permission survives a full zone',
+      'Discovery and Trace use RX while flood modes require a slot and Flood',
       () async {
     var ms = 0;
+    var rx = true;
     var flood = false;
     var disabled = false;
     final radio = 'fe' * 32;
@@ -3359,26 +3360,26 @@ void main() {
         expect(body['tag_format'], 'compact');
         expect(body.containsKey('rx_only'), false);
       }
+      final now = time + ms ~/ 1000;
       return http.Response(
           jsonEncode({
             'success': true,
             'session_id': 'ZZZ-20261217-0003',
             'zone': {'code': 'ZZZ'},
-            'rx_allowed': true,
-            'direct_allowed': true,
+            'rx_allowed': rx,
             'grp_data_app_id': 0x01D0,
             'tx_allowed': flood,
             // An obsolete exemption must never authorize a send.
             'manual_allowed': true,
             'flood_disabled': disabled,
-            'expires_at': time + 300,
+            'expires_at': now + 300,
             if (flood && leg == 'auth') ...block(1),
             if (body['action'] == 'refill') ...block(65),
           }),
           200,
           headers: {
             'date': HttpDate.format(
-                DateTime.fromMillisecondsSinceEpoch(time * 1000, isUtc: true))
+                DateTime.fromMillisecondsSinceEpoch(now * 1000, isUtc: true))
           });
     });
     final api = _MappingApi(
@@ -3449,6 +3450,14 @@ void main() {
     expect(trace.allowed(), false);
     expect(api.canResumeDiscovery, false, reason: 'expired drive');
     expect(api.listeningOnly, true);
+
+    // A slot alone cannot authorize Discovery or Trace.
+    rx = false;
+    flood = true;
+    await admit();
+    expect(api.txAllowed, true);
+    expect(api.canResumeDiscovery, false);
+    expect(api.permit(radio, action: RadioAction.direct).allowed(), false);
   });
 
   test('a fresh server ID replaces the radio format without changing Flood',
@@ -3468,7 +3477,6 @@ void main() {
                 'session_id': id,
                 'zone': {'code': 'ZZZ'},
                 'rx_allowed': true,
-                'direct_allowed': true,
                 'tx_allowed': true,
                 if (appId != null) 'grp_data_app_id': appId,
                 if (replay) 'replayed': true,
@@ -3612,7 +3620,6 @@ void main() {
                 'session_id': 'ZZZ-20261217-0003',
                 'zone': {'code': 'ZZZ'},
                 'rx_allowed': true,
-                'direct_allowed': true,
                 if (replay) 'replayed': true,
                 'grp_data_app_id': 0x01D0,
                 if (slot != null) 'tx_allowed': slot,
@@ -3705,7 +3712,6 @@ void main() {
               'session_id': id,
               'zone': {'code': 'ZZZ'},
               'rx_allowed': true,
-              'direct_allowed': true,
               ...block(1),
             },
           }),
@@ -3820,10 +3826,14 @@ void main() {
     await api.uploadBatch([
       {'type': 'RX'}
     ]);
-    expect(api.listeningOnly, true);
+    expect(api.txAllowed, false);
+    expect(api.canResumeDiscovery, true);
     pending.complete(accepted(true, time + 62));
     await heartbeat;
-    expect(api.listeningOnly, true);
+    expect(api.sessionExpiresAt, time + 360);
+    expect(api.txAllowed, false);
+    expect(api.permit('fe' * 32).allowed(), false);
+    expect(api.permit('fe' * 32, action: RadioAction.direct).allowed(), true);
     expect(original.allowed(), false);
     await expectLater(
         api.requestAuth(
@@ -4309,7 +4319,9 @@ void main() {
     server = time + 720;
     allowed = false;
     await connect();
-    expect(api.listeningOnly, true, reason: 'resume_at_12min_without_capacity');
+    expect(api.listeningOnly, false, reason: 'RX resumed without a TX slot');
+    expect(api.permit(radio, action: RadioAction.direct).allowed(), true);
+    expect(api.permit(radio).allowed(), false);
     expect(await api.reserveTag(id, capture), isNull);
     expect(journal.consumed, 56);
     allowed = true;
@@ -5851,7 +5863,6 @@ void main() {
                     'zone': {'code': 'ZZZ'},
                     'reason': 'rx_only',
                     'rx_allowed': true,
-                    'direct_allowed': true,
                     'grp_data_app_id': 0x01D0,
                     'tx_allowed': false,
                     'expires_at': time + 300

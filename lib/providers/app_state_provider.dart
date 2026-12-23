@@ -7563,13 +7563,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     _checkConnectionAccess();
     if (hasApiSession) {
-      if (_apiService.directAllowed && !_apiService.txAllowed) {
-        debugLog('[CONN] Connected without a flood slot');
-      } else if (txAllowed && rxAllowed) {
+      if (txAllowed && rxAllowed) {
         debugLog('[CONN] Connected with full access (TX + RX allowed)');
       } else if (rxAllowed) {
-        debugLog(
-            '[CONN] Connected with RX-only access (TX not allowed, zone at TX capacity)');
+        debugLog('[CONN] Connected without a flood slot');
       } else {
         debugLog('[CONN] Connected with limited access');
       }
