@@ -6,7 +6,7 @@ This document provides comprehensive architecture documentation and development 
 
 MeshMapper Flutter App is a cross-platform wardriving application for MeshCore mesh network devices. It's a Flutter port of the [MeshMapper WebClient](https://github.com/MeshMapper/MeshMapper_WebClient), supporting Android and iOS. The web (Chrome/Edge) target's code is retained in the codebase but the web app is no longer built or published.
 
-**Purpose**: Connect to MeshCore devices via Bluetooth Low Energy, send GPS-tagged pings to the `#wardriving` channel, track repeater echoes, and post coverage data to the MeshMapper API for community mesh mapping.
+**Purpose**: Connect to MeshCore devices via Bluetooth Low Energy, send slot-free GRP_DATA mapping pings, track repeater echoes, and post coverage data to the MeshMapper API for community mesh mapping.
 
 **Tech Stack**: Flutter 3.47.5 (Dart 3.13.4), Hive for local storage, Provider for state management
 
@@ -666,7 +666,7 @@ have been created before preferences loaded and would overwrite the zoom about
 to be restored); a user zoom off the creation zoom is. Tap-to-follow still jumps
 to max zoom, and that zoom is then remembered like any other.
 
-### 9-Step Connection Workflow
+### 8-Step Connection Workflow
 
 Critical safety: The connection sequence MUST complete in order.
 
@@ -676,9 +676,8 @@ Critical safety: The connection sequence MUST complete in order.
 4. **Device Identification**: Resolve the queried manufacturer against the current server-managed catalog. With nothing cached, this connect may arm one more refresh and waits at most 3 s for it. Recognition is advisory and never modifies radio settings.
 5. **Time Sync**: `sendTime()` syncs device clock
 6. **Session Acquisition**: POST to `/wardrive-api.php/auth` for geo-auth session. Two-stage flow: first attempt with device public key, fallback to registration with signed contact URI if device not registered. Returns `session_id`, `tx_allowed`, `rx_allowed`, `expires_at`, and regional channels.
-7. **Channel Setup**: Create or use existing `#wardriving` channel, plus any regional channels from auth response. The slot scan uses the channel capacity from device-info byte 3, reading only indices below that count. MeshCore returns ERR 2 beyond its table and ZephCore returns ERR 6; neither boundary needs probing when capacity is known. A missing or zero capacity keeps the legacy ERR 2 end-of-list fallback. Any failure inside the advertised range, including ERR 2, is retried once and then fails setup rather than creating after an incomplete scan. Empty slots do not stop the search for an existing channel. A slot holding the `#wardriving` key under another name is reused without renaming or deleting it on disconnect.
-8. **GPS Init**: Acquire GPS lock
-9. **Connected State**: Ready for wardriving — Unified RX Handler starts processing ALL incoming packets, noise floor polling begins (5s interval)
+7. **GPS Init**: Acquire GPS lock
+8. **Connected State**: Ready for wardriving — Unified RX Handler starts processing ALL incoming packets, noise floor polling begins (5s interval)
 
 **Important**: The app does NOT modify the radio's TX power settings. It only identifies the device model to determine what power level to report in API calls. Users configure their radio's actual TX power through the device firmware.
 
@@ -705,19 +704,19 @@ Update UI  Flush to API queue
 ```
 
 **TX Tracking** (during 5-second window after ping):
-- Validates: GROUP_TEXT header, RSSI < -30dBm, channel hash match, decrypted message match, path length > 0
+- Validates: GRP_DATA flood header, RSSI < -30dBm, exact group payload, path length > 0
 - Deduplicates by first hop (repeater ID), keeps best SNR
 - Updates UI with repeater counts
 
 **RX Logging** (continuous passive monitoring):
-- Validates: path length > 0, valid GPS, channel hash in allowed list, decrypts successfully, 90% printable chars, RSSI < -30dBm
+- Validates: path length > 0, valid GPS, RSSI < -30dBm, and the format-specific checks for adverts, legacy channel text or mapping datagrams
 - Buffers per repeater with GPS coordinates
 - Flushes to API queue on 25m movement OR 30s timeout
 - Maintains in-memory log (max 100 entries) for UI
 
 ### Discovery Pings
 
-Discovery pings use the MeshCore control data protocol to directly query nearby repeaters and rooms, as opposed to TX pings which broadcast a channel message and listen for echoes.
+Discovery pings use the MeshCore control data protocol to directly query nearby repeaters and rooms, while mapping pings broadcast a group datagram and listen for echoes.
 
 **BLE Command**: `sendControlData()` (cmd 0x37) with `DISCOVER_REQ` flag (0x80), type filter for REPEATER|ROOM, and a random 4-byte tag.
 
@@ -731,7 +730,7 @@ Discovery pings use the MeshCore control data protocol to directly query nearby 
 
 Four auto-ping modes are available after connecting:
 
-- **Active Mode**: Sends TX pings at user-configured interval (15s, 30s, or 60s). Each ping broadcasts a group channel message containing GPS location and radio power to `#wardriving`, then listens 5s for repeater echoes via `TxTracker`.
+- **Active Mode**: Sends TX pings at user-configured interval (15s, 30s, or 60s). Each ping sends one GRP_DATA flood with a server-issued tag and optional public coordinates, then listens 5s for repeater echoes via `TxTracker`.
 - **Discovery Mode**: Sends direct discovery requests every 30s. Responses are tracked via `DiscTracker`. The app sends `auto_mode=discovery`. The local mode and watch command remain `passive`. The server accepts both spellings, including older saved uploads.
 - **Hybrid Mode**: Alternates between discovery and TX pings at the user-configured interval. Discovery, TX, Discovery, TX...
 - **Trace Mode**: Sends zero-hop trace path (CMD_SEND_TRACE_PATH, 0x24) to a specific repeater by ID at user-configured interval. Listens 7s for trace response (PUSH_CODE_TRACE_DATA, 0x89) via `TraceTracker`. Only successful traces are posted to API; failures are logged locally and shown as red markers on noise floor graph.
@@ -2174,7 +2173,7 @@ Continuous RSSI measurement of the idle channel, providing ambient noise data fo
 - **The user's own CARpeater** (`UserPreferences.carpeaterPublicKey`, a full upper-case 64-hex public key, on while `ignoreCarpeater` is set; entered in Settings by the trace repeater picker or a validated text field). Pass-through: a TX echo or RX packet whose hop matches is stripped and the repeater behind it is credited with null SNR/RSSI; a single-hop packet via it is dropped; a discovery response from it is dropped. The hop is compared at its own width (2 to 8 hex) via `PacketValidator.isCarpeaterIdMatch`. The pre-share 6-hex prefix is wiped at load (`UserPreferences.stripLegacyCarpeater`), never migrated, and a persisted `carpeater_reentry_pending` flag makes `MainScaffold` prompt for the full key after the next connect (with a button to the Wardriving settings page; "Not now" repeats after the next connect, "I don't use a CARpeater" clears it, so does setting a key). Saving the setup dialog with the field EMPTY clears the flag too (`carpeater_setup_dialog.dart` calls `dismissCarpeaterReentry()` on that path): it is the same answer as "I don't use a CARpeater" and takes the same provider path, and the provider only dismisses the prompt when a key is SET, so without it the prompt came back after every connect.
 - **Regional CARpeaters** (`RegionalCarpeaterFilter`, `lib/services/meshcore/regional_carpeater_filter.dart`): the region's shared list. The app sends its own key as `carpeater` on connect and register auths (never on an offline-mode auth), and a LIVE auth answer carries `carpeaters`, which replaces the Hive cache (`user_preferences` box, key `regional_carpeaters`) in full, so an entry an admin deleted or retention aged out leaves the phone at the next auth and Offline Mode keeps the last copy. A missing field on a live answer is an empty list. The replace runs only on a live connect or register auth: an offline-mode or `skipSessionStore` auth is not one (the offline upload authenticates only to close out its own isolated session and never sends the user's `carpeater`), and a server that answered it without the field would wipe the very cache Offline Mode exists to keep. The filter excludes the user's own key while their switch is on; every other key is a plain drop, always, even with the user's filter off: someone else's CARpeater is in someone else's car, so neither it nor the repeater behind it may be credited. TX checks the first hop and the credited hop, RX the credited hop, both AFTER the own-CARpeater strip; discovery matches the full key. Regional drops are debug-log only (`[TX LOG]`, `[RX LOG]`, `[DISC]`), never error-log entries. A raw `/auth` body is never logged verbatim, because the answer carries the region's whole key list and a debug log file ships with bug reports: `ApiService._redactBodyForLog` puts a body that parses as a JSON object through the same `_sanitizePayload` redaction the request and response summaries get, and cuts anything else (an HTML error page, a truncated stream) to 200 characters. Both the non-200 and the non-JSON `/auth` log lines go through it. Settings shows "Filtering N regional CARpeaters" with a list. The server caps one radio at 5 live tags per zone; `carpeater_error: max_reached` becomes an error-log entry plus a toast and never affects the connection. Contract: `MeshMapper_Server/docs/APP_API.md`.
 - **RSSI threshold**: Packets with RSSI >= -30 dBm are dropped as carpeater (constant `maxRssiThreshold`), skipped for an own-CARpeater pass-through; logged to the error log without auto-switching tabs under `[RX FILTER]`.
-- **Validation pipeline**: RSSI check → packet type (GROUP_TEXT/ADVERT) → channel hash match → AES-ECB decryption → printable character ratio (60% minimum)
+- **Validation pipeline**: RSSI check → packet type (GROUP_TEXT/GRP_DATA/ADVERT) → channel hash match → AES-ECB decryption → printable character ratio (60% minimum)
 - **Files**: `lib/services/meshcore/packet_validator.dart`, `lib/services/meshcore/regional_carpeater_filter.dart`, `lib/utils/public_key.dart`
 
 ### Bug Report / Debug File System
@@ -2299,7 +2298,7 @@ unreadable Date are refused as before.
   precedence over the order in which activity replies arrived.
 - `RadioPermit` follows each mapping command through asynchronous waits and
   enforces its original deadline even across a newer heartbeat. The companion
-  command gate requires it for channel, discovery, trace and scope writes.
+  command gate requires it for raw mapping packets, channel, discovery, trace and scope writes.
   BLE checks it again at platform dispatch, after the plugin's invocation
   and GATT locks. Keep the forwarding adapter aligned with the pinned
   platform interface on an upgrade. Stream transports check at dispatch
@@ -2424,11 +2423,11 @@ a connection.** Mobile only (`!kIsWeb`). Server contract:
   through one private `_write(bytes, {isSignFrame})`, which queues non-sign
   frames behind `_signGate` for the few hundred ms a sign takes. `getChannel()`
   used to bypass `_sendToRadio` with a direct `_transport.write` — it now goes
-  through the gate too. `disconnect()`, `deleteWardrivingChannelEarly()` and
+  through the gate too. `disconnect()` and
   `dispose()` all call `_abortPendingSign()`, and the provider's user-initiated
   `disconnect()` calls the public `abortPendingSign()` **first**, before any
   teardown write, so a live sign can never park the advert-name/path-hash
-  restore or the channel deletion behind its timeout.
+  restore behind its timeout.
 - **When the prompt appears**: pure `decideLinkFlow()`
   (`lib/services/link_decision.dart`) — signed in, not offline, not anonymous,
   not auto-pinging, not auto-reconnecting, a pubkey exists, not declined, not
@@ -2581,7 +2580,7 @@ the app shows as "This region does not support claiming yet."
   all through `_write` so the sign gate still parks them. `SENT` is parsed for its tag and
   estimate. `ERR` completes them with `RadioErrorException(code)`; `abortPendingAdmin()`
   completes them with `RadioAbortedException` and is called from `disconnect()`,
-  `deleteWardrivingChannelEarly()`, `dispose()` and the provider's disconnect, the
+  `dispose()` and the provider's disconnect, the
   `abortPendingSign` pattern. The login frame is logged by length only, and
   `DebugFileLogger.scrubSecrets` redacts any `password=` shape as a backstop.
   An ERR frame carries no correlation, so it is claimed for the admin lane only when no
@@ -3067,9 +3066,9 @@ after both `_currentZone = newZone` assignments in the `/status` handler.
   How the backstop ends is the pure `reconnectBackstopOutcome` (`lib/utils/zone_group.dart`).
   When it cannot get a session with the radio still connected (no zone to re-join, or a failed
   mint) it ends through `disconnect()`, the path a failed visible transfer's auth takes: the
-  channel deleted while BLE is still up (Rule 8), the radio's name and path mode restored, the
+  radio's name and path mode restored, the
   transport closed. `_abandonAutoReconnect` assumes a dead link and does none of that, so taken
-  there it showed Disconnected with the radio still connected and the channel still on it. The
+  there it showed Disconnected with the radio still connected. The
   abandon's alert is kept (dated to the drop) and the reason goes to the error log
   (`_abandonReconnectOnLiveLink`). After its mint the backstop also re-reads the transport
   (`CompanionTransport.connectionStatus`), because the step does not change on a transport drop
@@ -3155,22 +3154,70 @@ fan-out logic (`MeshMapper_Server/dev/index.php`):
   `repeaterCoverageCells`, `RepeaterStats.fromCoverageWithPoints`),
   `lib/utils/coverage_tile_palette.dart` (`colorsForStatus`).
 
+### Mapping pings over GRP_DATA
+
+`MappingCodec` encodes the public group envelope once. The app never
+installs the group key on the radio. The first 16 bytes of SHA-256 over
+ASCII `MeshMapper/GRP_DATA/v1` give the key. Its SHA-256 starts with the
+group hash byte `1a`. The plaintext is the little-endian uint16 application
+ID, one byte of blob length, the blob and minimal zero padding to 16 bytes.
+The blob holds version `01`, little-endian Unix seconds (uint32) and the
+ASCII tag. Broadcast My Coordinates appends `:latitude,longitude` with
+five decimal places to the radio body only. There is no sender field.
+Anyone with a receiver can decode the coordinates, including when the
+driver uses Anonymous Mode. Keep the radio rename and restore for other
+broadcasts. The two-byte MAC is the start of HMAC-SHA256 over the
+AES-128-ECB ciphertext using the group key extended with 16 zero bytes.
+It validates framing. Only the server can attribute a ping to a drive.
+
+Development frames use test ID `0xFF4D` only on Dev in debug builds with
+`--dart-define=MESHMAPPER_GRP_DATA_DEV=true`. Production transmission stays
+disabled pending the permanent MeshCore allocation. Update both decoders
+and regenerate the scoped and unscoped vectors when the ID changes.
+Before a pilot, verify repeater echoes, legacy bystander queues, occupied
+channel tables and observer reports on real hardware. Keep client repeat
+disabled for mapping until a bench test rules out a second broadcast.
+
+A live connection needs `grp_data_v1_supported` from the current server.
+Send `ping_transport: "grp_data_v1"` with online admission and `rx_only: true`
+for an ineligible companion. Mapping requires companion v1.16.0 (code 13)
+or later, verified repeat and path settings, a configured codec, a positive
+`grp_data_tx` and a normal flood grant. Older companions can listen.
+Discovery and direct requests retain their own permission checks.
+A rollout withdrawal invalidates outstanding permits. Only fresh admission
+can resume mapping. Refill and replay responses never extend the drive
+deadline. Never fall back to sending group text.
+
+Command 65 with priority 1 carries a complete version-zero flood. Header
+`19` is unscoped. Header `18` adds two little-endian transport codes. The
+first comes from HMAC-SHA256 over byte `06` and the group payload with
+the applied scope key. The second starts at zero. Without a regional
+override, command 64 reads the default. Only an explicit empty default
+permits an unscoped send. The initial path byte encodes the enforced
+hop width. Recheck the permit at transport submission. Arm the tracker
+at that point and match identical group bytes in raw `0x88` returns
+with a repeater path. A confirmed rejection spends the tag without
+creating coverage. A lost reply after submission keeps the echo window
+and queues one observation even without a local echo.
+
 ### TX Wire-Tag (Location Privacy)
 
-The session server supplies the complete 14-character radio tag,
-`MM:2` followed by ten canonical base64url characters. The app sends it
-unchanged on `#wardriving` and tracks that same payload for echoes. Broadcast
-My Coordinates optionally appends `:lat,lon` to the radio payload only.
-The queue retains the bare `wire_tag` and `ping_counter` in Hive fields
-17 and 16, for MeshMapper only: neither is forwarded to a custom endpoint.
-Without both an issued tag and permission, skip the tagged send.
-Never synthesize a tag or switch to coordinates. The legacy codec lives
-only in tests for the historical vectors.
+The server issues an 11-character tag, marker `2` plus ten canonical
+base64url characters. Request `tag_format: "compact"` on new signed
+admissions and refills. Legacy signed blocks start with `MM:`. Strip
+that prefix only after validation and reject duplicate aliases. Normalize
+unused tags under the same owner in the reservation flush. Preserve
+outstanding refill bodies, frozen uploads and pending captures exactly.
+Existing clients may still send GRP_TXT. The legacy codec remains a
+test oracle. The app never mints tags.
+
+The queue retains the compact `wire_tag` and `ping_counter` in Hive
+fields 17 and 16 for MeshMapper only. Neither goes to a custom endpoint.
 
 1. `TagReservations` serializes the owner record in `drive_reservations_v1`.
    Accept consecutive blocks of 64 through the final 63 counters ending at
    2,047. With eight or fewer tags remaining, attach `refill` to the next
-   batch or heartbeat. Retain the same `op_id` and `previous` through loss
+   batch or heartbeat. Retain the same `op_id`, `previous` and format choice through loss
    and restart. Allow one standalone attempt after ten seconds using that
    same operation. A repeated answer cannot allocate twice.
 2. Before the first radio write, flush the consumed counter, remaining
@@ -3795,13 +3842,14 @@ when MeshMapper is disconnected.
 - RX Characteristic: `6E400002-B5A3-F393-E0A9-E50E24DCCA9E` (write to device)
 - TX Characteristic: `6E400003-B5A3-F393-E0A9-E50E24DCCA9E` (notifications from device)
 
-### Channel Key Derivation
+### Passive text filters
+The app builds receive filters in memory. Connection, reconnect and disconnect leave every radio channel slot untouched.
 - **Default channels**: `Public` (fixed key `8b3387e9c5cdea6ac9e5edbaa115cd72`) and `#wardriving` (SHA-256 hash of channel name)
 - **Regional channels**: Additional channels (e.g., `#ottawa`, `#testing`) delivered by the API after auth, based on the user's zone
-- Channel hash (PSK identifier) used for repeater echo detection and message decryption (AES-ECB via pointycastle)
+- Channel hash (PSK identifier) used for legacy message decryption (AES-ECB via pointycastle)
 
 ### Packet Structure
-- Custom binary protocol with header byte (0x15 = GROUP_TEXT, 0x11 = ADVERT, 0x26 = TRACE)
+- Custom binary protocol with header byte (0x18/0x19 = GRP_DATA, 0x14/0x15 = GROUP_TEXT, 0x11 = ADVERT, 0x26 = TRACE)
 - Path encoding: `pathLen` byte encodes hash size (top 2 bits) + hop count (bottom 6 bits), followed by `hopCount * hashSize` path bytes
   - `pathHashSize = (pathLen >> 6) + 1` → 1, 2, 3, or 4 bytes per hop
   - `pathHashCount = pathLen & 63` → 0-63 hops
@@ -3815,7 +3863,7 @@ when MeshMapper is disconnected.
 - **DeviceInfo**: v10+ firmware includes `path_hash_mode` byte after manufacturer + firmware version fields
 - **API enforcement**: Auth response may include `hop_bytes` (1/2/3) to enforce regional path byte size
 - **Lifecycle**: Radio mode is set during connection and restored to original on clean disconnect. Unclean disconnect leaves radio in configured mode.
-- **Discovery pings**: NOT affected — multi-byte paths apply only to TX/RX channel messages
+- **Discovery pings**: NOT affected — mapping pings use the configured multi-byte path width
 
 ## Platform-Specific Notes
 
@@ -3937,7 +3985,7 @@ debugError('[API] Failed to post batch: $error');
 | `[DECRYPT]` | Message decryption |
 | `[CRYPTO]` | Cryptographic operations (SHA-256, AES) |
 | `[UI]` | General UI updates (status bar, buttons, etc.) |
-| `[CHANNEL]` | Channel setup and management |
+| `[CHANNEL]` | Passive channel filters |
 | `[TIMER]` | Timer and countdown operations |
 | `[WAKE LOCK]` | Wake lock acquisition/release (legacy, prefer `[WAKELOCK]`) |
 | `[GEOFENCE]` | Geofence and distance validation |
@@ -4141,12 +4189,12 @@ All API endpoints may return maintenance mode:
 
 4. **Disconnect cleanup has 3 different flows**:
    - **Unconfirmed uploads**: On manual disconnect, Close App or an ordinary failed reconnect, the online queue has up to five seconds to finish. Remaining eligible records go to Settings > Data > Offline Sessions for manual retry on the original server. A timeout can mean the server accepted the request but its reply was lost. Check the map before retrying. On mobile a batch that may have reached the server is not copied there: it is kept back, shown as Unconfirmed Uploads in Settings > Data, and settled by the server's record when that radio and account connect again (see API Queue System). Session-bound TX tags cannot be replayed. Forced drops, including stationary revocation, do not use this fallback.
-   - **User disconnect** stops auto-ping, the noise floor session and the iOS per-mode service. Flush the RX logger, drain and preserve the queue, then release the session. Delete the wardriving channel while BLE is connected. Close the radio, dispose services and reset state. Android stops its session service after upload and release.
+   - **User disconnect** stops auto-ping, the noise floor session and the iOS per-mode service. Flush the RX logger, drain and preserve the queue, then release the session. Close the radio, dispose services and reset state. Android stops its session service after upload and release.
    - **Unexpected BLE disconnect**: Partial cleanup: preserves API session, API queue, and noise floor session for reconnection. Stops timers, disposes BLE-dependent objects (Android's session service and iOS's per-mode service keep running, so the process stays alive through the reconnect window), then starts auto-reconnect with exponential backoff (max 30s timeout; a connect still in flight when it runs out gets one 15 s grace). On reconnect success, restores auto-ping if it was active. The provider disposes the `PingService` here without a force disable, so `PingService.dispose()` itself bumps the send epoch and clears the modes, and no parked send can re-arm a lane. Three drops in a row each within 30 s of a reconnect success give up (`ReconnectFlapGuard`, error-log entry naming the radio's power and battery).
    - **Lost iOS pairing** (Apple error 14) stops retries and shows how to forget the companion in Bluetooth settings and pair it again. Auto-reconnect releases the session through normal disconnect cleanup. An encryption timeout (error 15) can still retry without removing the pairing.
    - **Reconnect failure or abandonment** runs the same queue preservation, releases the session and resets the antenna preference. An abandon that catches a connect in flight bumps `_connectGeneration` and cancels the BLE connect, so the stale attempt touches nothing a newer connection owns: a disposed `MeshCoreConnection` writes no frame and leaves the transport alone when its workflow fails. The abandon disposes the stale attempt's connection at once, not at the end of the cleanup's awaits, and that attempt's auth callback answers `superseded` without calling the API (an answer already on its way is not stored as the app's session). A connect the user starts during the cleanup moves the generation, and the cleanup's end then disposes only the connection, ping service and transport it started with, leaving the new ones alone. `connectViaTcp` checks the generation as `connectToDevice` does: a superseded TCP attempt moves no step, shows no error card and closes only the socket it opened. A user Cancel plays no disconnect alert.
 
-   Delete the channel while BLE is still connected to avoid GATT errors. Auto-reconnect retains the queue. A signed disconnect leaves unsaved observations in their original owner box.
+   Auto-reconnect retains the queue. A signed disconnect leaves unsaved observations in their original owner box.
 
 5. **Platform-specific Bluetooth classes** - `lib/main.dart` is the one place that picks `MobileBluetoothService` (`mobile_bluetooth.dart`) or `WebBluetoothService` (`web_bluetooth.dart`) by `kIsWeb`. Everywhere else depend on the abstract `BluetoothService` / `CompanionTransport` and never construct or import a platform class.
 
