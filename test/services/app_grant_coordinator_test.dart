@@ -5730,6 +5730,8 @@ void main() {
       expect(find.text('Allow personal uploads?'), findsNothing);
       if (signedIn) {
         expect(find.text('Back to Connect'), findsOneWidget);
+        expect(find.text('Personal uploads approved'), findsOneWidget);
+        expect(find.byTooltip('Upload options'), findsNothing);
         expect(exchanges.last['purpose'], 'portal_consent');
       } else {
         expect(app.isPortalLoggedIn, isFalse);
@@ -8465,6 +8467,55 @@ void main() {
     await callback();
     expect((await require()).provider, AuthProvider.portal);
     expect(coordinator.verificationDetail, isNull);
+  });
+
+  testWidgets('approved uploads show the owner and keep maintenance in a menu',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final app = (await tester.runAsync(() async {
+      await personal();
+      return provider((_, __, ___, ____) async => fail('no drive'));
+    }))!;
+    await tester.pumpWidget(ChangeNotifierProvider.value(
+        value: app, child: const MaterialApp(home: InstallationStatusPage())));
+    await tester.pumpAndSettle();
+    expect(find.text('Personal uploads approved'), findsOneWidget);
+    expect(find.textContaining('@first'), findsOneWidget);
+    expect(find.text('Learn more'), findsOneWidget);
+    expect(find.text('Check now'), findsNothing);
+    expect(find.text('Try automatic verification'), findsNothing);
+    expect(find.text('Replace installation key'), findsNothing);
+    expect(find.text('Rotate installation key'), findsNothing);
+
+    final opened = browser.length;
+    await tester.tap(find.byTooltip('Upload options'));
+    await tester.pumpAndSettle();
+    expect(find.text('Check upload access'), findsOneWidget);
+    expect(find.text('Try automatic verification'), findsOneWidget);
+    await tester.tap(find.text('Replace installation key'));
+    await tester.pumpAndSettle();
+    expect(find.text('Replace this installation key?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(browser, hasLength(opened));
+    expect(coordinator.hasMappingGrant, isTrue);
+
+    await tester.tap(find.byTooltip('Upload options'));
+    await tester.pumpAndSettle();
+    // Run the network action outside the widget clock. MenuItemButton
+    // normally dispatches this callback from a post-frame handler.
+    final check = tester.widget<MenuItemButton>(
+        find.widgetWithText(MenuItemButton, 'Check upload access'));
+    await tester.runAsync(() async {
+      check.onPressed!();
+      await pumpEventQueue();
+    });
+    await tester.pumpAndSettle();
+    expect(exchanges.last['purpose'], 'renew');
+    expect(browser, hasLength(opened));
   });
 
   testWidgets('unsupported automatic retry keeps existing personal approval',

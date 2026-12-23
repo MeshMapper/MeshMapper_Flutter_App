@@ -188,8 +188,9 @@ class _InstallationStatusPageState extends State<InstallationStatusPage> {
       _ when access.needsRecovery => 'Try again to finish verification.',
       _ when access.enrolled && !access.hasMappingGrant =>
         'This installation is registered. Check upload access now or when you next connect online.',
-      _ when personal && active =>
-        'This installation uses a personal approval.',
+      _ when personal && active => name == null
+          ? 'You can upload your own drives from this phone.'
+          : 'You can upload drives as @$name.',
       _ when access.enrolled =>
         'The server allowed uploads at the last check. You can check again without connecting your radio.',
       _ when access.personalBuild =>
@@ -242,7 +243,8 @@ class _InstallationStatusPageState extends State<InstallationStatusPage> {
           : returning
               ? 'Sign in to the same account in your browser to keep the existing approval or pending request.'
               : rotating
-                  ? 'Confirm the same account in your browser. The new key keeps this installation and its approval.'
+                  ? 'This phone will stop using its current key. '
+                      'Confirm the same account in your browser to keep your upload approval.'
                   : 'You are asking to submit your own drives using $account. '
                       'This privately associates your account with this installation. '
                       'You can withdraw permission in the portal under Connected apps.';
@@ -319,6 +321,66 @@ class _InstallationStatusPageState extends State<InstallationStatusPage> {
       });
     }
 
+    Future<void> checkAccess() => run(() async {
+          await access.verifyAgain(fresh: true);
+        });
+
+    final approved = personal && active && verified && status == null;
+    final showOptions = !guided &&
+        personal &&
+        active &&
+        access.enrolled &&
+        !paused &&
+        !access.keyMissing &&
+        !access.awaitingConsent;
+    final options = showOptions
+        ? _UploadOptions(
+            onCheck: approved ? checkAccess : null,
+            onVerify: () => run(() async {
+              await access.verifyAgain(rotate: true);
+            }),
+            onReplace: () => confirm(AuthPurpose.rotate),
+            enabled: mayChange)
+        : null;
+    final theme = Theme.of(context);
+    final body = theme.textTheme.bodyMedium!
+        .copyWith(color: theme.colorScheme.onSurfaceVariant, height: 1.45);
+    final accent = verificationAccent(context);
+    final back = guided && verified && widget.fromConnect
+        ? FilledButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Back to Connect'))
+        : null;
+
+    if (approved) {
+      return SettingsSectionCard(children: [
+        Stack(alignment: Alignment.topCenter, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 22),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                CircleAvatar(
+                    radius: 28,
+                    backgroundColor: accent.withValues(alpha: 0.12),
+                    child: Icon(Icons.verified_rounded, size: 32, color: accent)),
+                const SizedBox(height: 14),
+                Text('Personal uploads approved',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.titleLarge?.copyWith(
+                        fontSize: 20, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 6),
+                Text(summary, textAlign: TextAlign.center, style: body),
+                if (back != null) ...[const SizedBox(height: 18), back],
+              ],
+            ),
+          ),
+          if (options != null)
+            PositionedDirectional(top: 0, end: 4, child: options),
+        ]),
+      ]);
+    }
+
     final request = access.keyMissing || access.awaitingConsent
         ? null
         : reviewRequest(status);
@@ -346,11 +408,7 @@ class _InstallationStatusPageState extends State<InstallationStatusPage> {
                 status == AuthStatus.androidKeyFailed ||
                 status == AuthStatus.deviceUnsupported))
           TextButton(
-              onPressed: (!paused ? mayChange : enabled)
-                  ? () => run(() async {
-                        await access.verifyAgain(fresh: true);
-                      })
-                  : null,
+              onPressed: (!paused ? mayChange : enabled) ? checkAccess : null,
               child: Text(switch (status) {
                 _ when !paused => 'Check now',
                 AuthStatus.approvalPending => 'Check approval',
@@ -387,24 +445,8 @@ class _InstallationStatusPageState extends State<InstallationStatusPage> {
               child: Text(user == null
                   ? 'Change upload account'
                   : 'Change upload account to @$user')),
-        if (personal && access.enrolled && active && !paused) ...[
-          TextButton(
-              onPressed: mayChange ? () => confirm(AuthPurpose.rotate) : null,
-              child: const Text('Rotate installation key')),
-          TextButton(
-              onPressed: mayChange
-                  ? () => run(() async {
-                        await access.verifyAgain(rotate: true);
-                      })
-                  : null,
-              child: const Text('Check for verified access')),
-        ],
       ],
     ];
-    final theme = Theme.of(context);
-    final body = theme.textTheme.bodyMedium!
-        .copyWith(color: theme.colorScheme.onSurfaceVariant, height: 1.45);
-    final accent = verificationAccent(context);
     return SettingsSectionCard(children: [
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
@@ -414,19 +456,14 @@ class _InstallationStatusPageState extends State<InstallationStatusPage> {
                 size: 22, color: verified ? accent : null),
             const SizedBox(width: 10),
             Expanded(
-                child: Text(
-                    verified && personal && name != null
-                        ? 'Personal uploads with @$name'
-                        : installationStatus(access),
+                child: Text(installationStatus(access),
                     style: theme.textTheme.titleMedium)),
+            if (options != null) options,
           ]),
           const SizedBox(height: 8),
           Text(summary, style: body),
           if (request != null) UploadReviewLink(request: request, body: body),
-          if (guided && verified && widget.fromConnect)
-            FilledButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('Back to Connect')),
+          if (back != null) back,
           if (actions.isNotEmpty && !(guided && verified)) ...[
             Divider(height: 20, color: theme.dividerColor),
             TextButtonTheme(
@@ -438,5 +475,59 @@ class _InstallationStatusPageState extends State<InstallationStatusPage> {
         ]),
       ),
     ]);
+  }
+}
+
+class _UploadOptions extends StatelessWidget {
+  const _UploadOptions({
+    required this.enabled,
+    required this.onCheck,
+    required this.onVerify,
+    required this.onReplace,
+  });
+
+  final bool enabled;
+  final VoidCallback? onCheck;
+  final VoidCallback onVerify;
+  final VoidCallback onReplace;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return MenuAnchor(
+      reservedPadding: const EdgeInsets.all(16),
+      consumeOutsideTap: true,
+      style: MenuStyle(
+        alignment: AlignmentDirectional.bottomEnd,
+        backgroundColor: WidgetStatePropertyAll(theme.colorScheme.surface),
+        side: WidgetStatePropertyAll(BorderSide(color: theme.dividerColor)),
+        shape: WidgetStatePropertyAll(RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12))),
+      ),
+      builder: (context, controller, child) => IconButton(
+          tooltip: 'Upload options',
+          icon: const Icon(Icons.more_vert),
+          onPressed: enabled
+              ? () => controller.isOpen ? controller.close() : controller.open()
+              : null),
+      menuChildren: [
+        if (onCheck != null)
+          MenuItemButton(
+            leadingIcon: const Icon(Icons.refresh),
+            onPressed: enabled ? onCheck : null,
+            child: const Text('Check upload access'),
+          ),
+        MenuItemButton(
+          leadingIcon: const Icon(Icons.verified_user_outlined),
+          onPressed: enabled ? onVerify : null,
+          child: const Text('Try automatic verification'),
+        ),
+        MenuItemButton(
+          leadingIcon: const Icon(Icons.key_outlined),
+          onPressed: enabled ? onReplace : null,
+          child: const Text('Replace installation key'),
+        ),
+      ],
+    );
   }
 }
