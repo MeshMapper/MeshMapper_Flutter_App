@@ -355,19 +355,18 @@ void main() {
           isNot(LiveActivityPhase.waitingForGps));
     });
 
-    test('TX blocked, for the three transmitting modes only', () {
+    test('Only automatic floods are blocked without a slot', () {
       for (final mode in [
         AutoMode.active,
         AutoMode.hybrid,
-        AutoMode.targeted
       ]) {
         final a = _Args()
           ..autoMode = mode
           ..txAllowed = false;
         expectRow(_resolve(a),
             phase: LiveActivityPhase.txBlocked,
-            title: 'Passive only',
-            detail: 'Only Passive mode works in this zone');
+            title: 'Auto flood unavailable',
+            detail: 'Discovery and Trace are available in this zone');
 
         // Offline is the other cause of the same block, and it names itself
         // rather than blaming the zone.
@@ -377,9 +376,13 @@ void main() {
           ..isOfflineMode = true;
         expectRow(_resolve(offline),
             phase: LiveActivityPhase.txBlocked,
-            title: 'Passive only',
-            detail: 'Only Passive mode works in Offline Mode');
+            title: 'Auto flood unavailable',
+            detail: 'Discovery and Trace are available offline');
       }
+      final trace = _Args()
+        ..autoMode = AutoMode.targeted
+        ..txAllowed = false;
+      expect(_resolve(trace).phase, isNot(LiveActivityPhase.txBlocked));
       final passive = _Args()
         ..autoMode = AutoMode.passive
         ..txAllowed = false;
@@ -417,7 +420,7 @@ void main() {
         ..autoMode = AutoMode.passive
         ..isPingInProgress = true;
       expect(_resolve(passive).phase, isNot(LiveActivityPhase.sending),
-          reason: 'a ping in flight during Passive is not the auto TX gap');
+          reason: 'a ping in flight during Discovery is not the auto TX gap');
     });
 
     test('listening for discovery responses', () {
@@ -628,13 +631,13 @@ void main() {
 
       // The same row for a manual session and for Passive.
       expect(_resolve(_Args()..isManualSession = true).title, 'Manual mode');
-      expect(
-          _resolve(_Args()..autoMode = AutoMode.passive).title, 'Passive mode');
+      expect(_resolve(_Args()..autoMode = AutoMode.passive).title,
+          'Discovery mode');
     });
   });
 
   group('precedence', () {
-    // Every rung must beat every rung below it. Without this an accidental
+    // Each applicable rung beats the rungs below it. Without this an accidental
     // hoist stays green: moving the passive check above the skip check, say,
     // would replace Deferred with Next discovery for every Passive user and no
     // single-branch row would notice.
@@ -642,12 +645,18 @@ void main() {
       for (var lower = upper + 1; lower < _ladder.length; lower++) {
         final u = _ladder[upper];
         final l = _ladder[lower];
-        test('${u.name} outranks ${l.name}', () {
-          final a = _Args();
-          u.on(a);
-          l.on(a);
-          expect(_resolve(a).phase, u.phase,
-              reason: '${u.name} should win over ${l.name}');
+        final a = _Args();
+        u.on(a);
+        l.on(a);
+        // Slot capacity only applies to automatic floods. A single tap
+        // still owns its send and cooldown even with no slots free.
+        final manual =
+            u.phase == LiveActivityPhase.txBlocked && a.isManualSession;
+        final winner = manual ? l : u;
+        final other = manual ? u : l;
+        test('${winner.name} outranks ${other.name}', () {
+          expect(_resolve(a).phase, winner.phase,
+              reason: '${winner.name} should win over ${other.name}');
         });
       }
     }

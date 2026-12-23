@@ -91,7 +91,7 @@ final class WatchSettings {
 
     var label: String {
       switch self {
-      case .passive: return "Passive"
+      case .passive: return "Discovery"
       case .hybrid: return "Hybrid"
       }
     }

@@ -135,13 +135,13 @@ struct GetMeshMapperStatusIntent: AppIntent {
   }
 
   /// The wire mode names are not speakable. `targeted` is only ever called
-  /// Trace on screen, and `passive` is plain Passive in the app's own copy, so
+  /// Trace on screen, and `passive` is displayed as Discovery, so
   /// capitalizing the raw value would say words no MeshMapper screen uses.
   /// Kept in step with `AutoMode.displayName`.
   private static func modeName(_ mode: String) -> String {
     switch mode {
     case "active": return "Active"
-    case "passive": return "Passive"
+    case "passive": return "Discovery"
     case "hybrid": return "Hybrid"
     case "targeted": return "Trace"
     default: return mode.capitalized

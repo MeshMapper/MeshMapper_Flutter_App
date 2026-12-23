@@ -180,13 +180,11 @@ class _StatusBarState extends State<StatusBar> {
               Colors.grey
             );
           }
-          // Region veto comes first: a flood-disabled region reports 0 TX slots,
-          // which would otherwise read as "zone full" (red) instead of a
-          // deliberate regional setting (blue).
+          // The flood policy is independent of the number of open slots.
           if (appState.floodDisabled) {
             return (
               '${appState.displayZoneName ?? appState.shortZoneCode} Zone',
-              'Your regional admin has turned off flood traffic here, so Active and Hybrid modes are unavailable. The zone is not full. Passive and Trace modes still work.',
+              'Your regional admin has turned off flood traffic here, so manual pings, Active and Hybrid are unavailable. Discovery and Trace still work.',
               Icons.flight,
               Colors.blue
             );
@@ -194,14 +192,14 @@ class _StatusBarState extends State<StatusBar> {
           if (!appState.txAllowed) {
             return (
               '${appState.displayZoneName ?? appState.shortZoneCode} Zone',
-              'You\'re in an authorized zone. However, the zone is at Active Wardrive capacity. You can still wardrive, but only Passive mode works.',
+              'No slots are available for Active or Hybrid. Manual pings, Discovery and Trace use no slots.',
               Icons.flight,
               Colors.red
             );
           }
           return (
             '${appState.displayZoneName ?? appState.shortZoneCode} Zone',
-            'You\'re in an active zone with ${appState.zoneSlotsAvailable ?? "?"} TX slots available. Ready to wardrive!',
+            'You\'re in an active zone with ${appState.zoneSlotsAvailable ?? "?"} slots available for Active or Hybrid.',
             Icons.flight,
             Colors.green
           );
@@ -263,7 +261,7 @@ class _StatusBarState extends State<StatusBar> {
         return (
           'Scopes',
           'Repeaters that answered a scope request this session, one per answer, as listed under SCP in the Log tab. '
-              'Scope discovery asks the strongest repeaters a Passive or Hybrid discovery found which scopes they carry.',
+              'In Discovery and Hybrid modes, MeshMapper asks the strongest nearby repeaters which scopes they carry.',
           Icons.travel_explore,
           PingColors.scopesFor(Theme.of(context).brightness)
         );
@@ -306,7 +304,7 @@ class _StatusBarState extends State<StatusBar> {
           icon = Icons.flight;
           color = appState.isConnected
               ? (appState.floodDisabled
-                  ? Colors.blue // Region veto: passive only, not an error
+                  ? Colors.blue // Flood disabled by the region
                   : appState.txAllowed
                       ? Colors.green
                       : Colors.red)

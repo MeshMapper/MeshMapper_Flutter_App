@@ -383,7 +383,7 @@ WatchRequestedStartModeResolution resolveWatchRequestedStartMode({
     return (mode: null, refusal: 'Not connected');
   }
   if (mode == WatchStartMode.hybrid && !txAllowed) {
-    return (mode: null, refusal: 'Passive only');
+    return (mode: null, refusal: 'Auto flood unavailable');
   }
   return (mode: mode, refusal: null);
 }
@@ -448,13 +448,8 @@ bool resolveShouldShowWatchDiagnostics({
 /// on offered the wearer a button every start refuses with 'Offline Mode' — a
 /// permanently dead option on a screen with room for two.
 ///
-/// So is flood traffic, and that one is the default state rather than an edge.
-/// The phone builds Send Ping and the Active/Hybrid button inside
-/// `if (!txNotAllowed && floodTrafficVisible)`, so with flood off those
-/// controls do not exist — and [floodTrafficEnabled] folds in the regional
-/// `flood_disabled` veto, which a zone admin sets and the wearer cannot
-/// override. A wrist offering Hybrid there advertises a control the phone
-/// withholds, and in the veto case one a zone admin forbade.
+/// Hybrid needs Flood enabled and an available automatic slot. A manual
+/// ping has a separate gate and never competes for these slots.
 List<WatchStartMode> resolveAvailableWatchStartModes({
   required bool isConnected,
   required bool txAllowed,

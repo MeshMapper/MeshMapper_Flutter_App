@@ -19,7 +19,7 @@ import 'package:mesh_mapper/widgets/ping_controls.dart';
 /// site routes through.
 void main() {
   group('showsScopesBadge', () {
-    test('Passive: shows while running and a scope request is active', () {
+    test('Discovery: shows while running and a scope request is active', () {
       expect(
         showsScopesBadge(AutoMode.passive,
             isModeRunning: true, isScopeRequestActive: true),
@@ -27,7 +27,7 @@ void main() {
       );
     });
 
-    test('Passive: hidden once the scope request ends', () {
+    test('Discovery: hidden once the scope request ends', () {
       expect(
         showsScopesBadge(AutoMode.passive,
             isModeRunning: true, isScopeRequestActive: false),
@@ -35,7 +35,7 @@ void main() {
       );
     });
 
-    test('Passive: hidden when Passive is not the running mode', () {
+    test('Discovery: hidden when Discovery is not the running mode', () {
       expect(
         showsScopesBadge(AutoMode.passive,
             isModeRunning: false, isScopeRequestActive: true),
@@ -86,13 +86,14 @@ void main() {
 
   group('scopesBadgeSemanticsLabel', () {
     test('leaves the label untouched while inactive', () {
-      expect(scopesBadgeSemanticsLabel('Passive Mode', false), 'Passive Mode');
+      expect(
+          scopesBadgeSemanticsLabel('Discovery Mode', false), 'Discovery Mode');
     });
 
     test('appends the exact phrase while active, keeping the base label', () {
       expect(
-        scopesBadgeSemanticsLabel('Passive Mode', true),
-        'Passive Mode, asking repeaters for scopes',
+        scopesBadgeSemanticsLabel('Discovery Mode', true),
+        'Discovery Mode, asking repeaters for scopes',
       );
     });
 
@@ -292,14 +293,14 @@ enum _Layout {
 String _modeName(AutoMode mode) => switch (mode) {
       AutoMode.active => 'Active',
       AutoMode.hybrid => 'Hybrid',
-      AutoMode.passive => 'Passive',
+      AutoMode.passive => 'Discovery',
       AutoMode.targeted => 'Trace',
     };
 
 IconData _iconFor(AutoMode mode) => switch (mode) {
       AutoMode.active => Icons.sensors,
       AutoMode.hybrid => Icons.compare_arrows,
-      AutoMode.passive => Icons.hearing,
+      AutoMode.passive => Icons.radar,
       AutoMode.targeted => Icons.route,
     };
 

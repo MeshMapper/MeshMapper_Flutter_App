@@ -153,6 +153,7 @@ typedef _ControlsDeps = ({
   bool isConnected,
   bool offlineMode,
   bool txAllowed,
+  bool manualAllowed,
   bool externalAntenna,
   bool externalAntennaSet,
   bool isPowerSet,
@@ -184,6 +185,7 @@ _ControlsDeps _controlsDepsOf(AppStateProvider s) {
     isConnected: s.isConnected,
     offlineMode: s.offlineMode,
     txAllowed: s.txAllowed,
+    manualAllowed: s.manualAllowed,
     externalAntenna: prefs.externalAntenna,
     externalAntennaSet: prefs.externalAntennaSet,
     isPowerSet:
@@ -372,7 +374,8 @@ class PingControls extends StatelessWidget {
             // Action buttons row
             Row(
               children: [
-                if (!txNotAllowed && floodTrafficVisible) ...[
+                if (floodTrafficVisible &&
+                    (!appState.isConnected || appState.manualAllowed)) ...[
                   // Send Ping button
                   // State flow: "Send Ping" → "Sending..." → "Listening Xs" → "Cooldown Xs" → "Send Ping"
                   // Manual pings use 15-second cooldown, no distance requirement
@@ -392,7 +395,6 @@ class PingControls extends StatelessWidget {
                           !cooldownActive &&
                           !manualCooldownActive &&
                           !txBlockedByOffline &&
-                          !txNotAllowed &&
                           !rxWindowActive &&
                           !isPingSending &&
                           !appState.isRepeaterAdminActive &&
@@ -403,20 +405,13 @@ class PingControls extends StatelessWidget {
                       onPressed: () => _sendPing(context, appState),
                       showCooldown:
                           false, // No longer needed - countdown shown in label
-                      subtitle: txBlockedByOffline
-                          ? 'Offline Mode'
-                          : txNotAllowed
-                              ? 'Zone full'
-                              : null, // No "Move Xm" - manual pings have no distance requirement
-                      subtitleColor: txBlockedByOffline
-                          ? Colors.orange
-                          : txNotAllowed
-                              ? Colors.red
-                              : null,
+                      subtitle: txBlockedByOffline ? 'Offline Mode' : null,
+                      subtitleColor: txBlockedByOffline ? Colors.orange : null,
                     ),
                   ),
                   const SizedBox(width: 10),
-
+                ],
+                if (!txNotAllowed && floodTrafficVisible) ...[
                   // Active/Hybrid Mode button (toggle)
                   // When hybridEnabled: shows as "Hybrid Mode" with compare_arrows icon
                   // When ON: shows "Sending..."/"Discovering..." → "Listening Xs" → "Next ping Xs" cycle
@@ -474,7 +469,7 @@ class PingControls extends StatelessWidget {
                 // When Active/Hybrid Mode is running, just shows "Passive Mode" (disabled, no countdown)
                 Expanded(
                   child: PingActionButton(
-                    icon: Icons.hearing,
+                    icon: Icons.radar,
                     label: portraitPassiveModeLabel(status, rf),
                     color: passiveStopping
                         ? Colors.orange
@@ -1257,7 +1252,6 @@ class _CompactPingControlsState extends State<CompactPingControls> {
             !cooldownActive &&
             !manualCooldownActive &&
             !txBlockedByOffline &&
-            !txNotAllowed &&
             !rxWindowActive &&
             !isPingSending &&
             !appState.isRepeaterAdminActive &&
@@ -1387,7 +1381,7 @@ class _CompactPingControlsState extends State<CompactPingControls> {
         );
 
         final passiveModeButton = CompactPingActionButton(
-          icon: Icons.hearing,
+          icon: Icons.radar,
           label: compactPassiveModeLabel(status, rf,
               showFullText: passiveModeExpanded,
               isExpandedDuringCooldown: passiveModeExpanded && cooldownActive),
@@ -1457,7 +1451,8 @@ class _CompactPingControlsState extends State<CompactPingControls> {
         // - Grey non-expanded buttons are icon-only
         return Row(
           children: [
-            if (!txNotAllowed && floodTrafficVisible) ...[
+            if (floodTrafficVisible &&
+                (!appState.isConnected || appState.manualAllowed)) ...[
               // Send Ping - expanded buttons stay big even when grey (cooldown)
               if (sendPingExpanded)
                 Expanded(child: sendPingButton)
@@ -1466,7 +1461,8 @@ class _CompactPingControlsState extends State<CompactPingControls> {
               else
                 sendPingButton,
               const SizedBox(width: 6),
-
+            ],
+            if (!txNotAllowed && floodTrafficVisible) ...[
               // Active Mode
               if (activeModeExpanded)
                 Expanded(child: activeModeButton)
@@ -1611,14 +1607,13 @@ class LandscapePingControls extends StatelessWidget {
             // Action buttons row (icon-only)
             Row(
               children: [
-                if (!txNotAllowed && floodTrafficVisible) ...[
+                if (floodTrafficVisible &&
+                    (!appState.isConnected || appState.manualAllowed)) ...[
                   // TX Ping button
                   Expanded(
                     child: LandscapePingIconButton(
                       icon: Icons.cell_tower,
-                      tooltip: txNotAllowed
-                          ? 'Passive only (zone full)'
-                          : 'Send Ping',
+                      tooltip: 'Send Ping',
                       color: const Color(0xFF0EA5E9), // sky-500
                       enabled: canPingManual &&
                           // Grey Send Ping while an auto mode is starting so the
@@ -1630,7 +1625,6 @@ class LandscapePingControls extends StatelessWidget {
                           !cooldownActive &&
                           !manualCooldownActive &&
                           !txBlockedByOffline &&
-                          !txNotAllowed &&
                           !rxWindowActive &&
                           !isPingSending &&
                           !appState.isRepeaterAdminActive &&
@@ -1643,14 +1637,15 @@ class LandscapePingControls extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 8),
-
+                ],
+                if (!txNotAllowed && floodTrafficVisible) ...[
                   // Active/Hybrid Mode button
                   Expanded(
                     child: LandscapePingIconButton(
                       icon:
                           hybridEnabled ? Icons.compare_arrows : Icons.sensors,
                       tooltip: txNotAllowed
-                          ? 'Passive only (zone full)'
+                          ? 'No flood slots'
                           : (hybridEnabled ? 'Hybrid Mode' : 'Active Mode'),
                       color: txStopping
                           ? Colors.orange
@@ -1686,8 +1681,8 @@ class LandscapePingControls extends StatelessWidget {
                 // Passive Mode button
                 Expanded(
                   child: LandscapePingIconButton(
-                    icon: Icons.hearing,
-                    tooltip: 'Passive Mode',
+                    icon: Icons.radar,
+                    tooltip: 'Discovery Mode',
                     color: passiveStopping
                         ? Colors.orange
                         : isPassiveModeRunning

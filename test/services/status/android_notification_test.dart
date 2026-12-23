@@ -32,9 +32,10 @@ void main() {
     expect(n.body, 'TX: 3 | RX: 7 | Queue: 2');
   });
 
-  test('passive drops TX, which it never sends', () {
+  test('Discovery keeps its wire name and uses the direct mode label', () {
+    expect(AutoMode.passive.wireName, 'passive');
     final n = content(AutoMode.passive);
-    expect(n.title, 'MeshMapper - Passive Mode');
+    expect(n.title, 'MeshMapper - Discovery Mode');
     expect(n.body, 'RX: 7 | Queue: 2');
   });
 

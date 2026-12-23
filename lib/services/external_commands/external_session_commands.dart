@@ -127,15 +127,15 @@ String _externalCommandVoiceMessage({
     ExternalCommandReasonCode.selectPowerLevelUnknownDevice =>
       'Select a power level in MeshMapper, then try again.',
     ExternalCommandReasonCode.offlineMode => isStart
-        ? "$modeName mode isn't available in Offline Mode. Start Passive mode instead."
+        ? "$modeName mode isn't available in Offline Mode. Start Discovery mode instead."
         : "Manual pings aren't available in Offline Mode. Turn it off and try again.",
     ExternalCommandReasonCode.passiveOnly ||
     ExternalCommandReasonCode.zoneAtCapacity =>
       isStart
-          ? "$modeName mode isn't available in this region. Start Passive mode instead."
-          : "Manual pings aren't available in this region. Passive mode still works.",
+          ? "$modeName mode isn't available in this region. Start Discovery mode instead."
+          : "Manual pings aren't available in this region. Discovery mode still works.",
     ExternalCommandReasonCode.floodTrafficOff => isStart
-        ? '$modeName mode requires Flood Traffic. Enable it or start Passive mode.'
+        ? '$modeName mode requires Flood Traffic. Enable it or start Discovery mode.'
         : 'Manual pings require Flood Traffic. Enable it and try again.',
     ExternalCommandReasonCode.coolingDown ||
     ExternalCommandReasonCode.waitFiveSeconds ||

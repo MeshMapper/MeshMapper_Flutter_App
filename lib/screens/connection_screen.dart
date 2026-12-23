@@ -1812,14 +1812,13 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                       'This region has grown large enough that flood traffic '
                       'started hurting the mesh, so the regional mesh chose '
                       'to turn it off for your radio\'s settings (frequency, '
-                      'bandwidth and spreading factor). Active and Hybrid '
-                      'modes are unavailable on these settings. It is not a '
-                      'capacity limit.',
+                      'bandwidth and spreading factor). Manual pings, '
+                      'Active and Hybrid are unavailable on these settings.',
                       style: bodyStyle,
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      'Passive Mode (discovery requests and RX listening) and '
+                      'Discovery Mode (discovery requests and RX listening) and '
                       'Trace Mode still work, and they map a mesh this size '
                       'well. The app keeps logging everything your radio '
                       'hears.',

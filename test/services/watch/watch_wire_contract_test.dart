@@ -560,7 +560,7 @@ void main() {
       );
 
       expect(result.mode, isNull);
-      expect(result.refusal, 'Passive only');
+      expect(result.refusal, 'Auto flood unavailable');
     });
 
     test('an omitted start mode preserves the established phone fallback', () {
@@ -693,7 +693,7 @@ void main() {
           floodTrafficEnabled: false,
         ),
         [WatchStartMode.passive],
-        reason: 'Passive is not flood traffic and stays offered',
+        reason: 'Discovery is not flood traffic and stays offered',
       );
     });
 
@@ -723,7 +723,7 @@ void main() {
       }
     });
 
-    test('flood traffic gates transmit starts but never Passive', () {
+    test('flood traffic gates transmit starts but never Discovery', () {
       final hybrid =
           startAvailability(isTransmitMode: true, floodTrafficEnabled: false);
       expect(hybrid.allowed, isFalse);
@@ -748,7 +748,7 @@ void main() {
         'Select antenna option': startAvailability(antennaConfigured: false),
         'Select power level': startAvailability(powerConfigured: false),
         'Offline Mode': startAvailability(txBlockedByOffline: true),
-        'Passive only': startAvailability(txNotAllowed: true),
+        'Auto flood unavailable': startAvailability(txNotAllowed: true),
         'Cooling down': startAvailability(cooldownActive: true),
         'Ping in progress': startAvailability(isPingSending: true),
         'Listening for ping response': startAvailability(rxWindowActive: true),
@@ -763,7 +763,7 @@ void main() {
       }
     });
 
-    test('Passive ignores the policy blockers that only constrain a TX start',
+    test('Discovery ignores the policy blockers that only constrain a TX start',
         () {
       final passive = startAvailability(
         isTransmitMode: false,
@@ -775,7 +775,7 @@ void main() {
       expect(passive, (allowed: true, reason: null));
     });
 
-    test('Passive still waits out a manual ping, because Passive transmits',
+    test('Discovery still waits out a manual ping, because Discovery transmits',
         () {
       // Passive Mode starts by sending a discovery request and repeats it every
       // 30 s. Letting the wrist start one inside a manual ping's TX window puts
@@ -1929,7 +1929,7 @@ void main() {
       );
 
       expect(reply?['accepted'], isFalse);
-      expect(reply?['reason'], 'Passive only');
+      expect(reply?['reason'], 'Auto flood unavailable');
     });
   });
 

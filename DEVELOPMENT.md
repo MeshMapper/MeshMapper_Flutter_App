@@ -732,9 +732,23 @@ Discovery pings use the MeshCore control data protocol to directly query nearby 
 Four auto-ping modes are available after connecting:
 
 - **Active Mode**: Sends TX pings at user-configured interval (15s, 30s, or 60s). Each ping broadcasts a group channel message containing GPS location and radio power to `#wardriving`, then listens 5s for repeater echoes via `TxTracker`.
-- **Passive Mode**: Sends discovery requests every 30s. No TX pings, only discovery request-response. Responses tracked via `DiscTracker`.
+- **Discovery Mode**: Sends direct discovery requests every 30s. Responses are tracked via `DiscTracker`. The stored mode, API value and watch command remain `passive`.
 - **Hybrid Mode**: Alternates between discovery and TX pings at the user-configured interval. Discovery, TX, Discovery, TX...
 - **Trace Mode**: Sends zero-hop trace path (CMD_SEND_TRACE_PATH, 0x24) to a specific repeater by ID at user-configured interval. Listens 7s for trace response (PUSH_CODE_TRACE_DATA, 0x89) via `TraceTracker`. Only successful traces are posted to API; failures are logged locally and shown as red markers on noise floor graph.
+
+**Flood slots.** Signed mobile drives connect with `flood_slot: false`.
+Discovery, its scope requests and Trace use `direct_allowed` and the live
+drive deadline, even with no open slots or with flood traffic off. A slot
+count only controls which automatic starts to offer. A manual ping needs
+`manual_allowed`, Flood enabled, a live drive and a tag. The 15 second
+manual cooldown still applies. A tap never changes the slot reservation.
+Before Active or Hybrid the provider uses the serialized live admission
+path with `flood_slot: true`. Only the server's `tx_allowed` authorizes
+automated floods. Both Hybrid legs need the reservation. Stop returns
+the slot by admitting the same drive with `false` after the echo window.
+The next recovery or group handoff requests the running mode's reservation.
+A running flood mode that loses capacity waits with Stop available.
+Explicit Offline Mode permits only direct Discovery and Trace.
 
 All modes also passively listen for RX packets via `RxLogger`, adding additional free coverage data to MeshMapper from nearby mesh traffic.
 
@@ -2124,7 +2138,7 @@ advert advice that belongs to an unknown radio.
 Keeps BLE and GPS active while the app is in the background: for the whole radio session on Android, per mode on iOS.
 
 - **Android**: the app's own `MeshMapperSessionService` (`android/app/src/main/kotlin/net/meshmapper/app/`, in `MainActivity`'s package), a foreground service of types `location + connectedDevice`. `BackgroundServiceManager` drives it over the `meshmapper/session_service` channel (`start`, `update`, `stop`, `status`; the handler is `SessionServiceChannel`, in the same Kotlin file). The `flutter_background_service` plugin's Android service and receivers are removed from the manifest, so the plugin never runs there. Because the service keeps the app's GPS stream running in the background, Android needs only "While in use" location: the manifest removes `ACCESS_BACKGROUND_LOCATION`, and the Background Location setting is iOS-only.
-  - **Runs for the whole radio session, not per mode.** It starts on screen at the Connect tap (`AppStateProvider._syncConnectionService`, on the notify that follows the tap's state change, with no `await` between them) and keeps running through reconnects, zone grace periods and mode switches. Its low-importance notification (no sound/vibration) reads `MeshMapper - Connected` between modes, the mode's stats while one runs (`TX: N | RX: M | Queue: P` for Active/Hybrid, `Trace: N | RX: M | Queue: P` for Trace, `RX: M | Queue: P` for Passive), `MeshMapper - Reconnecting`, or `MeshMapper - Outside zone` (`_serviceNotificationNow`, `lib/services/status/android_notification.dart`). On Android 13+ with notifications denied, Android drops the post.
+  - **Runs for the whole radio session, not per mode.** It starts on screen at the Connect tap (`AppStateProvider._syncConnectionService`, on the notify that follows the tap's state change, with no `await` between them) and keeps running through reconnects, zone grace periods and mode switches. Its low-importance notification (no sound/vibration) reads `MeshMapper - Connected` between modes, the mode's stats while one runs (`TX: N | RX: M | Queue: P` for Active/Hybrid, `Trace: N | RX: M | Queue: P` for Trace, `RX: M | Queue: P` for Discovery), `MeshMapper - Reconnecting`, or `MeshMapper - Outside zone` (`_serviceNotificationNow`, `lib/services/status/android_notification.dart`). On Android 13+ with notifications denied, Android drops the post.
   - **A start needs the app on screen.** Android grants a foreground service while-in-use location only if the app is on screen when it starts, so `shouldStartConnectionService` (`lib/services/background_location_policy.dart`) requires the lifecycle to be resumed, a live session that is not disconnecting, and location permission granted with the disclosure agreed. `mayStart` is asked again right before the channel call. A start the service refuses (`startForeground` throws) is logged under `[BACKGROUND]` and not retried until the app is back on screen, where `healAfterResume` also reconciles the service with the session. `_checkStartStatus` asks the service 1.5 s after a start whether it came up, because the channel answers the start before the service tries `startForeground`.
   - **It holds a wake lock only while a mode runs** (a partial lock, `MeshMapper:session`), including a reconnect or a zone grace period that has paused one that will resume (`_keepServiceAwake`), so their own timers (the reconnect's 30 s give-up, the grace period's 5 s polling) do not drift with the screen off. Between modes the service stays up without a wake lock.
   - **It stops when the radio session is over**: at the end of the disconnect cleanup, after the queue upload and the session release, so the backgrounded process cannot freeze halfway through them (`shouldStopServiceAtCleanupEnd`; a cleanup followed by a reconnect or a connect re-run leaves it up). Also on a failed connect that nothing carries on, on swipe-away (`android:stopWithTask`), when `MainActivity` is destroyed (not for a configuration change), on Exit app, and at a cold start (`cleanupOrphanedService`). `_syncConnectionService` itself never stops it. There is no boot start, no watchdog and no restart: `onStartCommand` answers `START_NOT_STICKY`.
@@ -2270,13 +2284,13 @@ unreadable Date are refused as before.
   30-second spacing floor, one in-flight request, the six-per-minute circuit
   breaker and the shared `wardriveBackoff` hold. Upload success can postpone
   heartbeats indefinitely. The browser retains its legacy heartbeat schedule.
-- At five minutes without accepted activity, or on loss of permission, show
+- At five minutes without accepted activity, or on loss of permission for the running mode, show
   **Listening only**. Keep the companion, receive processing, existing echo
   windows, requested mode and unsent observations. Do not start mapping radio
   commands. At initial receive-only admission a driver can choose **Record RX**
   and **Stop**. This runs the receive logger without scheduling discovery or
   a ping. It stays receive-only if capacity later returns. Intentional Offline
-  Mode still permits Passive discovery.
+  Mode still permits Discovery and Trace.
 - Refresh status on wake. Recheck capacity while driving or use Retry while
   idle. A temporarily unavailable admission keeps the queue. After 30 minutes
   from the same activity require admission before submitting further data.
@@ -3756,8 +3770,8 @@ update, open MeshMapper once, then use any of these forms (the app name is part
 of every registered phrase):
 
 - `Siri, reconnect MeshMapper` or `Siri, connect MeshMapper to the last device`.
-- `Siri, start MeshMapper` defaults to Passive.
-- `Siri, start a Passive session in MeshMapper`.
+- `Siri, start MeshMapper` defaults to Discovery.
+- `Siri, start a Discovery session in MeshMapper`. Siri still accepts Passive.
 - `Siri, start Active mode in MeshMapper`.
 - `Siri, start Hybrid mapping with MeshMapper`.
 - `Siri, stop MeshMapper`.

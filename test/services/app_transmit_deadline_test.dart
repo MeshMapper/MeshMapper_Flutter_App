@@ -161,7 +161,7 @@ Position _pos({double lat = 0, double lon = 0}) => Position(
 
 PingService _build(
     _FakeGps gps, _FakeConnection conn, DiscoveryWindowTimer discoveryWindow,
-    {RadioPermit Function(bool)? permit}) {
+    {RadioPermit Function(RadioAction)? permit}) {
   final service = PingService(
     radioPermit: permit ?? (_) => RadioPermit(() => true),
     gpsService: gps,
@@ -359,12 +359,50 @@ void main() {
     expect(journal.consumed, 1);
     ping.dispose();
   });
+  testWidgets('one manual press needs no auto slot and still has a cooldown',
+      (tester) async {
+    final radio = _FakeConnection();
+    final ping = _build(
+        _FakeGps()..position = _pos(), radio, DiscoveryWindowTimer(),
+        permit: (action) =>
+            RadioPermit(() => action == RadioAction.manualFlood));
+    ping.checkTxAllowed = () => false;
+    ping.reserveTag = (_, __) async => IssuedTag(1, token(1));
+    expect(ping.canStartAutoMode(), PingValidation.txNotAllowed);
+    expect(await ping.sendTxPing(), true);
+    expect(radio.messages, [token(1)]);
+    await tester.pump(const Duration(seconds: 6));
+    expect(ping.canPingManual(), PingValidation.manualCooldownActive);
+    expect(await ping.sendTxPing(), false);
+    expect(radio.messages, [token(1)]);
+    ping.dispose();
+  });
+
+  testWidgets('Discovery and Trace can send without a flood slot, Hybrid waits',
+      (tester) async {
+    for (final mode in ['passive', 'trace', 'hybrid']) {
+      final radio = _FakeConnection();
+      final ping = _build(
+          _FakeGps()..position = _pos(), radio, DiscoveryWindowTimer(),
+          permit: (action) => RadioPermit(() => action == RadioAction.direct));
+      await ping.enableAutoPing(
+          passiveMode: mode == 'passive',
+          targetedMode: mode == 'trace',
+          hybridMode: mode == 'hybrid',
+          targetRepeaterId: 'FF');
+      await tester.pump();
+      expect(radio.messages, mode == 'trace' ? ['trace'] : isEmpty);
+      expect(radio.discoveryTransmits, mode == 'passive' ? 1 : 0);
+      ping.dispose();
+    }
+  });
+
   testWidgets('intentional offline Passive keeps discovery only',
       (tester) async {
     final radio = _FakeConnection();
     final ping = _build(
         _FakeGps()..position = _pos(), radio, DiscoveryWindowTimer(),
-        permit: (discovery) => RadioPermit(() => discovery));
+        permit: (action) => RadioPermit(() => action == RadioAction.direct));
     ping.getSessionId = () => null;
     await ping.enableAutoPing(passiveMode: true);
     await tester.pump();

@@ -305,7 +305,7 @@ void main() {
     await goToPage(tester, 7);
 
     const modes = <(String, IconData)>[
-      ('Passive Mode', Icons.hearing),
+      ('Discovery Mode', Icons.radar),
       ('Trace Mode', Icons.gps_fixed),
       ('Hybrid Mode', Icons.compare_arrows),
       ('Active Mode', Icons.sensors),
@@ -331,7 +331,7 @@ void main() {
     }
 
     for (final claim in <String>[
-      'Start with Passive Mode for general mapping',
+      'Start with Discovery Mode for general mapping',
       'nearby repeaters directly, without forwarding',
       'which reply directly',
       'best balance of broad mesh coverage and low airtime use',
@@ -357,7 +357,7 @@ void main() {
     await goToPage(tester, 7);
 
     for (final icon in <IconData>[
-      Icons.hearing,
+      Icons.radar,
       Icons.gps_fixed,
       Icons.compare_arrows,
       Icons.sensors,
@@ -376,7 +376,7 @@ void main() {
       findsOneWidget,
     );
     expect(
-      find.textContaining('hides Hybrid and Active modes'),
+      find.textContaining('hides Send Ping, Hybrid and Active'),
       findsOneWidget,
     );
     expect(find.textContaining('preserve airtime'), findsOneWidget);
@@ -386,7 +386,7 @@ void main() {
     );
 
     for (final title in <String>[
-      'Passive Mode',
+      'Discovery Mode',
       'Trace Mode',
       'Hybrid Mode',
       'Active Mode',
@@ -629,7 +629,7 @@ void main() {
       find.descendant(
         of: offlineMode,
         matching: find.textContaining(
-          'Only Passive and Trace modes are available',
+          'Only Discovery and Trace modes are available',
         ),
       ),
       findsOneWidget,
@@ -639,6 +639,9 @@ void main() {
       find.textContaining('checks out a regional airtime slot'),
       findsWidgets,
     );
+    expect(
+        find.textContaining('Manual pings, Discovery and Trace use no slots.'),
+        findsOneWidget);
     expect(find.textContaining('limit simultaneous flood traffic'),
         findsOneWidget);
     expect(find.textContaining('protect the mesh from excessive load'),

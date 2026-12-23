@@ -43,7 +43,7 @@ enum ExternalSessionMode {
 
   String get displayName => switch (this) {
         ExternalSessionMode.active => 'Active',
-        ExternalSessionMode.passive => 'Passive',
+        ExternalSessionMode.passive => 'Discovery',
         ExternalSessionMode.hybrid => 'Hybrid',
       };
 }
@@ -210,9 +210,8 @@ class ExternalCommandReason {
         ExternalCommandReasonCode.selectPowerLevelUnknownDevice =>
           'Select power level (unknown device)',
         ExternalCommandReasonCode.offlineMode => 'Offline Mode',
-        ExternalCommandReasonCode.passiveOnly => 'Passive only',
-        ExternalCommandReasonCode.zoneAtCapacity =>
-          'Zone is full, Passive only',
+        ExternalCommandReasonCode.passiveOnly => 'Auto flood unavailable',
+        ExternalCommandReasonCode.zoneAtCapacity => 'No auto slots',
         ExternalCommandReasonCode.floodTrafficOff => 'Flood Traffic Off',
         ExternalCommandReasonCode.coolingDown => 'Cooling down',
         ExternalCommandReasonCode.waitFiveSeconds =>

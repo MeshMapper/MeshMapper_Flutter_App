@@ -57,7 +57,7 @@ struct SettingsPage: View {
         }
 
         if settings.defaultStartMode != effectiveStartMode {
-          Text("Hybrid unavailable here; Start uses Passive")
+          Text("Hybrid unavailable here; Start uses Discovery")
             .foregroundStyle(WatchPalette.tertiary)
         }
 

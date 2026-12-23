@@ -527,10 +527,10 @@ Widget buildModesPage(BuildContext context) {
     accent: accent,
     children: [
       const GuideParagraph(
-          'Start with Passive Mode for general mapping. A zero-hop request reaches nearby repeaters directly, without forwarding. Flood messages are forwarded through the mesh.'),
+          'Start with Discovery Mode for general mapping. A zero-hop request reaches nearby repeaters directly, without forwarding. Flood messages are forwarded through the mesh.'),
       const GuideIconRow(
-        icon: Icons.hearing,
-        title: 'Passive Mode',
+        icon: Icons.radar,
+        title: 'Discovery Mode',
         text:
             'Sends a discovery request to nearby repeaters, which reply directly. It also listens for mesh traffic. This provides the best balance of broad mesh coverage and low airtime use.',
         color: accent,
@@ -558,7 +558,7 @@ Widget buildModesPage(BuildContext context) {
       ),
       const GuideCallout(
         text:
-            'Active Mode is disabled by default in MeshMapper. Regional administrators may disable flood traffic, which hides Hybrid and Active modes, to preserve airtime and reduce the load MeshMapper places on the mesh.',
+            'Active Mode is disabled by default in MeshMapper. Regional administrators may disable flood traffic, which hides Send Ping, Hybrid and Active, to preserve airtime and reduce the load MeshMapper places on the mesh.',
         icon: Icons.public,
         color: accent,
       ),
@@ -908,7 +908,7 @@ Widget buildResultsPage(BuildContext context) {
     ),
     (
       'DISC',
-      'a repeater responded to your discovery or trace request. Happens in Passive, Hybrid, and Trace modes.',
+      'a repeater responded to your discovery or trace request. Happens in Discovery, Hybrid, and Trace modes.',
       PingColors.coverageDisc
     ),
     (
@@ -928,7 +928,7 @@ Widget buildResultsPage(BuildContext context) {
     ),
     (
       'DROP',
-      'either no repeater was heard or no repeater responded to your discovery request. Happens in Active, Hybrid, and Passive modes.',
+      'either no repeater was heard or no repeater responded to your discovery request. Happens in Active, Hybrid, and Discovery modes.',
       PingColors.coverageDrop
     ),
   ];
@@ -1187,7 +1187,7 @@ Widget buildOnlineOfflinePage(BuildContext context) {
         icon: Icons.phone_android,
         title: 'Offline Mode',
         text:
-            'Coverage is saved locally on your phone instead of being uploaded. Only Passive and Trace modes are available. Use it when mobile data is poor, MeshMapper is undergoing maintenance, or you want to collect without uploading coverage to MeshMapper yet.',
+            'Coverage is saved locally on your phone instead of being uploaded. Only Discovery and Trace modes are available. Use it when mobile data is poor, MeshMapper is undergoing maintenance, or you want to collect without uploading coverage to MeshMapper yet.',
         color: Colors.blueGrey,
       ),
       GuideCallout(
@@ -1208,7 +1208,7 @@ Widget buildOnlineOfflinePage(BuildContext context) {
         children: [
           GuideCallout(
             text:
-                'Before Hybrid or Active sends flood traffic, MeshMapper checks out a regional airtime slot. These slots limit simultaneous flood traffic and protect the mesh from excessive load.',
+                'Before Hybrid or Active sends flood traffic, MeshMapper checks out a regional airtime slot. These slots limit simultaneous flood traffic and protect the mesh from excessive load. Manual pings, Discovery and Trace use no slots.',
             icon: Icons.air,
             color: accent,
           ),
@@ -1332,7 +1332,7 @@ Widget buildHelpPage(BuildContext context) {
       GuideBullet(
           'Set Antenna to Internal or External. Configure a CARpeater if one travels with you.'),
       GuideBullet(
-          'On the Map, start Passive Mode for general mapping. Tap the running mode again to stop.'),
+          'On the Map, start Discovery Mode for general mapping. Tap the running mode again to stop.'),
       GuideSectionLabel('Need help?'),
       GuideIconRow(
         icon: Icons.feedback_outlined,

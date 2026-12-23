@@ -922,7 +922,7 @@ extension MeshMapperActivityAttributes.ContentState {
 
   fileprivate var primaryMetricLabel: String {
     switch mode.lowercased() {
-    case "passive": return "DISC"
+    case "passive", "discovery": return "DISC"
     case "trace": return "TRACE"
     default: return "TX"
     }
@@ -930,7 +930,7 @@ extension MeshMapperActivityAttributes.ContentState {
 
   fileprivate var primaryMetricValue: Int {
     switch mode.lowercased() {
-    case "passive": return discoveryCount
+    case "passive", "discovery": return discoveryCount
     case "trace": return traceCount
     default: return txCount
     }
@@ -971,10 +971,9 @@ extension MeshMapperActivityAttributes.ContentState {
     case "waiting_for_gps": return "No GPS"
     case "paused_outside_zone": return "Paused"
     case "disconnected": return "Offline"
-    // Discovery is a zero-hop TX that stays allowed here, so the wrist says
-    // Passive, not "Blocked", matching the phone and the glance.
     case "listening_only": return "Listening only"
-    case "tx_blocked": return "Passive"
+    // Discovery and Trace can still send direct requests.
+    case "tx_blocked": return "No flood"
     case "stopping", "stopped": return "Stopped"
     case "starting": return "Starting"
     // The resting title is "<mode> mode"; on the narrow band show the bare
@@ -985,11 +984,11 @@ extension MeshMapperActivityAttributes.ContentState {
   }
 
   /// The app's own per-mode icon as an SF Symbol: swap arrows for Hybrid,
-  /// a paperplane for Active's send, an ear for Passive, a scope for Trace.
+  /// a paperplane for Active's send, an antenna for Discovery, a scope for Trace.
   fileprivate var modeSymbol: String {
     switch mode.lowercased() {
     case "hybrid": return "arrow.left.arrow.right"
-    case "passive": return "ear"
+    case "passive", "discovery": return "antenna.radiowaves.left.and.right"
     case "trace", "targeted": return "scope"
     default: return "paperplane.fill"
     }
@@ -1007,9 +1006,8 @@ extension MeshMapperActivityAttributes.ContentState {
     case "waiting_for_gps": return "location.slash.fill"
     case "paused_outside_zone": return "map.fill"
     case "disconnected": return "wifi.slash"
-    // Passive only: channel TX is blocked but discovery still works, so this
-    // reads as listen-only (the Passive mode's own ear), not a prohibition sign.
-    case "listening_only", "tx_blocked": return "ear"
+    case "listening_only": return "ear"
+    case "tx_blocked": return "antenna.radiowaves.left.and.right.slash"
     case "starting": return "hourglass"
     default: return "antenna.radiowaves.left.and.right"
     }

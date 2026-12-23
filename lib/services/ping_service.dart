@@ -300,17 +300,18 @@ class PingService {
 
   /// Callback to check if TX is allowed by API (zone capacity check)
   bool Function()? checkTxAllowed;
+  bool Function()? checkManualAllowed;
 
   String? Function()? getSessionId;
   Future<IssuedTag?> Function(String, CaptureTx)? reserveTag;
   Future<void> Function(String, int, String?)? finishTag;
-  final RadioPermit Function(bool discovery) radioPermit;
+  final RadioPermit Function(RadioAction action) radioPermit;
   String? _pendingSession;
 
-  RadioPermit _permit(bool discovery, int epoch, bool Function()? abort,
-      {bool manual = false}) {
+  RadioPermit _permit(RadioAction action, int epoch, bool Function()? abort) {
+    final manual = action == RadioAction.manualFlood;
     final automatic = _automaticEpoch;
-    final permit = radioPermit(discovery);
+    final permit = radioPermit(action);
     return permit.requiring(() =>
         !_disposed &&
         epoch == _sendEpoch &&
@@ -432,7 +433,7 @@ class PingService {
   /// Check if a ping is currently in progress
   bool get pingInProgress => _pingInProgress;
 
-  /// Check if Passive Mode is active (listen-only, no transmit)
+  /// Check if Discovery Mode is active (direct requests and RX)
   bool get isPassiveMode => _passiveModeEnabled;
 
   /// Check if Hybrid Mode is active (alternates discovery + TX)
@@ -726,8 +727,8 @@ class PingService {
       return PingValidation.notConnected;
     }
 
-    // Check if TX is allowed by API (zone capacity)
-    if (checkTxAllowed?.call() == false) {
+    // A single press needs Flood enabled but no automatic slot.
+    if (checkManualAllowed?.call() == false) {
       return PingValidation.txNotAllowed;
     }
 
@@ -940,10 +941,12 @@ class PingService {
     _txWindowCompletion = Completer<void>();
     final epoch = _sendEpoch;
     final dispatch = _TxDispatch();
-    final permit =
-        _permit(false, epoch, shouldAbortBeforeTransmit, manual: manual)
-            .requiring(() => !dispatch.cancelled)
-            .trackingSubmission(() => dispatch.submitted = true);
+    final permit = _permit(
+            manual ? RadioAction.manualFlood : RadioAction.autoFlood,
+            epoch,
+            shouldAbortBeforeTransmit)
+        .requiring(() => !dispatch.cancelled)
+        .trackingSubmission(() => dispatch.submitted = true);
     IssuedTag? reserved;
     final sessionId = getSessionId?.call();
 
@@ -1567,7 +1570,7 @@ class PingService {
   void _scheduleNextAutoPing({int? delayMs}) {
     if (_disposed || !_autoPingEnabled || _passiveModeEnabled) {
       debugLog(
-          '[ACTIVE MODE] Not scheduling next auto ping - auto mode not running or Passive Mode');
+          '[ACTIVE MODE] Not scheduling next auto ping - auto mode not running or Discovery Mode');
       return;
     }
 
@@ -1654,10 +1657,10 @@ class PingService {
     }
   }
 
-  /// Enable Active Mode (timer-based auto ping), Passive Mode (listen-only),
+  /// Enable Active Mode (timer-based auto ping), Discovery Mode (direct requests),
   /// Hybrid Mode, or Targeted Mode (zero-hop trace)
   /// Reference: startAutoPing() in wardrive.js
-  /// @param passiveMode - If true, only listens for RX (no TX pings) - this is Passive Mode
+  /// @param passiveMode - If true, schedule direct discovery requests without flooding.
   /// @param hybridMode - If true, alternates discovery + TX pings each interval
   /// @param targetedMode - If true, sends trace path to specific repeater
   /// @param targetRepeaterId - Repeater ID hex string (required when targetedMode=true)
@@ -1740,7 +1743,7 @@ class PingService {
     } else if (passiveMode) {
       // Passive Mode: send discovery requests instead of TX pings
       debugLog(
-          '[PASSIVE MODE] Passive Mode started - using discovery protocol');
+          '[PASSIVE MODE] Discovery Mode started - using discovery protocol');
       await _startDiscoveryMode(
         shouldAbortBeforeTransmit: shouldAbortBeforeTransmit,
       );
@@ -2144,7 +2147,8 @@ class PingService {
     }
 
     if (!_autoPingEnabled || (!_passiveModeEnabled && !_hybridModeEnabled)) {
-      debugLog('[DISC] Not in Passive/Hybrid Mode, skipping discovery request');
+      debugLog(
+          '[DISC] Not in Discovery/Hybrid Mode, skipping discovery request');
       return;
     }
 
@@ -2174,7 +2178,10 @@ class PingService {
     // Set when a held TX ping takes this leg instead (Hybrid).
     var handToTx = false;
     final epoch = _sendEpoch;
-    final permit = _permit(true, epoch, shouldAbortBeforeTransmit);
+    final permit = _permit(
+        _hybridModeEnabled ? RadioAction.autoFlood : RadioAction.direct,
+        epoch,
+        shouldAbortBeforeTransmit);
 
     try {
       // Request fresh GPS position before discovery (same rationale as TX auto-ping)
@@ -2596,7 +2603,7 @@ class PingService {
     }
 
     if (!_autoPingEnabled || !_passiveModeEnabled) {
-      debugLog('[DISC] Not in Passive Mode, not scheduling next discovery');
+      debugLog('[DISC] Not in Discovery Mode, not scheduling next discovery');
       return;
     }
 
@@ -2772,7 +2779,8 @@ class PingService {
     // that bowed out. The finally needs that distinction.
     var armedWindow = false;
     final epoch = _sendEpoch;
-    final permit = _permit(false, epoch, shouldAbortBeforeTransmit);
+    final permit =
+        _permit(RadioAction.direct, epoch, shouldAbortBeforeTransmit);
 
     try {
       // Request a fresh GPS position before the trace (same rationale as TX
@@ -3178,7 +3186,7 @@ extension PingValidationExtension on PingValidation {
       case PingValidation.manualCooldownActive:
         return 'Wait 15 seconds between manual pings';
       case PingValidation.txNotAllowed:
-        return 'Zone at TX capacity (Passive Only)';
+        return 'No flood slots available';
       case PingValidation.airborne:
         return 'Wardriving from an aircraft is not allowed';
       case PingValidation.recentlyCovered:

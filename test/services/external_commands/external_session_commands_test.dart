@@ -106,7 +106,7 @@ void main() {
       );
     });
 
-    test('Siri defaults an unqualified Start to Passive', () {
+    test('Siri defaults an unqualified Start to Discovery', () {
       final admission = resolve(command(mode: null));
 
       expect(admission.disposition, ExternalCommandDisposition.admitted);
@@ -125,7 +125,7 @@ void main() {
       expect(trace.reason?.compactText, 'Unsupported start mode');
     });
 
-    test('voice refusal expands Passive Only with mode and next step', () {
+    test('voice refusal expands Discovery Only with mode and next step', () {
       final requested = command(mode: 'hybrid');
       final completion = externalCommandCompletionForVoice(
         command: requested,
@@ -140,7 +140,7 @@ void main() {
 
       expect(
         completion.message?.compactText,
-        "Hybrid mode isn't available in this region. Start Passive mode instead.",
+        "Hybrid mode isn't available in this region. Start Discovery mode instead.",
       );
       expect(completion.sessionId, 'session-1');
       expect(completion.mode, ExternalSessionMode.hybrid);
@@ -176,13 +176,13 @@ void main() {
         ExternalCommandReason.selectPowerLevelUnknownDevice:
             'Select a power level in MeshMapper, then try again.',
         ExternalCommandReason.offlineMode:
-            "Active mode isn't available in Offline Mode. Start Passive mode instead.",
+            "Active mode isn't available in Offline Mode. Start Discovery mode instead.",
         ExternalCommandReason.passiveOnly:
-            "Active mode isn't available in this region. Start Passive mode instead.",
+            "Active mode isn't available in this region. Start Discovery mode instead.",
         ExternalCommandReason.zoneAtCapacity:
-            "Active mode isn't available in this region. Start Passive mode instead.",
+            "Active mode isn't available in this region. Start Discovery mode instead.",
         ExternalCommandReason.floodTrafficOff:
-            'Active mode requires Flood Traffic. Enable it or start Passive mode.',
+            'Active mode requires Flood Traffic. Enable it or start Discovery mode.',
         ExternalCommandReason.pingInProgress:
             'A ping is already in progress. Try again when it finishes.',
         ExternalCommandReason.listeningForPingResponse:
@@ -230,7 +230,7 @@ void main() {
         success: true,
         disposition: ExternalCommandDisposition.admitted,
         message: ExternalCommandReason.other(
-          'MeshMapper started in Passive mode.',
+          'MeshMapper started in Discovery mode.',
         ),
       );
 
@@ -426,7 +426,7 @@ void main() {
         isSessionStopping: false,
         currentMode: 'passive',
         currentSessionId: 'session-a',
-        currentModeLabel: 'Passive',
+        currentModeLabel: 'Discovery',
         now: now,
       );
 
@@ -446,7 +446,7 @@ void main() {
         isSessionStopping: false,
         currentMode: 'passive',
         currentSessionId: 'session-a',
-        currentModeLabel: 'Passive',
+        currentModeLabel: 'Discovery',
         now: now,
       );
 
@@ -461,7 +461,7 @@ void main() {
         isSessionStopping: false,
         currentMode: 'passive',
         currentSessionId: 'session-a',
-        currentModeLabel: 'Passive',
+        currentModeLabel: 'Discovery',
         now: now,
       );
 

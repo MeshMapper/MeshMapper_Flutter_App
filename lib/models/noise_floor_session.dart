@@ -181,7 +181,7 @@ class NoiseFloorSession extends HiveObject {
         'active' => 'Active Mode',
         'hybrid' => 'Hybrid Mode',
         'targeted' => 'Trace Mode',
-        _ => 'Passive Mode',
+        _ => 'Discovery Mode',
       };
 
   /// Formatted duration string (M:SS or H:MM:SS for long sessions)

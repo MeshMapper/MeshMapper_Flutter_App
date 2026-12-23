@@ -78,6 +78,9 @@ class DriveDeadline {
       elapsedMs < _recoverUntil!;
 }
 
+/// Only automatic flooding needs a slot. Manual floods still need Flood on.
+enum RadioAction { direct, manualFlood, autoFlood }
+
 /// Carries the original drive and driver intent through async write queues.
 /// The permit is scoped to a single mapping command. Contact restoration,
 /// receive operations and local companion configuration remain available.

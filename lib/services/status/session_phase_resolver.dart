@@ -158,10 +158,10 @@ ResolvedPhase resolveSessionPhase({
       ),
     // Intentional Passive still permits zero-hop discovery.
     SessionActivity.txBlocked => (
-        'Passive only',
+        'Auto flood unavailable',
         isOfflineMode
-            ? 'Only Passive mode works in Offline Mode'
-            : 'Only Passive mode works in this zone'
+            ? 'Discovery and Trace are available offline'
+            : 'Discovery and Trace are available in this zone'
       ),
     SessionActivity.sending => ('Sending ping', null),
     SessionActivity.listeningDiscovery => ('Listening', 'Waiting for replies'),

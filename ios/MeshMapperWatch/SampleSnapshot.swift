@@ -134,7 +134,7 @@ enum SampleSnapshot {
         isSessionActive: false,
         manualPingApplicable: false,
         manualCooldownEndsAtMs: nil,
-        blockedReason: "Passive only"
+        blockedReason: "Flood unavailable"
       )
     case "cooldown":
       // The one unavailability the phone reports with no `blockedReason`.
@@ -153,7 +153,7 @@ enum SampleSnapshot {
         isSessionActive: true,
         manualPingApplicable: false,
         manualCooldownEndsAtMs: nil,
-        blockedReason: "Passive only"
+        blockedReason: "Flood unavailable"
       )
     case "txActive":
       sampleControls = WatchControls(
@@ -244,7 +244,7 @@ enum SampleSnapshot {
       sessionId: "sample",
       // Ping can own the active-session slot only during Passive monitoring;
       // Active and Hybrid are TX modes and keep Stop reachable instead.
-      mode: sampleControlState == "txActive" ? "Hybrid" : "Passive",
+      mode: sampleControlState == "txActive" ? "Hybrid" : "Discovery",
       phase: samplePhase.name,
       phaseTitle: samplePhase.title,
       phaseDetail: "Waiting for echoes",

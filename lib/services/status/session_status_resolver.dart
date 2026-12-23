@@ -56,7 +56,8 @@ SessionStatus resolveSessionStatus({
     isConnected: isConnected,
     isPendingDisable: isPendingDisable,
     isGpsLocked: isGpsLocked,
-    autoMode: autoMode,
+    requiresSlot:
+        isSessionActive && !isManualSession && autoMode.needsFloodSlot,
     txAllowed: txAllowed,
   );
   if (sessionWide != null) {
@@ -334,7 +335,7 @@ StatusLane _autoLane(AutoMode mode) => switch (mode) {
   required bool isConnected,
   required bool isPendingDisable,
   required bool isGpsLocked,
-  required AutoMode autoMode,
+  required bool requiresSlot,
   bool listeningOnly = false,
   required bool txAllowed,
 }) {
@@ -367,10 +368,7 @@ StatusLane _autoLane(AutoMode mode) => switch (mode) {
   if (!isGpsLocked) {
     return (activity: SessionActivity.waitingForGps, deadline: null);
   }
-  if ((autoMode == AutoMode.active ||
-          autoMode == AutoMode.hybrid ||
-          autoMode == AutoMode.targeted) &&
-      !txAllowed) {
+  if (requiresSlot && !txAllowed) {
     return (activity: SessionActivity.txBlocked, deadline: null);
   }
   return null;

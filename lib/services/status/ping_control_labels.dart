@@ -216,8 +216,7 @@ StatusDeadline? _manualCooldown(SessionStatus s) =>
 /// windows directly rather than the manual lane's held activity, so they still
 /// appear while the session is stopping, when that lane is held by the stop.
 String portraitSendPingLabel(SessionStatus s, PingRenderFacts f) {
-  if (f.txBlockedByOffline) return 'Passive only';
-  if (f.txNotAllowed) return 'Passive only';
+  if (f.txBlockedByOffline) return 'Flood unavailable';
   // An auto TX mode greys Send Ping to its resting word; the window on it then
   // belongs to that mode, not to a manual tap.
   if (f.isTxModeRunning) return 'Send Ping';
@@ -237,8 +236,7 @@ String portraitSendPingLabel(SessionStatus s, PingRenderFacts f) {
 
 /// Active / Hybrid, portrait.
 String portraitActiveModeLabel(SessionStatus s, PingRenderFacts f) {
-  if (f.txBlockedByOffline) return 'Passive only';
-  if (f.txNotAllowed) return 'Passive only';
+  if (f.txBlockedByOffline || f.txNotAllowed) return 'Auto flood unavailable';
   final mode = f.hybridEnabled ? 'Hybrid Mode' : 'Active Mode';
   // This button is the stop indicator for its OWN mode, and it counts down
   // whichever window is still closing (the auto echo first, then a discovery
@@ -286,19 +284,19 @@ String portraitPassiveModeLabel(SessionStatus s, PingRenderFacts f) {
       SessionActivity.waitingDiscovery => 'Next disc ${_sec(v)}s',
       SessionActivity.deferred => 'Deferred ${_sec(v)}s',
       SessionActivity.skipped => 'Skipped ${_sec(v)}s',
-      _ => 'Passive Mode',
+      _ => 'Discovery Mode',
     };
   }
   // A TX mode, or another mode's stop, greys it to the mode word. Its own stop
   // is the first branch above, so this one only catches stops it does not own.
-  if (f.isTxModeRunning || f.isPendingDisable) return 'Passive Mode';
+  if (f.isTxModeRunning || f.isPendingDisable) return 'Discovery Mode';
   // Idle: it borrows the RX window and the shared cooldown; a manual cooldown
   // holding it shows the mode word (the shared helper is null there).
   final rx = _rxWindow(s);
   if (rx != null) return 'Cooldown ${rx.remainingSec}s';
   final shared = _sharedCooldown(s);
   if (shared != null) return 'Cooldown ${shared.remainingSec}s';
-  return 'Passive Mode';
+  return 'Discovery Mode';
 }
 
 // ---------------------------------------------------------------------------

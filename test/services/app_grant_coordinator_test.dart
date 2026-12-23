@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:clock/clock.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride, defaultTargetPlatform;
 import 'package:flutter/material.dart';
@@ -22,6 +23,7 @@ import 'package:mesh_mapper/screens/settings_screen.dart';
 import 'package:mesh_mapper/services/api_queue_service.dart';
 import 'package:mesh_mapper/services/api_service.dart';
 import 'package:mesh_mapper/services/app_auth/auth_store.dart';
+import 'package:mesh_mapper/services/app_auth/drive_deadline.dart';
 import 'package:mesh_mapper/services/app_auth/enrollment_client.dart';
 import 'package:mesh_mapper/services/app_auth/grant_coordinator.dart';
 import 'package:mesh_mapper/services/app_auth/live_queue_transfers.dart';
@@ -170,7 +172,8 @@ void main() {
         input['provider'] == 'android_key_attestation' &&
         ['enroll', 'rotate'].contains(input['purpose']);
     expect(request.headers['X-MM-Explain-Verification'], explains ? '1' : null);
-    if (input['purpose'] == 'portal_consent' && request.url.path == '/app-auth/enroll') {
+    if (input['purpose'] == 'portal_consent' &&
+        request.url.path == '/app-auth/enroll') {
       fallbackReports.add(fallback);
     } else {
       expect(fallback, isNull);
@@ -659,7 +662,8 @@ void main() {
     await Future.wait([callback(), callback()]);
     expect(exchanges.length, 2);
     expect(exchanges.last['purpose'], 'portal_consent');
-    final ref = authDigest(utf8.encode('portal-fallback:${exchanges.first['challenge_id']}'));
+    final ref = authDigest(
+        utf8.encode('portal-fallback:${exchanges.first['challenge_id']}'));
     expect(fallbackReports, ['check.$ref']);
     expect(exchanges.last['consent_code'], b(14, 32));
     expect(PkcePair.challengeFor(exchanges.last['code_verifier']),
@@ -3313,6 +3317,156 @@ void main() {
     queue.dispose();
   });
 
+  test('direct drives can discover and trace until expiry without a flood slot',
+      () async {
+    var ms = 0;
+    var flood = false;
+    var manual = true;
+    final radio = 'fe' * 32;
+    final gateway =
+        MappingAuthorization(() => coordinator, send: (_, leg, body, op) async {
+      if (leg == 'auth') expect(body['flood_slot'], flood);
+      return http.Response(
+          jsonEncode({
+            'success': true,
+            'session_id': 'ZZZ-20261217-0003',
+            'zone': {'code': 'ZZZ'},
+            'rx_allowed': true,
+            'direct_allowed': true,
+            'tx_allowed': flood,
+            'manual_allowed': manual,
+            'flood_disabled': !manual,
+            'expires_at': time + 300,
+            if (manual && leg == 'auth') ...block(1),
+            if (body['action'] == 'refill') ...block(65),
+          }),
+          200,
+          headers: {
+            'date': HttpDate.format(
+                DateTime.fromMillisecondsSinceEpoch(time * 1000, isUtc: true))
+          });
+    });
+    final api = ApiService(
+        installation: gateway,
+        elapsed: () => ms,
+        reservations:
+            TagReservations(load: (_) async => null, save: (_, __) async {}));
+    addTearDown(api.dispose);
+    Future<void> admit() async {
+      await api.requestAuth(
+          reason: 'connect',
+          publicKey: radio,
+          lat: 0,
+          lon: 0,
+          floodSlot: flood);
+    }
+
+    await admit();
+    expect(api.listeningOnly, false);
+    expect(api.permit(radio).allowed(), false);
+    final tap = api.permit(radio, action: RadioAction.manualFlood);
+    expect(tap.allowed(), true);
+    expect(api.tagsAvailable, true);
+    final id = api.sessionId!;
+    for (var i = 1; i <= 56; i++) {
+      expect((await api.reserveTag(id, capture))?.counter, i);
+      await api.reservations.finish(id, i, (_, __) async {});
+    }
+    await api.fallbackRefill();
+    expect(api.reservations.issued, 128);
+    expect(api.txAllowed, false);
+    final direct = api.permit(radio, action: RadioAction.direct);
+    expect(direct.allowed(), true);
+    expect(api.permit('ff' * 32, action: RadioAction.direct).allowed(), false);
+    await api.sendHeartbeat(lat: 0, lon: 0);
+    expect(direct.allowed(), true, reason: 'same-second direct heartbeat');
+    expect(tap.allowed(), true);
+    manual = false;
+    await admit();
+    expect(tap.allowed(), false);
+    expect(api.permit(radio, action: RadioAction.manualFlood).allowed(), false);
+    expect(api.permit(radio, action: RadioAction.direct).allowed(), true);
+    manual = true;
+    flood = true;
+    await admit();
+    final channel = api.permit(radio);
+    expect(channel.allowed(), true);
+    expect(direct.allowed(), false);
+    flood = false;
+    await admit();
+    expect(channel.allowed(), false);
+    expect(api.permit(radio).allowed(), false);
+    api.currentAutoMode = () => 'hybrid';
+    expect(api.listeningOnly, true,
+        reason: 'a running flood mode lost its slot');
+    api.currentAutoMode = () => 'trace';
+    expect(api.listeningOnly, false);
+    final trace = api.permit(radio, action: RadioAction.direct);
+    expect(trace.allowed(), true);
+    ms = 300000;
+    expect(trace.allowed(), false);
+    expect(api.listeningOnly, true);
+  });
+
+  test('an idle phone returns its flood slot after Retry-After', () async {
+    var ms = 0;
+    var attempts = 0;
+    final gateway =
+        MappingAuthorization(() => coordinator, send: (_, leg, body, op) async {
+      if (leg != 'auth') {
+        return http.Response('', 429, headers: {'retry-after': '90'});
+      }
+      return http.Response(
+          jsonEncode({
+            'success': true,
+            'session_id': 'ZZZ-20261217-0003',
+            'zone': {'code': 'ZZZ'},
+            'rx_allowed': true,
+            'direct_allowed': true,
+            'tx_allowed': true,
+            'expires_at': time + 300,
+          }),
+          200,
+          headers: {
+            'date': HttpDate.format(
+                DateTime.fromMillisecondsSinceEpoch(time * 1000, isUtc: true))
+          });
+    });
+    final api = ApiService(
+        installation: gateway,
+        elapsed: () => ms,
+        reservations:
+            TagReservations(load: (_) async => null, save: (_, __) async {}));
+    try {
+      await api.requestAuth(
+          reason: 'connect',
+          publicKey: 'fe' * 32,
+          lat: 0,
+          lon: 0,
+          floodSlot: true);
+      await api.sendHeartbeat(lat: 0, lon: 0);
+      final hold = api.wardriveBackoff!;
+      expect(hold, greaterThanOrEqualTo(const Duration(seconds: 90)));
+      api.isSessionIdle = () => true;
+      api.onSessionExpiredRecovery = () async {
+        attempts++;
+        return SessionRecoveryResult.superseded;
+      };
+      fakeAsync((async) {
+        api.enableHeartbeat();
+        api.deferFloodSlotReturn();
+        ms = hold.inMilliseconds - 1000;
+        async.elapse(Duration(milliseconds: ms));
+        expect(attempts, 0);
+        ms = hold.inMilliseconds;
+        async.elapse(const Duration(seconds: 1));
+        expect(attempts, 1);
+      });
+    } finally {
+      api.dispose();
+    }
+  });
+
   test('late heartbeat cannot revive an expired or replaced grant', () async {
     var ms = 0;
     final pending = Completer<http.Response>();
@@ -4901,8 +5055,7 @@ void main() {
     expect(exchanges, isEmpty);
   });
 
-  testWidgets(
-      'Account & Access has separate routes for signed-out users',
+  testWidgets('Account & Access has separate routes for signed-out users',
       (tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 1100));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -4925,8 +5078,8 @@ void main() {
     expect(find.descendant(of: access, matching: endpoints), findsNothing);
     expect(tester.getTopLeft(endpoints).dy,
         lessThan(tester.getTopLeft(account).dy));
-    expect(tester.getTopLeft(account).dy,
-        lessThan(tester.getTopLeft(status).dy));
+    expect(
+        tester.getTopLeft(account).dy, lessThan(tester.getTopLeft(status).dy));
     expect(tester.getTopLeft(status).dy, lessThan(tester.getTopLeft(about).dy));
     expect(find.text('Developer Tools'), findsNothing);
     final android = defaultTargetPlatform == TargetPlatform.android;
@@ -4958,8 +5111,9 @@ void main() {
     expect(find.text('Sign in to MyMeshMapper'), findsOneWidget);
     expect(find.text('Upload access'), findsNothing);
     expect(status, findsNothing);
-  }, variant: const TargetPlatformVariant(
-      {TargetPlatform.android, TargetPlatform.iOS}));
+  },
+      variant: const TargetPlatformVariant(
+          {TargetPlatform.android, TargetPlatform.iOS}));
 
   testWidgets('account return hides an unchecked cached name in Settings',
       (tester) async {
@@ -5003,7 +5157,8 @@ void main() {
     expect(find.textContaining('Tap to sign in again'), findsOneWidget);
   });
 
-  testWidgets('account return shows a block alert after leaving Installation Status',
+  testWidgets(
+      'account return shows a block alert after leaving Installation Status',
       (tester) async {
     final response = Completer<http.Response>();
     final app = (await tester.runAsync(() async {
@@ -5030,7 +5185,8 @@ void main() {
     expect(find.byType(SnackBar), findsOneWidget);
   });
 
-  testWidgets('account return: Installation Status checks even with a cached grant',
+  testWidgets(
+      'account return: Installation Status checks even with a cached grant',
       (tester) async {
     final app = (await tester.runAsync(() async {
       await portal.logout();
@@ -7520,7 +7676,8 @@ void main() {
         return provider((_, __, ___, ____) async => fail('no drive'));
       }))!;
       await tester.pumpWidget(ChangeNotifierProvider.value(
-          value: app, child: const MaterialApp(home: InstallationStatusPage())));
+          value: app,
+          child: const MaterialApp(home: InstallationStatusPage())));
       await tester.pumpAndSettle();
       expect(find.textContaining(entry.value), findsOneWidget);
       expect(find.textContaining(entry.key), findsNothing);
@@ -7531,7 +7688,8 @@ void main() {
 
   test('older replies cannot inherit another check’s explanation', () async {
     FlutterSecureStorage.setMockInitialValues({
-      'verification_detail_${store.server.name}': 'check.other:bootloader_unlocked',
+      'verification_detail_${store.server.name}':
+          'check.other:bootloader_unlocked',
     });
     await unsupported();
     await restart();

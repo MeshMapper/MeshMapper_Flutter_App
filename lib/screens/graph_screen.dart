@@ -60,7 +60,7 @@ class GraphScreen extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               Text(
-                'Enable Active or Passive Mode to start recording session data.',
+                'Enable Active or Discovery Mode to start recording session data.',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -249,7 +249,7 @@ class _SessionCard extends StatelessWidget {
         'active' => Icons.send,
         'hybrid' => Icons.swap_horiz,
         'targeted' => Icons.track_changes,
-        _ => Icons.hearing,
+        _ => Icons.radar,
       };
 
   String _formatDateTime(DateTime dt) {
@@ -391,7 +391,12 @@ class _FullScreenGraphPageState extends State<_FullScreenGraphPage> {
               child: Row(
                 children: [
                   Icon(
-                    _session.mode == 'active' ? Icons.send : Icons.hearing,
+                    switch (_session.mode) {
+                      'active' => Icons.send,
+                      'hybrid' => Icons.swap_horiz,
+                      'targeted' => Icons.track_changes,
+                      _ => Icons.radar,
+                    },
                     size: 20,
                     color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),

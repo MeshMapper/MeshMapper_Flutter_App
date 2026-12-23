@@ -11,8 +11,8 @@ enum MeshMapperSessionMode: String, AppEnum {
   )
   static var caseDisplayRepresentations: [Self: DisplayRepresentation] = [
     .passive: DisplayRepresentation(
-      title: "Passive",
-      synonyms: ["Passive Discovery", "Listen Only", "Receive Only"]
+      title: "Discovery",
+      synonyms: ["Passive", "Passive Discovery"]
     ),
     .active: DisplayRepresentation(
       title: "Active",
@@ -25,6 +25,6 @@ enum MeshMapperSessionMode: String, AppEnum {
   ]
 
   var displayName: String {
-    self == .passive ? "Passive" : rawValue.capitalized
+    self == .passive ? "Discovery" : rawValue.capitalized
   }
 }

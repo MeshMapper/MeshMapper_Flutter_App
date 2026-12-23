@@ -326,7 +326,7 @@ class WardrivingSettingsPage extends StatelessWidget {
               subtitle: appState.floodDisabled
                   ? const Text(
                       'Set by Regional Admin. Flood traffic is turned off here, so '
-                      'Active and Hybrid modes are unavailable. Passive and Trace '
+                      'manual pings, Active and Hybrid are unavailable. Discovery and Trace '
                       'still work.',
                       style: TextStyle(color: Colors.blue),
                     )
@@ -366,7 +366,7 @@ class WardrivingSettingsPage extends StatelessWidget {
                       'Set by Regional Admin — hybrid uses 50% fewer flood packets, improving mesh health.',
                       style: TextStyle(color: Colors.amber),
                     )
-                  : const Text('Combines Active and Passive modes'),
+                  : const Text('Combines Active and Discovery modes'),
               value: appState.enforceHybrid ? true : prefs.hybridModeEnabled,
               onChanged: (isAutoMode || appState.enforceHybrid)
                   ? null
@@ -805,7 +805,7 @@ class WardrivingSettingsPage extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'In Passive and Hybrid, after each discovery MeshMapper can ask the repeaters it found which scopes they carry, and adds the answers to the map.',
+                'In Discovery and Hybrid modes, MeshMapper can ask nearby repeaters which scopes they carry and add the answers to the map.',
                 style: TextStyle(fontSize: 14),
               ),
               SizedBox(height: 12),

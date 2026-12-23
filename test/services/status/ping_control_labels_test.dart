@@ -279,13 +279,20 @@ void main() {
   group('Send Ping', () {
     test('resting', () => expect(portraitSendPingLabel(facts()), 'Send Ping'));
 
-    test('offline reads as Passive only', () {
+    test('offline reads as Flood unavailable', () {
       expect(portraitSendPingLabel(facts(txBlockedByOffline: true)),
-          'Passive only');
+          'Flood unavailable');
     });
 
-    test('a full zone reads as Passive only', () {
-      expect(portraitSendPingLabel(facts(txNotAllowed: true)), 'Passive only');
+    test('a full zone still shows manual sends and their cooldown', () {
+      expect(portraitSendPingLabel(facts(txNotAllowed: true)), 'Send Ping');
+      expect(
+          portraitSendPingLabel(facts(txNotAllowed: true, isPingSending: true)),
+          'Sending...');
+      expect(
+          portraitSendPingLabel(
+              facts(txNotAllowed: true, manualCooldownActive: true)),
+          'Cooldown 9s');
     });
 
     test('an auto TX mode greys it to the resting word', () {
@@ -318,11 +325,11 @@ void main() {
           portraitActiveModeLabel(facts(hybridEnabled: true)), 'Hybrid Mode');
     });
 
-    test('offline and full-zone both read as Passive only', () {
+    test('offline and full-zone both read as Auto flood unavailable', () {
       expect(portraitActiveModeLabel(facts(txBlockedByOffline: true)),
-          'Passive only');
-      expect(
-          portraitActiveModeLabel(facts(txNotAllowed: true)), 'Passive only');
+          'Auto flood unavailable');
+      expect(portraitActiveModeLabel(facts(txNotAllowed: true)),
+          'Auto flood unavailable');
     });
 
     test('stopping, with and without a window to wait out', () {
@@ -410,9 +417,9 @@ void main() {
     });
   });
 
-  group('Passive', () {
+  group('Discovery', () {
     test('resting', () {
-      expect(portraitPassiveModeLabel(facts()), 'Passive Mode');
+      expect(portraitPassiveModeLabel(facts()), 'Discovery Mode');
     });
 
     test('listening for discovery responses', () {
@@ -443,20 +450,20 @@ void main() {
 
     test('running before the first discovery shows the mode word', () {
       expect(portraitPassiveModeLabel(facts(isPassiveModeRunning: true)),
-          'Passive Mode');
+          'Discovery Mode');
     });
 
     test('a TX mode or a stop greys it to the mode word', () {
       expect(portraitPassiveModeLabel(facts(isTxModeRunning: true)),
-          'Passive Mode');
+          'Discovery Mode');
       expect(portraitPassiveModeLabel(facts(isPendingDisable: true)),
-          'Passive Mode');
+          'Discovery Mode');
       // Even with a countdown running, which is what makes it a mode word and
       // not a cooldown.
       expect(
           portraitPassiveModeLabel(
               facts(isTxModeRunning: true, cooldownActive: true)),
-          'Passive Mode');
+          'Discovery Mode');
     });
 
     test('idle, it borrows the two cooldowns', () {
@@ -702,7 +709,7 @@ void main() {
           landscapeActiveModeCountdown(skipped));
     });
 
-    test('Passive never shows the shared cooldown, unlike portrait', () {
+    test('Discovery never shows the shared cooldown, unlike portrait', () {
       expect(
           landscapePassiveModeCountdown(facts(cooldownActive: true)), isNull);
       expect(
@@ -870,7 +877,7 @@ void main() {
       expect(labels.isTraceStopping(s, f), isFalse);
     });
 
-    test('a Passive stop reads Stopping on Passive, not on Active', () {
+    test('a Discovery stop reads Stopping on Discovery, not on Active', () {
       // The reported repro: a manual ping is listening for echoes, so the
       // Passive stop is parked behind it and the window it counts down is the
       // manual one.
@@ -896,11 +903,11 @@ void main() {
           'Stopping...');
     });
 
-    test('an Active stop still reads Stopping on Active, not on Passive', () {
+    test('an Active stop still reads Stopping on Active, not on Discovery', () {
       final k = facts(
           isPendingDisable: true, isTxModeRunning: true, rxWindowActive: true);
       expect(portraitActiveModeLabel(k), 'Stopping 4s');
-      expect(portraitPassiveModeLabel(k), 'Passive Mode');
+      expect(portraitPassiveModeLabel(k), 'Discovery Mode');
     });
 
     test('a Trace stop reads Stopping in the Trace section only', () {
@@ -910,7 +917,7 @@ void main() {
           discoveryWindowActive: true);
       expect(traceSectionLabel(k, isStarting: false), 'Stopping 6s');
       expect(portraitActiveModeLabel(k), isNot(startsWith('Stopping')));
-      expect(portraitPassiveModeLabel(k), 'Passive Mode');
+      expect(portraitPassiveModeLabel(k), 'Discovery Mode');
     });
 
     test('compact moves the word with it', () {
