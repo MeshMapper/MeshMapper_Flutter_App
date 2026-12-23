@@ -830,9 +830,6 @@ class MeshCoreConnection {
         info.pathHashMode! > 2) {
       return 'Radio settings could not be verified. Reconnect to send mapping pings.';
     }
-    if ((fixtureCodec ?? MappingCodec.active) == null) {
-      return 'Mapping pings are not enabled in this build.';
-    }
     return null;
   }
 

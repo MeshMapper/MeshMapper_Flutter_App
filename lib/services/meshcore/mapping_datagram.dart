@@ -5,7 +5,6 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:pointycastle/export.dart' show AESEngine, KeyParameter;
 
-import '../../utils/constants.dart';
 import 'protocol_constants.dart';
 
 /// An immutable, complete group payload shared by the raw send and echo tracker.
@@ -42,20 +41,14 @@ class MappingCodec {
   const MappingCodec._(this._id);
   final int _id;
 
-  // Provisional MeshCore type (PR #4166). Build.sh stamps both beta and Dev
-  // with an epoch. Never opt an unstamped release or stable version into TX.
+  // Provisional MeshCore type (PR #4166). The server controls TX rollout.
   static const appId = 0x01D0;
-  static const _beta = MappingCodec._(appId);
-  static const _version = String.fromEnvironment('APP_VERSION');
-  static final MappingCodec? active =
-      (_version.isEmpty ? kDebugMode : AppConstants.isDevelopmentBuild)
-          ? _beta
-          : null;
+  static const active = MappingCodec._(appId);
 
   @visibleForTesting
   static MappingCodec get fixture {
     if (!kDebugMode) throw UnsupportedError('Debug fixtures only');
-    return _beta;
+    return active;
   }
 
   static final _key = Uint8List.fromList(sha256

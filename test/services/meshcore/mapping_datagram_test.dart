@@ -39,14 +39,16 @@ void main() {
     ),
   ];
 
-  test('beta and Dev use the same data type, stable TX stays off', () {
+  test('every build uses the same mapping codec on both servers', () {
     addTearDown(ServerConfig.resetForTest);
-    const version = String.fromEnvironment('APP_VERSION');
-    final eligible = version.isEmpty || RegExp(r'^APP-[0-9]+$').hasMatch(version);
     expect(MappingCodec.appId, 0x01D0);
     for (final site in ServerEnvironment.values) {
       ServerConfig.use(site);
-      expect(MappingCodec.active, eligible ? same(codec) : isNull);
+      final frame = MappingCodec.active
+          .encode(cases.first.$1, timestamp)
+          .command(hopBytes: 1, scopeKey: null);
+      expect(frame.map((b) => b.toRadixString(16).padLeft(2, '0')).join(),
+          cases.first.$4);
     }
   });
 

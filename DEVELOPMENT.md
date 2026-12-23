@@ -3188,12 +3188,12 @@ broadcasts. The two-byte MAC is the start of HMAC-SHA256 over the
 AES-128-ECB ciphertext using the group key extended with 16 zero bytes.
 It validates framing. Only the server can attribute a ping to a drive.
 
-Beta and Dev use provisional MeshCore type [0x01D0](https://github.com/meshcore-dev/MeshCore/pull/4166)
+All builds use provisional MeshCore type [0x01D0](https://github.com/meshcore-dev/MeshCore/pull/4166)
 (`D0 01` on air) on both sites. Both Subscribers can report the same frames.
-Each site validates its own sessions. Build.sh uses `APP-<epoch>` for both
-lanes. Unstamped debug builds can also test this format. Stable builds
-keep mapping TX disabled pending allocation. If the ID changes, update
-Server, Subscriber and app and regenerate scoped and unscoped vectors.
+Each site validates its own sessions and controls TX through its rollout
+allowlist and live grants. The app applies the same checks to stable, beta
+and Dev builds. If the ID changes, update Server, Subscriber and app and
+regenerate scoped and unscoped vectors.
 Before a pilot, verify repeater echoes, legacy bystander queues, occupied
 channel tables and observer reports on real hardware. Keep client repeat
 disabled for mapping until a bench test rules out a second broadcast.

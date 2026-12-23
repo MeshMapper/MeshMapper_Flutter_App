@@ -61,8 +61,7 @@ class PacketValidator {
       // VALIDATION 2: Check packet type
       if (metadata.isMappingFlood) {
         return (_codec ?? MappingCodec.active)
-                    ?.accepts(metadata.encryptedPayload) ==
-                true
+                .accepts(metadata.encryptedPayload)
             ? ValidationResult.success()
             : ValidationResult.failed('invalid mapping datagram');
       }
