@@ -135,10 +135,10 @@ class RepeaterInfo {
 class PingStats {
   final int txCount;
   final int rxCount;
-  final int discCount; // Discovery count (Passive Mode)
+  final int discCount; // Discovery count
   final int traceCount; // Trace count (Targeted Mode)
 
-  /// Scope requests a repeater answered with its scope list (Passive/Hybrid
+  /// Scope requests a repeater answered with its scope list (Discovery/Hybrid
   /// scope discovery), one per answering repeater, counted whether or not the
   /// hourly cap let the answer upload. Lives here, not on the scope log, so
   /// it resets with TX/DISC/Trace (`PingService.resetStats`, a new

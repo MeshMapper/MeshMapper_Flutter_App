@@ -133,7 +133,7 @@ class AutoPingTimer extends CountdownTimerService {
 /// Reference: wardrive.js state.rxListeningEndTime
 class RxWindowTimer extends CountdownTimerService {}
 
-/// Specialized countdown timer for discovery listening window (Passive Mode)
+/// Specialized countdown timer for discovery listening window
 class DiscoveryWindowTimer extends CountdownTimerService {}
 
 /// Specialized countdown timer for manual ping cooldown (15 seconds)

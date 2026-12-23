@@ -26,7 +26,7 @@ enum MeshMapperWatchWire {
   /// the overlay is fed direct repeaters only.
   ///
   /// Additive optional fields stay on v2: this decoder defaults an older
-  /// phone's missing mode list to Passive and missing Ping applicability to
+  /// phone's missing mode list to Discovery and missing Ping applicability to
   /// false, while an older phone safely ignores a command's new mode field.
   /// Rejecting that pair would add no protection.
   static let version = 2
@@ -317,7 +317,7 @@ struct WatchSnapshot: Codable, Hashable {
     traceCount = try values.decode(Int.self, forKey: .traceCount)
     queueSize = try values.decode(Int.self, forKey: .queueSize)
     pingColor = try values.decodeIfPresent(WatchColor.self, forKey: .pingColor)
-    // Additive v2 field: an older phone omits it, and Passive is the only mode
+    // Additive v2 field: an older phone omits it, and Discovery is the only mode
     // safe to promise without current phone-resolved zone policy. Keeping v2
     // avoids stranding otherwise compatible phone/watch pairs.
     availableStartModes = try values.decodeIfPresent(

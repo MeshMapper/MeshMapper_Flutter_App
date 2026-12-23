@@ -70,7 +70,7 @@ SessionStatus resolveSessionStatus({
       activity: sessionWide.activity,
       // A stop parked when the hold began still belongs to the mode that was
       // stopping. The buttons ask `owner` whose stop it is (see
-      // ping_control_labels.dart), and a null here would have put a Passive or
+      // ping_control_labels.dart), and a null here would have put a Discovery or
       // Trace stop on the Active button, the disagreement the field exists to
       // rule out. The activity stays the hold's: the stop is not what the
       // session is doing, it is a fact about one lane.
@@ -127,7 +127,7 @@ SessionStatus resolveSessionStatus({
 
   // Observed whenever a manual send is in flight, but only shown on the glance
   // surfaces when the session is a manual one, which is today's rule. A manual
-  // ping during a Passive drive raises this flag without owning the session,
+  // ping during a Discovery drive raises this flag without owning the session,
   // and the Send Ping button has always said so even though the watch has not.
   if (isPingSending) {
     see(StatusLane.manual, SessionActivity.sending, onGlance: isManualSession);
@@ -135,7 +135,7 @@ SessionStatus resolveSessionStatus({
 
   if (isDiscoveryWindowRunning) {
     // In Hybrid the discovery leg is the TX loop's own, which is why the
-    // Active button counts it down and the Passive button does not.
+    // Active button counts it down and the Discovery button does not.
     final lane = switch (autoMode) {
       AutoMode.targeted => StatusLane.targeted,
       AutoMode.hybrid => StatusLane.txAuto,
@@ -153,7 +153,7 @@ SessionStatus resolveSessionStatus({
   if (isRxWindowRunning) {
     // Whoever is transmitting owns the echo window. Not the manual-session
     // flag: that tracks which surface opened the glance session, and a manual
-    // ping fired during a Passive drive leaves it false while still being the
+    // ping fired during a Discovery drive leaves it false while still being the
     // ping the window belongs to.
     final lane = isTxModeRunning ? StatusLane.txAuto : StatusLane.manual;
     see(lane, SessionActivity.listening, deadline: rxWindow);
@@ -181,7 +181,7 @@ SessionStatus resolveSessionStatus({
 
   // Observed whenever the manual cooldown is running, shown on the glance
   // surfaces only when the session is a manual one, exactly like the manual
-  // send above. The button needs it either way: a manual ping during a Passive
+  // send above. The button needs it either way: a manual ping during a Discovery
   // drive holds this cooldown while the manual-session flag stays false, and if
   // the manual lane did not carry it the Send Ping button would count down the
   // discovery interval that happens to be first in the order instead.
@@ -288,7 +288,7 @@ SessionStatus resolveSessionStatus({
   // shutting (both can be shut, the case the 12 second backstop covers, and
   // then there is nothing to count).
   //
-  // The owner used to be hardcoded to txAuto, which said a Passive or Trace
+  // The owner used to be hardcoded to txAuto, which said a Discovery or Trace
   // stop belonged to the Active lane. Nothing in the app read the field, so it
   // cost no pixels, but it is the model's answer to "whose stop is this" and
   // the buttons now ask exactly that question, so it may not disagree with

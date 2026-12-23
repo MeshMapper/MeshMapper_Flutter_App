@@ -162,7 +162,7 @@ class ScopeLifecycle {
     }
   }
 
-  /// True while the periodic repeater-list refresh (Passive or Hybrid mode
+  /// True while the periodic repeater-list refresh (Discovery or Hybrid mode
   /// running) is scheduled.
   bool get repeaterRefreshTimerRunning => _repeaterRefreshTimer != null;
 
@@ -217,7 +217,7 @@ class ScopeLifecycle {
   /// [startRepeaterRefresh] (the same mode-start sequence, 5-minute stale
   /// check included) when [passiveOrHybridRunning] and no refresh is
   /// already scheduled: turning scope discovery off and back on again while
-  /// Passive or Hybrid keeps running must not leave the refresh stopped for
+  /// Discovery or Hybrid keeps running must not leave the refresh stopped for
   /// the rest of the session, only to be caught by the mode's own next
   /// start or stop. Already running (or the mode not running at all) is a
   /// no-op, so an unrelated gate check does not keep rescheduling it.

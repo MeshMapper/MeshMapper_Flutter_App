@@ -156,7 +156,7 @@ ResolvedPhase resolveSessionPhase({
         'Listening only',
         'Waiting for permission to transmit'
       ),
-    // Intentional Passive still permits zero-hop discovery.
+    // A flood restriction still permits direct requests.
     SessionActivity.txBlocked => (
         'Flood unavailable',
         isOfflineMode

@@ -7,12 +7,12 @@ import '../../utils/public_key.dart';
 /// it fetched again (the server's `scopes_checked_at` rides on it).
 const Duration kScopeRepeaterListMaxAge = Duration(hours: 1);
 
-/// How old the repeater list may be when Passive or Hybrid mode starts
+/// How old the repeater list may be when Discovery or Hybrid mode starts
 /// before scope discovery refreshes it right away, rather than waiting for
 /// the connect-time refresh or the next periodic tick.
 const Duration scopeListRefreshOnStartAge = Duration(minutes: 5);
 
-/// How often the repeater list is refreshed while Passive or Hybrid mode
+/// How often the repeater list is refreshed while Discovery or Hybrid mode
 /// keeps running, so another phone's answers (the server's
 /// `scopes_checked_at`) reach this phone sooner than the connect-time
 /// refresh alone would.
@@ -51,7 +51,7 @@ bool scopeRepeaterRefreshDue({
   return now.difference(loadedAt) >= maxAge;
 }
 
-/// What starting Passive or Hybrid mode should do about the repeater list:
+/// What starting Discovery or Hybrid mode should do about the repeater list:
 /// nothing at all while scope discovery is inactive or there is no zone yet
 /// (a user without scope discovery sees no change in traffic), otherwise
 /// [refreshNow] fires an immediate refresh when the list is already older
@@ -76,7 +76,7 @@ bool scopeRepeaterRefreshDue({
 }
 
 /// Whether a periodic scope-discovery repeater-refresh tick should do
-/// anything: scope discovery must still be active, Passive or Hybrid must
+/// anything: scope discovery must still be active, Discovery or Hybrid must
 /// still be the mode running (a stray tick after a mode switch that
 /// bypassed the timer's own stop must not refresh for a mode it no longer
 /// serves), and there must be a known zone.

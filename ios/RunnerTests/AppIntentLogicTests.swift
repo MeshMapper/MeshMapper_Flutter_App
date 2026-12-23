@@ -99,7 +99,7 @@ final class AppIntentLogicTests: XCTestCase {
           "startBlockedReason": "A session is already running.",
           "canStop": true,
           "canManualPing": false,
-          "manualPingBlockedReason": "Manual ping is unavailable in passive mode.",
+          "manualPingBlockedReason": "Flood unavailable",
           "manualCooldownEndsAtMs": null
         },
         "recentHeard": [{

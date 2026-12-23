@@ -27,7 +27,7 @@ class WatchWire {
   /// gone: the overlay is fed `directRepeaters` only.
   ///
   /// Additive optional fields do not bump this version. A new watch defaults
-  /// an absent start-mode list to Passive, absent Ping applicability to false,
+  /// an absent start-mode list to Discovery, absent Ping applicability to false,
   /// and absent map-geo state to included. An older phone ignores optional
   /// command fields and keeps sending full geography. A bump would therefore
   /// strand compatible pairs without preventing a bad decode.
@@ -91,7 +91,7 @@ class WatchWire {
 /// Start modes the phone may explicitly offer to the wrist.
 ///
 /// Active remains a phone-only choice. The wrist setting deliberately stays
-/// small: Passive is safe everywhere, while Hybrid is advertised only when
+/// small: Discovery is safe everywhere, while Hybrid is advertised only when
 /// current zone policy permits transmission.
 enum WatchStartMode {
   passive,
@@ -391,7 +391,7 @@ WatchRequestedStartModeResolution resolveWatchRequestedStartMode({
 /// Mode used when an older watch sends the pre-mode-picker generic Start.
 ///
 /// Trace is deliberately absent from the shared external-command model: it
-/// requires a phone-selected target. Falling back to Passive keeps an older
+/// requires a phone-selected target. Falling back to Discovery keeps an older
 /// watch usable after the phone last ran Trace without silently targeting a
 /// stale repeater. Other established modes retain the legacy behaviour.
 String resolveLegacyWatchStartMode({
@@ -468,17 +468,17 @@ typedef SessionStartAvailability = ({
 
 /// One start-admission rule shared by the wrist snapshot and command handler.
 ///
-/// Passive monitoring transmits too: `_startDiscoveryMode` puts a discovery
+/// Discovery transmits too: `_startDiscoveryMode` puts a discovery
 /// request on air the moment it starts and every 30 s after. So a manual ping
 /// already in flight, its receive window, and the TX cooldown gate every mode
 /// — a discovery TX interleaved into a manual ping's `TxTracker` window
 /// attributes the response to the wrong request, which is exactly why the
-/// phone's own Passive button is dead during all three.
+/// phone's own Discovery button is dead during all three.
 ///
 /// What stays transmit-only is *policy* rather than timing: offline mode, a
 /// passive-only zone, flood traffic being off, and the auto-mode validation
 /// reason all describe whether the wearer may originate a TX ping, and the
-/// phone's Passive button ignores them all.
+/// phone's Discovery button ignores them all.
 ///
 /// The setup and transition guards still apply to every mode. Keeping that
 /// split here prevents the offered button and the radio admission from

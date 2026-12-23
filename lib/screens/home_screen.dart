@@ -1344,7 +1344,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     : 'Auto-pings #wardriving at your set interval, tracks repeaters from pings and received mesh traffic.',
               ),
 
-              // Passive Mode button
+              // Discovery Mode button
               _buildHelpItem(
                 icon: Icons.radar,
                 color: const Color(0xFF6366F1),

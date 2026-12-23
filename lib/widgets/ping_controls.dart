@@ -72,7 +72,7 @@ Color _hintColor(StatusHint hint) => switch (hint) {
 /// Whether [mode]'s button should show the "Scopes" badge (owner ruling 15):
 /// a small pill at the corner of the running mode's button while the app is
 /// asking a discovered repeater for its scopes
-/// ([AppStateProvider.isScopeRequestActive]). Only Passive and Hybrid ever
+/// ([AppStateProvider.isScopeRequestActive]). Only Discovery and Hybrid ever
 /// send a scope request. Active broadcasts on the shared channel and Trace
 /// targets one repeater's zero-hop path, so both always answer false here,
 /// regardless of [isScopeRequestActive].
@@ -355,7 +355,7 @@ class PingControls extends StatelessWidget {
         final rf = _renderFactsOf(appState);
         // Which button owns a pending stop. Read from the shared table so the
         // colour, the caption and the word can never point at different
-        // buttons: stopping Passive lights up Passive, not Active/Hybrid.
+        // buttons: stopping Discovery lights up Discovery, not Active/Hybrid.
         final txStopping = isTxStopping(status, rf);
         final passiveStopping = isPassiveStopping(status, rf);
 
@@ -1163,7 +1163,7 @@ class _CompactPingControlsState extends State<CompactPingControls> {
         final rf = _renderFactsOf(appState);
         // Which button owns a pending stop. Read from the shared table so the
         // colour, the caption and the word can never point at different
-        // buttons: stopping Passive lights up Passive, not Active/Hybrid.
+        // buttons: stopping Discovery lights up Discovery, not Active/Hybrid.
         final txStopping = isTxStopping(status, rf);
         final passiveStopping = isPassiveStopping(status, rf);
         final traceStopping = isTraceStopping(status, rf);
@@ -1553,7 +1553,7 @@ class LandscapePingControls extends StatelessWidget {
         final rf = _renderFactsOf(appState);
         // Which button owns a pending stop. Read from the shared table so the
         // colour, the caption and the word can never point at different
-        // buttons: stopping Passive lights up Passive, not Active/Hybrid.
+        // buttons: stopping Discovery lights up Discovery, not Active/Hybrid.
         final txStopping = isTxStopping(status, rf);
         final passiveStopping = isPassiveStopping(status, rf);
         final manualValidation = appState

@@ -338,7 +338,7 @@ final class WatchSettings {
 
   /// One promise shared by Settings and the explicit-mode Start control. If
   /// these surfaces resolve independently, Settings can claim Hybrid while a
-  /// tap silently requests Passive — precisely the kind of mode ambiguity the
+  /// tap silently requests Discovery — precisely the kind of mode ambiguity the
   /// explicit command field exists to prevent.
   func effectiveStartMode(
     availableStartModes: [String]?

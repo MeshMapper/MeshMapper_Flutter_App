@@ -2097,7 +2097,7 @@ opening reads the enrolled state when it signs.
 `RecordingUpload` uses current authorization, a current location, the running
 uploader version and the original radio metadata. A companion need not be
 connected. Reconnect never starts an upload. Each explicit attempt uses
-a separate passive session or a terminal whole-file receipt. The upload
+a separate offline upload session or a terminal whole-file receipt. The upload
 passes the saved UTF-8 chunk text unchanged, including DISC and SCOPES
 ordering. A missing advert capability holds the whole affected chunk.
 `deliveryV1` records operation IDs, pending request digests and verified
@@ -3942,7 +3942,7 @@ debugError('[API] Failed to post batch: $error');
 | `[WAKE LOCK]` | Wake lock acquisition/release (legacy, prefer `[WAKELOCK]`) |
 | `[GEOFENCE]` | Geofence and distance validation |
 | `[CAPACITY]` | Capacity check API calls |
-| `[AUTO]` | Auto mode operations (TX/RX or RX-only) |
+| `[AUTO]` | Automatic mode operations (Active, Hybrid, Discovery or Trace) |
 | `[INIT]` | Initialization and setup |
 | `[AUTH]` | Authentication API operations |
 | `[HEARTBEAT]` | Session heartbeat operations |

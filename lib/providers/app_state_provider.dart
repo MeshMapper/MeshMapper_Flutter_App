@@ -561,7 +561,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   late final AutoPingTimer _autoPingTimer;
   late final RxWindowTimer _rxWindowTimer;
   late final DiscoveryWindowTimer
-      _discoveryWindowTimer; // Discovery listening window (Passive Mode)
+      _discoveryWindowTimer; // Discovery listening window
   late final Listenable _timerListenable;
 
   /// Whether [_timerListenable] has been assigned *and* had the Live Activity
@@ -1953,7 +1953,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// Diagnostic ONLY (no state change, no notify): logs any countdown timer that
   /// still reports `isRunning` after its deadline has passed (`remainingMs == 0`).
   /// That is the fingerprint of the intermittent "Send Ping locks out
-  /// Hybrid/Passive" lockout — a [CountdownTimerService] whose 500ms `_update()`
+  /// Hybrid/Discovery" lockout — a [CountdownTimerService] whose 500ms `_update()`
   /// stopped firing (e.g. iOS suspended its timers while backgrounded/driving)
   /// never self-cancels, so `isRunning` (`_timer != null`) sticks true and keeps
   /// the ping controls disabled until a force-close. A stuck `rxWindowTimer`
@@ -2102,7 +2102,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       false; // True during entire ping + RX window (for auto pings)
   bool get isDiscoveryListening =>
       _pingService?.isDiscoveryListening ??
-      false; // True during discovery listening window (for Passive Mode)
+      false; // True during discovery listening window
   /// Whether a stop is under way: a disable parked behind an in-flight ping,
   /// or the teardown that follows one. Every surface that asks "is the session
   /// stopping" reads this, so the buttons, the glance and the Siri/watch
@@ -3083,7 +3083,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   AutoPingTimer get autoPingTimer => _autoPingTimer;
   RxWindowTimer get rxWindowTimer => _rxWindowTimer;
   DiscoveryWindowTimer get discoveryWindowTimer =>
-      _discoveryWindowTimer; // Discovery listening window (Passive Mode)
+      _discoveryWindowTimer; // Discovery listening window
   Listenable get timerListenable => _timerListenable;
 
   void _handleLiveActivityTimerChange() {
@@ -3584,7 +3584,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     final manualPing = _manualPingAvailability;
     final passiveStart = sessionStartAvailability(AutoMode.passive);
     // The wire has one Start/Stop bit while the preferred start mode lives on
-    // the watch. Passive is always advertised and is the safe fallback, so this
+    // the watch. Discovery is always advertised and is the safe fallback, so this
     // bit answers whether at least that start is currently possible; the
     // command handler applies the same rule again to the mode actually asked
     // for. An active session uses the bit for Stop instead.
@@ -3650,7 +3650,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Colour of the most recent completed coverage event, matching the marker
-  /// beside it rather than leaving Passive mode stuck on an old TX result.
+  /// beside it rather than leaving Discovery mode stuck on an old TX result.
   WatchColor? _resolveWatchPingColor() =>
       ExternalSurfaceGeoBuilder.latestPingColor(
         txPings: _txPings,
@@ -4220,8 +4220,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   ExternalCommandReason _externalStartFailureReason() {
     final sessionReason = _lastSessionCheckFailureReason;
     if (sessionReason != null) return sessionReason;
-    // Every mode, Passive included: the stop cooldown now applies to all of
-    // them, so a refused Passive start has to say it is cooling down rather
+    // Every mode, Discovery included: the stop cooldown now applies to all of
+    // them, so a refused Discovery start has to say it is cooling down rather
     // than fall through to the vague "could not start".
     if (_cooldownTimer.isRunning) {
       return ExternalCommandReason.coolingDown;
@@ -4748,7 +4748,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     // A live /auth answer (a session recovery included) can withdraw scope
     // discovery while a lease is mid-exchange; the runner must stop before
-    // its next write, not at the next sweep. Restoring it while Passive or
+    // its next write, not at the next sweep. Restoring it while Discovery or
     // Hybrid keeps running re-arms the periodic repeater refresh, the same
     // sequence a fresh mode start uses.
     _apiService.onScopeDiscoveryChanged = () => _scopeLifecycle.onGateChanged(
@@ -7627,7 +7627,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     };
     debugLog('[APP] TxTracker.onCarpeaterDrop callback SET');
 
-    // Create RX logger (stored for use when enabling Passive Mode)
+    // Create RX logger (stored for use when enabling Discovery Mode)
     _rxLogger = RxLogger(
       // CARpeater prefix for pass-through (replaces shouldIgnoreRepeater)
       carpeaterPrefix:
@@ -9812,12 +9812,12 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     final resolved = _resolveAutoModeForZone(current);
     if (resolved == current) {
       debugWarn('[ZONE] $newZoneCode allows neither TX nor RX; '
-          '${current.name} mode left running');
+          '${current.displayName} mode left running');
       return;
     }
     final resolvedName = resolved.displayName;
     debugLog('[ZONE] $newZoneCode is at TX capacity: switching '
-        '${current.name} mode to ${resolved.name}');
+        '${current.displayName} mode to $resolvedName');
     logError(
         'TX stopped: $newZoneCode, the region you drove into, is at Active '
         'Wardrive capacity. Switched to $resolvedName mode.',
@@ -9830,7 +9830,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _pingService!.clearCooldown();
     final switched = await toggleAutoPing(resolved);
     if (!switched) {
-      debugWarn('[ZONE] Mode switch to ${resolved.name} was refused');
+      debugWarn('[ZONE] Mode switch to $resolvedName was refused');
     }
   }
 
@@ -10061,9 +10061,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     String? reason,
     String? message,
   ) {
-    // `zone_full` is the server-side form of the same TX prohibition already
-    // named "Passive Only" by watch controls. Reusing it avoids three wrist
-    // phrasings for one condition; other presentable server text stays intact.
+    // Use the watch's existing "Flood unavailable" wording for zone_full.
     if (reason == 'zone_full') return ExternalCommandReason.passiveOnly;
     // A lapsed session is a real state, not a mystery. Say so plainly rather
     // than leak the raw "No active session" server string into a spoken Siri
@@ -10609,7 +10607,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _rxWindowTimer.stop();
 
     // The mode is ending: the periodic scope-discovery repeater refresh
-    // (Passive or Hybrid only) has nothing left to run for.
+    // (Discovery or Hybrid only) has nothing left to run for.
     _scopeLifecycle.stopRepeaterRefreshTimer();
 
     if (_preferences.offlineMode && !_modeSwitchOwnsOfflineSave) {
@@ -10631,19 +10629,17 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _clearOverlayState();
 
     if (armCooldown) {
-      // The 5 second shared cooldown for every mode, Passive included. Passive
-      // used to be exempt on the grounds that it is listen-only, but a Passive
-      // start puts a discovery request on the air within milliseconds, so an
-      // un-cooled stop let the button be toggled to flood the mesh.
+      // The shared cooldown includes Discovery because starting it can
+      // immediately put another zero-hop request on the air.
       _cooldownTimer.start(5000);
       debugLog(
-          '[${_autoMode.name.toUpperCase()} MODE] Shared cooldown started (5s) - blocks TX Ping and every auto mode');
+          '[${_autoMode.displayName.toUpperCase()} MODE] Shared cooldown started (5s) - blocks TX Ping and every auto mode');
     }
   }
 
-  /// Toggle auto-ping mode (Active, Passive, Hybrid, or Trace)
+  /// Toggle auto-ping mode (Active, Discovery, Hybrid, or Trace)
   /// Returns false if a start is blocked by the shared 5 second cooldown that
-  /// follows any stop. Every mode is gated by it, Passive included.
+  /// follows any stop. Every mode is gated by it, Discovery included.
   Future<bool> toggleAutoPing(
     AutoMode mode, {
     bool Function()? shouldAbortBeforeTransmit,
@@ -10727,14 +10723,15 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           canStartNow();
 
       if (_repeaterAdminSession != null) {
-        debugLog('[${mode.name.toUpperCase()} MODE] Start blocked by an open '
+        debugLog(
+            '[${mode.displayName.toUpperCase()} MODE] Start blocked by an open '
             'repeater admin session');
         return false;
       }
 
-      // Block starting while the shared cooldown runs. Every mode, Passive
+      // Block starting while the shared cooldown runs. Every mode, Discovery
       // included: it is the other half of the stop cooldown above, and the
-      // buttons have always been greyed out here for Passive too, so this only
+      // buttons have always been greyed out here for Discovery too, so this only
       // closes the programmatic route (Siri, the watch, an idle auto-stop
       // restart) that could still slip through.
       //
@@ -10742,11 +10739,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       // awaited session check. A refused start has no business spending a
       // /wardrive POST first, and the cancel of the idle-disconnect timer
       // below it has nothing to restart it, so a blocked tap used to leave the
-      // session without its idle timeout. Passive is the button people toggle
+      // session without its idle timeout. Discovery is the button people toggle
       // most, so the widened gate would have made that easy to hit.
       if (_cooldownTimer.isRunning) {
         debugLog(
-            '[${mode.name.toUpperCase()} MODE] Start blocked by shared cooldown');
+            '[${mode.displayName.toUpperCase()} MODE] Start blocked by shared cooldown');
         return false;
       }
 
@@ -10790,9 +10787,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           _rxWindowTimer.stop();
           // Clear top-heard overlay on mode switch
           _clearOverlayState();
-          // Stop the scope-discovery periodic repeater refresh (Passive or
+          // Stop the scope-discovery periodic repeater refresh (Discovery or
           // Hybrid may not be the mode ending here); restarted below if the
-          // new mode is Passive or Hybrid.
+          // new mode is Discovery or Hybrid.
           _scopeLifecycle.stopRepeaterRefreshTimer();
           // Save offline session if offline mode is enabled
           if (_preferences.offlineMode) {
@@ -10962,7 +10959,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _notifyMapNow();
   }
 
-  /// Add a discovery log entry (from Passive Mode)
+  /// Add a discovery log entry (from Discovery Mode)
   void _addDiscLogEntry(DiscLogEntry entry) {
     _discLogEntries.insert(0, entry);
     if (_discLogEntries.length > _maxLogEntries) {
@@ -10989,7 +10986,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _notifyMapNow();
   }
 
-  /// Add a scope request log entry (from a Passive/Hybrid Mode sweep).
+  /// Add a scope request log entry (from a Discovery/Hybrid Mode sweep).
   /// Nothing here is on the map (Critical Rule 9), so this stays a plain
   /// notify, never `_notifyMapNow`.
   void _addScopeLogEntry(ScopeLogEntry entry) {
@@ -14934,7 +14931,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// Passive or Hybrid mode just started: refreshes the repeater list at
+  /// Discovery or Hybrid mode just started: refreshes the repeater list at
   /// once when it is already older than [scopeListRefreshOnStartAge]
   /// (rather than waiting for the connect-time refresh or the first
   /// periodic tick to catch it), then arms the periodic refresh
@@ -14969,7 +14966,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     });
   }
 
-  /// Whether Passive or Hybrid is the mode currently running: the two modes
+  /// Whether Discovery or Hybrid is the mode currently running: the two modes
   /// the scope-discovery repeater refresh (mode-start check, periodic
   /// timer, gate-reopen re-arm) exists for.
   bool get _isPassiveOrHybridModeRunning =>

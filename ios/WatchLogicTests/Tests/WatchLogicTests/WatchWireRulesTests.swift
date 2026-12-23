@@ -13,9 +13,9 @@ final class WatchWireRulesTests: XCTestCase {
     WatchSnapshot(
       wireVersion: 2,
       sessionId: sessionId,
-      mode: "Passive",
+      mode: "Discovery",
       phase: "active",
-      phaseTitle: "Passive active",
+      phaseTitle: "Discovery active",
       phaseDetail: nil,
       phaseEndsAtMs: nil,
       phaseDurationMs: nil,

@@ -43,7 +43,7 @@ typedef PingRenderFacts = ({
 //
 // `isPendingDisable` is one lane-less boolean: it says a stop is parked behind
 // an in-flight ping, not which mode asked for it. Every stop used to render on
-// the Active/Hybrid button because of that, so stopping Passive (or Trace) lit
+// the Active/Hybrid button because of that, so stopping Discovery (or Trace) lit
 // up a button for a mode that was never running.
 //
 // The answer comes from the model, which already resolves it: a stop sets
@@ -67,7 +67,7 @@ typedef PingRenderFacts = ({
 bool isTxStopping(SessionStatus s, PingRenderFacts f) =>
     f.isPendingDisable && s.owner == StatusLane.txAuto;
 
-/// True when the pending stop belongs to the Passive button.
+/// True when the pending stop belongs to the Discovery button.
 bool isPassiveStopping(SessionStatus s, PingRenderFacts f) =>
     f.isPendingDisable && s.owner == StatusLane.discovery;
 
@@ -130,7 +130,7 @@ StatusDeadline? _sharedCooldown(SessionStatus s) =>
 
 /// The RX (echo) window, wherever it sits, or null. It is owned by the manual
 /// lane for a tap and by the txAuto lane for an auto TX ping. The idle Active
-/// and Passive buttons borrow it as their cooldown, and they borrow the WINDOW,
+/// and Discovery buttons borrow it as their cooldown, and they borrow the WINDOW,
 /// not whatever the model happens to rank first when several things overlap, so
 /// this recovers the specific window the way those buttons always read it. It
 /// returns null under a session-wide hold, since no lane is listening then, so a
@@ -146,7 +146,7 @@ StatusDeadline? _rxWindow(SessionStatus s) {
 }
 
 /// The discovery or trace listening window, wherever it sits, or null. Owned by
-/// the discovery lane in Passive, the txAuto lane in Hybrid, the targeted lane
+/// the discovery lane in Discovery, the txAuto lane in Hybrid, the targeted lane
 /// in Trace. Send Ping borrows it as its cooldown, and it stays visible to that
 /// borrow even while the session is stopping, which is when the button's own
 /// lane is held rather than owning anything.
@@ -240,7 +240,7 @@ String portraitActiveModeLabel(SessionStatus s, PingRenderFacts f) {
   final mode = f.hybridEnabled ? 'Hybrid Mode' : 'Active Mode';
   // This button is the stop indicator for its OWN mode, and it counts down
   // whichever window is still closing (the auto echo first, then a discovery
-  // leg). A Passive or Trace stop belongs to that mode's button, not this one.
+  // leg). A Discovery or Trace stop belongs to that mode's button, not this one.
   if (isTxStopping(s, f)) {
     final w = _rxWindow(s) ?? _discWindow(s);
     return w != null ? 'Stopping ${w.remainingSec}s' : 'Stopping...';
@@ -268,11 +268,11 @@ String portraitActiveModeLabel(SessionStatus s, PingRenderFacts f) {
   return mode;
 }
 
-/// Passive, portrait.
+/// Discovery, portrait.
 String portraitPassiveModeLabel(SessionStatus s, PingRenderFacts f) {
   // Its own stop, counting down whichever window is still closing. The
-  // discovery leg first, since that is the one Passive itself opened; a manual
-  // ping's echo window is the other thing that parks a Passive stop.
+  // discovery leg first, since that is the one Discovery itself opened; a manual
+  // ping's echo window is the other thing that parks a Discovery stop.
   if (isPassiveStopping(s, f)) {
     final w = _discWindow(s) ?? _rxWindow(s);
     return w != null ? 'Stopping ${w.remainingSec}s' : 'Stopping...';
@@ -389,7 +389,7 @@ String? compactActiveModeLabel(
   return null;
 }
 
-/// Passive, compact.
+/// Discovery, compact.
 String? compactPassiveModeLabel(
   SessionStatus s,
   PingRenderFacts f, {
@@ -554,7 +554,7 @@ int? landscapeActiveModeCountdown(SessionStatus s, PingRenderFacts f) {
   return null;
 }
 
-/// Passive, landscape. The shared cooldown never shows here, unlike portrait.
+/// Discovery, landscape. The shared cooldown never shows here, unlike portrait.
 int? landscapePassiveModeCountdown(SessionStatus s, PingRenderFacts f) {
   if (isPassiveStopping(s, f)) {
     return (_discWindow(s) ?? _rxWindow(s))?.remainingSec;

@@ -242,7 +242,7 @@ enum SampleSnapshot {
     return WatchSnapshot(
       wireVersion: MeshMapperWatchWire.version,
       sessionId: "sample",
-      // Ping can own the active-session slot only during Passive monitoring;
+      // Ping can own the active-session slot only during Discovery mode;
       // Active and Hybrid are TX modes and keep Stop reachable instead.
       mode: sampleControlState == "txActive" ? "Hybrid" : "Discovery",
       phase: samplePhase.name,

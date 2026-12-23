@@ -32,7 +32,7 @@ enum StatusLane {
   /// Active or Hybrid: the auto TX loop.
   txAuto,
 
-  /// Passive: discovery requests.
+  /// Discovery: discovery requests.
   discovery,
 
   /// Trace: zero-hop path to one repeater.

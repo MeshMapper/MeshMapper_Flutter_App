@@ -11,7 +11,7 @@ import '../utils/ping_colors.dart';
 enum StatusBarSlot { trace, scope, hidden }
 
 /// The one slot Trace and Scope share. Trace mode and scope discovery never
-/// run together (scope discovery only follows a Passive or Hybrid discovery),
+/// run together (scope discovery only follows a Discovery or Hybrid discovery),
 /// so one chip is enough: Trace while Trace is the session's mode, else Scope
 /// while scope discovery can run or once this session has counted a scope,
 /// else nothing. Each count lives on in [PingStats] across a swap.

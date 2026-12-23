@@ -78,9 +78,9 @@ class _TxDispatch {
 /// 3. Extracts repeater ID from path (first hop)
 /// 4. After window ends, collect results and post to API queue with type "RX"
 ///
-/// Discovery Flow (Passive Mode only):
-/// 1. In Passive Mode, send discovery request instead of TX ping
-/// 2. Start 5-second listening window via DiscTracker
+/// Discovery flow in Discovery Mode and the discovery leg of Hybrid:
+/// 1. Send a zero-hop discovery request
+/// 2. Start the discovery listening window via DiscTracker
 /// 3. Collect discovery responses (0x8E packets)
 /// 4. After window ends, create log entry and queue DISC API payloads
 class PingService {
@@ -341,7 +341,7 @@ class PingService {
   void Function(TxPing txPing, String repeaterId, double? snr, int? rssi,
       List<String> pathHops, bool isNew)? onMultiHopEchoReceived;
 
-  /// Callback for discovery events (Passive Mode)
+  /// Callback for discovery events
   /// Fires immediately when disc ping is created (like onTxPing)
   void Function(DiscLogEntry)? onDiscPing;
 
@@ -441,7 +441,7 @@ class PingService {
   /// Check if Targeted Mode is active (zero-hop trace to specific repeater)
   bool get isTargetedMode => _targetedModeEnabled;
 
-  /// Check if discovery tracker is currently listening (for Passive Mode UI)
+  /// Check if discovery tracker is currently listening
   bool get isDiscoveryListening => _discTracker?.isListening ?? false;
 
   /// Get current auto-ping interval in milliseconds
@@ -1692,7 +1692,8 @@ class PingService {
     }
 
     // Check if we're in cooldown (can't start during cooldown)
-    // Hybrid, Active, and Targeted modes are blocked by cooldown, Passive is not
+    // The provider checks the shared cooldown for all modes. This service
+    // also checks its own TX cooldown for Active, Hybrid and Trace.
     // Reference: isInCooldown() check in startAutoPing() in wardrive.js
     if (!passiveMode && isInCooldown()) {
       final remainingSec = getRemainingCooldownSeconds();
@@ -1740,9 +1741,8 @@ class PingService {
       // First ping was discovery, so next should be TX
       _nextPingIsDiscovery = false;
     } else if (passiveMode) {
-      // Passive Mode: send discovery requests instead of TX pings
-      debugLog(
-          '[PASSIVE MODE] Discovery Mode started - using discovery protocol');
+      // Discovery Mode: send discovery requests instead of TX pings
+      debugLog('[DISCOVERY MODE] Started zero-hop discovery');
       await _startDiscoveryMode(
         shouldAbortBeforeTransmit: shouldAbortBeforeTransmit,
       );
@@ -1800,7 +1800,7 @@ class PingService {
     await _wakelockService.disable();
   }
 
-  /// Disable auto-ping mode (Active Mode or Passive Mode)
+  /// Disable auto-ping mode
   /// Reference: stopAutoPing() and stopRxAuto() in wardrive.js
   Future<bool> disableAutoPing() async {
     debugLog('[PING] disableAutoPing called');
@@ -2024,7 +2024,7 @@ class PingService {
   }
 
   // ============================================
-  // Discovery Mode (Passive Mode)
+  // Discovery Mode
   // ============================================
 
   /// Start discovery mode - subscribes to control data and sends discovery requests
@@ -2089,7 +2089,7 @@ class PingService {
   /// [keepDistanceAnchor] preserves [_lastDiscoveryPosition], the 25 m skip
   /// anchor, across the stop. Three callers pass true: the two user-initiated
   /// stops (`disableAutoPing` and `_executePendingDisable`), so that restarting
-  /// Passive on the same spot is held by the distance rule instead of
+  /// Discovery on the same spot is held by the distance rule instead of
   /// transmitting immediately, which is how the TX side has always behaved
   /// (its anchor lives on GpsService and no stop clears it); and
   /// `_abandonAutoPingStart`, which unwinds a start that never transmitted and
@@ -2155,7 +2155,7 @@ class PingService {
     // it; mirror that so a discovery cannot go out on top of a manual ping still
     // listening, nor clear the shared flag out from under it. Reschedule like the
     // skip paths below: the RX window that ends the in-flight ping does not re-arm
-    // the Passive lane, so a bare return would strand it. Leave the flag alone, it
+    // the Discovery lane, so a bare return would strand it. Leave the flag alone, it
     // belongs to the in-flight ping.
     if (_pingInProgress) {
       debugLog('[DISC] Ping already in progress, skipping discovery request');
@@ -3199,6 +3199,6 @@ enum BankedPingType {
   /// A deferred TX ping (Active or Hybrid mode).
   tx,
 
-  /// A deferred discovery request (Passive or Hybrid mode).
+  /// A deferred discovery request (Discovery or Hybrid mode).
   discovery,
 }

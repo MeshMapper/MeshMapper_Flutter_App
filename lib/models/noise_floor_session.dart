@@ -138,7 +138,7 @@ class PingEventMarker extends HiveObject {
 }
 
 /// A recording session for noise floor and ping events
-/// A session starts when the user enables Active or Passive Mode,
+/// A session starts when the user enables an automatic mode,
 /// and ends when they disable it (or disconnect)
 @HiveType(typeId: 13)
 class NoiseFloorSession extends HiveObject {
