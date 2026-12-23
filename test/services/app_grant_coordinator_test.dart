@@ -3599,6 +3599,95 @@ void main() {
     expect(sent, count);
   });
 
+  test('a delayed standalone withdrawal overrides an overtaking batch grant',
+      () async {
+    const id = 'ZZZ-20261217-0004';
+    final radio = 'ef' * 32;
+    final refillSent = Completer<void>();
+    final refillReply = Completer<http.Response>();
+    final heartbeatSent = Completer<void>();
+    final heartbeatReply = Completer<http.Response>();
+    var ms = 0;
+    http.Response response(int seconds,
+        {bool allowed = true, bool admission = false}) {
+      final now = time + seconds;
+      return http.Response(
+          jsonEncode({
+            'success': true,
+            'grp_data_tx': allowed,
+            'tx_allowed': allowed,
+            'expires_at': now + 300,
+            if (admission) ...{
+              'session_id': id,
+              'zone': {'code': 'ZZZ'},
+              'rx_allowed': true,
+              'direct_allowed': true,
+              ...block(1),
+            },
+          }),
+          200,
+          headers: {
+            'date': HttpDate.format(
+                DateTime.fromMillisecondsSinceEpoch(now * 1000, isUtc: true)),
+          });
+    }
+
+    final gateway = MappingAuthorization(() => coordinator,
+        send: (_, route, body, __) async {
+      if (route == 'auth') return response(0, admission: true);
+      if (body['action'] == 'refill') {
+        refillSent.complete();
+        return refillReply.future;
+      }
+      if (body['action'] == 'heartbeat') {
+        heartbeatSent.complete();
+        return heartbeatReply.future;
+      }
+      expect(body['action'], 'batch');
+      return response(3);
+    });
+    final api = _MappingApi(
+        installation: gateway,
+        elapsed: () => ms,
+        reservations:
+            TagReservations(load: (_) async => null, save: (_, __) async {}));
+    addTearDown(api.dispose);
+    await api.requestAuth(reason: 'connect', publicKey: radio, lat: 0, lon: 0);
+    for (var i = 1; i <= 56; i++) {
+      expect((await api.reserveTag(id, capture))?.counter, i);
+      await api.reservations.finish(id, i, null);
+    }
+    ms = 1000;
+    final refill = api.fallbackRefill();
+    await refillSent.future;
+    ms = 2000;
+    final heartbeat = api.sendHeartbeat(lat: 0, lon: 0);
+    await heartbeatSent.future;
+    ms = 3000;
+    await api.uploadBatch([
+      {'type': 'RX'}
+    ]);
+    final held = api.permit(radio);
+    expect(held.allowed(), true);
+    expect(api.sessionExpiresAt, time + 303);
+
+    ms = 4000;
+    refillReply.complete(response(4, allowed: false));
+    await refill;
+    expect(held.allowed(), false);
+    expect(api.mappingHeld, true);
+    expect(api.permit(radio, action: RadioAction.direct).allowed(), true);
+
+    // The denial must not roll back the last applied sequence. A delayed
+    // older heartbeat cannot extend the deadline for direct actions.
+    ms = 5000;
+    heartbeatReply.complete(response(5));
+    await heartbeat;
+    expect(api.sessionExpiresAt, time + 303);
+    expect(api.permit(radio).allowed(), false);
+    expect(await api.reserveTag(id, capture), isNull);
+  });
+
   test('late heartbeat cannot revive an expired or replaced grant', () async {
     var ms = 0;
     final pending = Completer<http.Response>();

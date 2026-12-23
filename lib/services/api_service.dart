@@ -1154,8 +1154,11 @@ class ApiService {
     }
     // The server accepted a request of this drive: its binding is good.
     _freshAdmissionUsed = false;
-    if (seq >= _applied && data['grp_data_tx'] != true) {
-      _applied = seq;
+    // Dispatch order need not match the server's decision order. A late
+    // refill can release the slot after an overtaking batch was approved.
+    // current() has fenced out older admissions and other drive owners.
+    if (data['grp_data_tx'] != true) {
+      _applied = max(_applied, seq);
       withdrawMapping();
     }
     if (refill != null &&
