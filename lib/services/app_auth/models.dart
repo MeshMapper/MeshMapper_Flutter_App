@@ -126,6 +126,9 @@ enum AuthPurpose {
 
 enum AuthPlatform { android, ios, other }
 
+/// Display advice only. No Keystore error changes eligibility for uploads.
+enum AndroidKeyRetry { later, connectivity, update, support }
+
 /// The exact flat operation that is hashed into the challenge controls.
 class AuthOperation {
   AuthOperation._(

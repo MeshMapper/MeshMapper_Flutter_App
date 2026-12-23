@@ -119,6 +119,7 @@ void main() {
   // What the platform peer answers when asked for attestation: a refusal
   // code, no peer at all, or a certificate chain of this length.
   String? attestRefusal;
+  Object? attestDetails;
   String? distribution;
   final reported = <String?>[];
   final fallbackReports = <String?>[];
@@ -291,6 +292,7 @@ void main() {
     appleOffline = false;
     interruptFinal = false;
     attestRefusal = null;
+    attestDetails = null;
     distribution = null;
     reported.clear();
     fallbackReports.clear();
@@ -347,7 +349,7 @@ void main() {
           if (args['challenge'] != null) {
             if (!attestPeer) throw MissingPluginException();
             if (attestRefusal case final code?) {
-              throw PlatformException(code: code);
+              throw PlatformException(code: code, details: attestDetails);
             }
           }
           keys.putIfAbsent(
@@ -547,6 +549,19 @@ void main() {
           trace(),
           stringContainsInOrder(
               ['challenge HTTP 503', 'retry after 45s', 'local backoff']));
+    });
+
+    test('Android key diagnostics exclude native messages and unknown data',
+        () async {
+      attestRefusal = 'unavailable';
+      attestDetails = {'keystore': 16, 'retry': 2, 'message': 'private-value'};
+      await expectLater(require(), failed);
+      expect(trace(), contains('createRequestKey keystore=16 retry=2'));
+      attestDetails = {'keystore': 'private-value', 'retry': 'private-value'};
+      await expectLater(require(), failed);
+      expect(trace(), isNot(contains('private-value')));
+      expect(coordinator.canConsent, isFalse);
+      expect(exchanges, isEmpty);
     });
 
     test('preserves the native failure category without key details', () async {
@@ -5462,6 +5477,82 @@ void main() {
     await restart();
     expect(installationStatus(coordinator), 'Uploads paused');
     expect(exchanges, hasLength(1));
+  });
+
+  test('one retry replaces an expired unsent Android enrollment', () async {
+    attestRefusal = 'unavailable';
+    await expectLater(require(), failed);
+    final alias = store.state!.requestKeyAlias;
+    final op = store.state!.pendingOperation!.id;
+    expect(exchanges, isEmpty);
+    time += 120;
+    await restart();
+    attestRefusal = null;
+    final grant = await coordinator.verifyAgain(fresh: true);
+    expect(grant.keyAlias, isNot(alias));
+    expect(exchanges.single['purpose'], 'enroll');
+    expect(exchanges.single['operation']['op_id'], isNot(op));
+    expect(coordinator.hasMappingGrant, isTrue);
+  });
+
+  test('an expired Android enrollment already sent still uses recovery',
+      () async {
+    respond = (_) => throw TimeoutException('lost reply');
+    await expectLater(require(), failed);
+    final alias = store.state!.requestKeyAlias;
+    time += 120;
+    await restart();
+    respond = null;
+    final grant = await coordinator.verifyAgain(fresh: true);
+    expect(grant.keyAlias, alias);
+    expect(exchanges.map((e) => e['purpose']), ['enroll', 'recover']);
+  });
+
+  testWidgets('Android key failure is distinct from a later server outage',
+      (tester) async {
+    final app = (await tester.runAsync(() async {
+      final app = await provider((_, __, ___, ____) async => fail('no drive'));
+      attestRefusal = 'unavailable';
+      await expectLater(require(), failed);
+      return app;
+    }))!;
+    await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+        value: app, child: const MaterialApp(home: InstallationStatusPage())));
+    expect(find.text('Android verification unavailable'), findsOneWidget);
+    expect(find.textContaining('installation key'), findsOneWidget);
+    expect(find.text('Connection interrupted'), findsNothing);
+    expect(find.text('Request personal uploads'), findsNothing);
+    expect(find.text('Retry verification'), findsOneWidget);
+    await tester.runAsync(() async {
+      attestRefusal = null;
+      respond = (_) => denial(AuthStatus.verificationUnavailable);
+      await expectLater(coordinator.verifyAgain(fresh: true), failed);
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Connection interrupted'), findsOneWidget);
+    expect(find.textContaining('installation key'), findsNothing);
+  });
+
+  testWidgets('Android key failure keeps offline recording in the dialog',
+      (tester) async {
+    attestRefusal = 'unavailable';
+    attestDetails = {'keystore': 16, 'retry': 4};
+    final failure = (await tester.runAsync(() async {
+      try {
+        await require();
+        fail('unexpected grant');
+      } on GrantFailure catch (failure) {
+        return failure;
+      }
+    }))!;
+    await tester.pumpWidget(MaterialApp(
+        home: VerificationDialog(
+            failure: failure, action: VerificationAction.connect)));
+    expect(find.text('Android verification unavailable'), findsOneWidget);
+    expect(find.textContaining('Android update'), findsOneWidget);
+    expect(find.text('Go Offline'), findsOneWidget);
+    expect(find.text('Retry verification'), findsOneWidget);
+    expect(coordinator.canConsent, isFalse);
   });
 
   testWidgets('Installation Status distinguishes an outage from a block',

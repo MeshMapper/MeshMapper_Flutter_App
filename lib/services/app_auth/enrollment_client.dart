@@ -29,10 +29,12 @@ enum VerificationDetail {
 
 /// A redacted error suitable for routing to a driver action.
 class GrantFailure implements Exception {
-  const GrantFailure(this.status, {this.retryAfter, this.requestId, this.detail});
+  const GrantFailure(this.status,
+      {this.retryAfter, this.requestId, this.detail, this.androidKeyRetry});
 
   final AuthStatus status;
   final VerificationDetail? detail;
+  final AndroidKeyRetry? androidKeyRetry;
   final Duration? retryAfter;
   final String? requestId;
 

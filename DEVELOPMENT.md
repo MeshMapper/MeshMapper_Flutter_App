@@ -1924,6 +1924,16 @@ of canonical C. The Android bridge receives both the raw digest and the
 exact C bytes in `challenge_context`. It checks the pending operation, key
 roles, audience, expiration and generation before creating a key. It
 returns the leaf-first DER chain and signs E with the certified key.
+If the challenge expires before the first Android enrollment envelope is
+saved, the next attempt reserves a fresh operation and alias in the same
+retry. A saved envelope still requires recovery, even after expiry.
+
+An unavailable Android key operation keeps the existing verification method.
+Installation Status and the verification dialog show device advice separately
+from network failures. Android 13 and later can supply public Keystore error
+and retry codes. Log only those numbers, fixed categories and the channel
+method. Keep the advice in memory for the current failure only.
+
 The server verifies the chain, signer and boot state. On an update or
 evidence expiry, `stageRotation` preserves the current alias
 and reserves a proposed alias. Sign E with the proposed key first and

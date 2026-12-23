@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:flutter/services.dart';
 
+import '../../utils/debug_logger_io.dart';
 import '../server_config.dart';
 import 'models.dart';
 
@@ -11,9 +12,10 @@ import 'models.dart';
 enum NativeKeyFailure { unavailable, unsupported, denied, locked, missing }
 
 class NativeKeyException implements Exception {
-  const NativeKeyException(this.failure);
+  const NativeKeyException(this.failure, {this.retry});
 
   final NativeKeyFailure failure;
+  final AndroidKeyRetry? retry;
 
   @override
   String toString() => 'NativeKeyException(${failure.name})';
@@ -256,6 +258,31 @@ class NativeKeys {
         (failure) => failure.name == e.code,
         orElse: () => NativeKeyFailure.unavailable,
       );
+      if (failure == NativeKeyFailure.unavailable) {
+        // Only log the method we called and allowlisted diagnostics. Platform
+        // exceptions and their messages can contain aliases or request data.
+        final details = e.details;
+        if (details case {
+          'keystore': final int code,
+          'retry': final int policy,
+        }) {
+          debugLog('[AUTH] $method keystore=$code retry=$policy');
+          // Android KeyStoreException.RETRY_* (API 33+, reboot on 34+).
+          throw NativeKeyException(failure,
+              retry: switch (policy) {
+                1 => AndroidKeyRetry.support,
+                3 => AndroidKeyRetry.connectivity,
+                4 => AndroidKeyRetry.update,
+                _ => AndroidKeyRetry.later,
+              });
+        }
+        final category = switch (details) {
+          {'category': 'provider'} => 'provider',
+          {'category': 'io'} => 'io',
+          _ => 'unknown',
+        };
+        debugLog('[AUTH] $method failure=$category');
+      }
       throw NativeKeyException(failure);
     } on TypeError {
       throw const NativeKeyException(NativeKeyFailure.unavailable);

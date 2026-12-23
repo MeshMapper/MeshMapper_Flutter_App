@@ -13,8 +13,11 @@ import '../utils/connection_messages.dart';
 import '../utils/store_links.dart';
 import 'offline_mode_toggle.dart';
 
-String verificationTitle(AuthStatus status, {bool clockOff = false}) =>
+String verificationTitle(AuthStatus status,
+        {bool clockOff = false, AndroidKeyRetry? androidKeyRetry}) =>
     switch (status) {
+      AuthStatus.verificationUnavailable when androidKeyRetry != null =>
+        'Android verification unavailable',
       AuthStatus.verificationUnavailable => connectionInterrupted,
       AuthStatus.rateLimited => 'Too many attempts',
       AuthStatus.proofInvalid =>
@@ -38,7 +41,8 @@ String verificationTitle(AuthStatus status, {bool clockOff = false}) =>
       AuthStatus.unknown => 'Couldn’t verify access',
     };
 
-String verificationMessage(AuthStatus status, {bool clockOff = false}) =>
+String verificationMessage(AuthStatus status,
+        {bool clockOff = false, AndroidKeyRetry? androidKeyRetry}) =>
     switch (status) {
       AuthStatus.approvalPending =>
         'Your upload request is waiting for review.',
@@ -68,6 +72,8 @@ String verificationMessage(AuthStatus status, {bool clockOff = false}) =>
           : 'MeshMapper couldn’t verify this installation. Try again. If this continues, contact support.',
       AuthStatus.operationConflict =>
         'The server has a different record of this upload. Keep the recording and contact support.',
+      AuthStatus.verificationUnavailable when androidKeyRetry != null =>
+        'Android couldn’t prepare the installation key. ${_keyAdvice(androidKeyRetry)}',
       AuthStatus.verificationUnavailable => verificationUnavailable,
       AuthStatus.rateLimited =>
         'Wait a moment before trying to verify upload access again.',
@@ -76,6 +82,17 @@ String verificationMessage(AuthStatus status, {bool clockOff = false}) =>
       AuthStatus.sessionRevoked =>
         'This session was revoked. Reconnect to check upload access.',
       AuthStatus.unknown => 'MeshMapper couldn’t verify upload access.',
+    };
+
+String _keyAdvice(AndroidKeyRetry retry) => switch (retry) {
+      AndroidKeyRetry.connectivity =>
+        'Check your internet connection so Android can get verification keys, then try again.',
+      AndroidKeyRetry.update =>
+        'Install the latest Android update, restart your phone and try again.',
+      AndroidKeyRetry.support =>
+        'Contact MeshMapper support and include your debug log.',
+      AndroidKeyRetry.later =>
+        'Try again later. If this continues, send your debug log to MeshMapper support.',
     };
 
 Future<StartChoice?> showVerificationDialog(
@@ -159,7 +176,10 @@ class _VerificationDialogState extends State<VerificationDialog> {
         }.contains(status);
     final wait = _until.difference(clock.now());
     final request = reviewRequest(status);
+    final keyRetry = widget.failure.androidKeyRetry;
     final message = switch (status) {
+      AuthStatus.verificationUnavailable when keyRetry != null =>
+        verificationMessage(status, androidKeyRetry: keyRetry),
       AuthStatus.installRevoked when resumePersonal =>
         'Once an admin restores access, sign back in for uploads with the same account.',
       AuthStatus.verificationUnavailable when uploading => uploadUnconfirmed,
@@ -240,7 +260,8 @@ class _VerificationDialogState extends State<VerificationDialog> {
                   child: Semantics(
                 header: true,
                 child: Text(
-                    verificationTitle(status, clockOff: widget.clockOff),
+                    verificationTitle(status,
+                        clockOff: widget.clockOff, androidKeyRetry: keyRetry),
                     style: theme.textTheme.titleLarge!.copyWith(
                         fontSize: compact ? 19 : 22,
                         fontWeight: FontWeight.w600,

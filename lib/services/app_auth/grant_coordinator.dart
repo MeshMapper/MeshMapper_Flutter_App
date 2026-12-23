@@ -77,10 +77,9 @@ class GrantCoordinator extends ChangeNotifier {
   }
 
   (String, VerificationDetail)? _detail;
-  VerificationDetail? _retryDetail;
 
   VerificationDetail? get verificationDetail {
-    if (personalCheckUnsupported) return _retryDetail;
+    if (personalCheckUnsupported) return _event?.detail;
     final cached = _detail;
     if (cached == null ||
         status != AuthStatus.verificationUnsupported ||
@@ -125,14 +124,16 @@ class GrantCoordinator extends ChangeNotifier {
   int get authorityEpoch => _epoch;
   int _busy = 0;
   bool _closed = false;
-  AuthStatus? _event;
+  GrantFailure? _event;
+  AndroidKeyRetry? get androidKeyRetry =>
+      _hold == null ? _event?.androidKeyRetry : null;
   int _noticeRevision = 0;
 
   /// Only a request started after a transient failure can dismiss its notice.
   /// Never change the retry deadline, grant or persisted access decision here.
   void Function()? onMappingRecovery(Grant grant) {
     final notice = _event;
-    if (notice == null || !_transient(notice) || retryAfter != null) {
+    if (notice == null || !_transient(notice.status) || retryAfter != null) {
       return null;
     }
     final revision = _noticeRevision;
@@ -257,7 +258,7 @@ class GrantCoordinator extends ChangeNotifier {
     return status == null ? null : AuthStatus.values.byName(status as String);
   }
 
-  AuthStatus? get status => _hold ?? _event;
+  AuthStatus? get status => _hold ?? _event?.status;
 
   // An optional upgrade can fail without revoking the existing approval.
   bool get personalCheckUnsupported =>
@@ -265,7 +266,7 @@ class GrantCoordinator extends ChangeNotifier {
       enrolled &&
       _state?.approvalId != null &&
       _hold == null &&
-      _event == AuthStatus.verificationUnsupported;
+      _event?.status == AuthStatus.verificationUnsupported;
 
   /// The server refused a proof and dated its reply more than the proof
   /// window away from this phone's clock, which explains the refusal. Known
@@ -364,15 +365,19 @@ class GrantCoordinator extends ChangeNotifier {
         _check(epoch);
         debugLog('[AUTH] native key failure=${failure.failure.name}');
         _missing = failure.failure == NativeKeyFailure.missing;
-        _event = unavailable.status;
-        throw unavailable;
+        final problem = platform == AuthPlatform.android &&
+                failure.failure == NativeKeyFailure.unavailable
+            ? GrantFailure(AuthStatus.verificationUnavailable,
+                androidKeyRetry: failure.retry ?? AndroidKeyRetry.later)
+            : unavailable;
+        _event = problem;
+        throw problem;
       } on GrantFailure catch (failure) {
         // A synchronous refusal invalidates this epoch before persisting its
         // hold. Preserve the typed refusal for the initiating UI.
         debugLog('[AUTH] verification status=${failure.status.name}');
         if (current && epoch == _epoch) {
-          _event = failure.status;
-          _retryDetail = failure.detail;
+          _event = failure;
         }
         rethrow;
       } catch (error) {
@@ -383,7 +388,7 @@ class GrantCoordinator extends ChangeNotifier {
           _ => 'unexpected verification failure',
         };
         debugLog('[AUTH] $reason');
-        if (current && _epoch == epoch) _event = unavailable.status;
+        if (current && _epoch == epoch) _event = unavailable;
         throw unavailable;
       }
     }).whenComplete(() {
@@ -676,7 +681,17 @@ class GrantCoordinator extends ChangeNotifier {
       if (manual && _journal['staleDenial'] == 1) {
         return _reverifyAndroid(epoch);
       }
-      if (_state!.pendingOperation!.purpose == AuthPurpose.firstBinding) {
+      final pending = _state!.pendingOperation!;
+      final unsentEnrollment = pending.purpose == AuthPurpose.enroll &&
+          _method == AuthProvider.android &&
+          !enrolled &&
+          !_uncertain;
+      final expiry = unsentEnrollment ? _original?.expiresAt : null;
+      if (expiry != null && expiry <= _seconds) {
+        // No envelope left the phone. Fall through to reserve a fresh
+        // operation and alias now, without spending a retry on stale proof.
+        debugLog('[AUTH] replacing expired unsent Android enrollment');
+      } else if (pending.purpose == AuthPurpose.firstBinding) {
         // No admission can have started until this signing checkpoint
         // cleared. Any dispatched statement lives with the recording.
         await _save(epoch, _state!.checkpoint(journal: _journal));
@@ -877,7 +892,7 @@ class GrantCoordinator extends ChangeNotifier {
     if (!personal && !_personalExchange) return;
     _epoch++;
     _grant = null;
-    _event = AuthStatus.signInRequired;
+    _event = const GrantFailure(AuthStatus.signInRequired);
     if (!_closed) notifyListeners();
     // Do not wait for a network exchange to invalidate a local sign-in.
     // If it committed, recovery must resolve that operation before reauth.
@@ -923,10 +938,10 @@ class GrantCoordinator extends ChangeNotifier {
       if (sessionId == null) return;
       final previous = _event;
       _radioSession = sessionId;
-      _event = status;
+      _event = GrantFailure(status);
       notifyListeners();
       _radioSession = null;
-      if (_event == status) _event = previous;
+      if (_event?.status == status) _event = previous;
       return;
     }
     if (status == AuthStatus.sessionExpired ||
@@ -949,7 +964,7 @@ class GrantCoordinator extends ChangeNotifier {
     final failure = GrantFailure(status, retryAfter: retryAfter);
     if (_transient(status)) {
       _noticeRevision++;
-      _event = status;
+      _event = failure;
       notifyListeners();
     } else {
       _clockOffAt =
@@ -962,7 +977,7 @@ class GrantCoordinator extends ChangeNotifier {
   int _invalidate(AuthStatus status) {
     _epoch++;
     _grant = null;
-    _event = status;
+    _event = GrantFailure(status);
     notifyListeners();
     return _epoch;
   }
@@ -1021,7 +1036,9 @@ class GrantCoordinator extends ChangeNotifier {
     } on _SupersededRenewal {
       rethrow;
     } on GrantFailure catch (failure) {
-      if (current && _epoch != epoch && _event == failure.status) rethrow;
+      if (current && _epoch != epoch && _event?.status == failure.status) {
+        rethrow;
+      }
       _check(epoch);
       if (_transient(failure.status)) {
         if (optional && !_uncertain) await _discardExpired(epoch);

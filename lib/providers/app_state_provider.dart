@@ -13094,7 +13094,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         }
         if (choice != StartChoice.retry || auth.retryAfter != null) {
           if (action == VerificationAction.connect &&
-              failure.status == AuthStatus.verificationUnavailable) {
+              failure.status == AuthStatus.verificationUnavailable &&
+              failure.androidKeyRetry == null) {
             return {
               'success': false,
               'reason': 'network_error',

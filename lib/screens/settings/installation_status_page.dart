@@ -21,7 +21,8 @@ String installationStatus(GrantCoordinator? access) {
         status == AuthStatus.verificationUnsupported) {
       return 'Personal approval needed';
     }
-    return verificationTitle(status, clockOff: access.clockOff);
+    return verificationTitle(status,
+        clockOff: access.clockOff, androidKeyRetry: access.androidKeyRetry);
   }
   if (access.busy) return 'Checking upload access…';
   if (access.needsRecovery) return 'Verification incomplete';
@@ -122,7 +123,8 @@ class InstallationStatusPage extends StatelessWidget {
         'This phone or app version cannot be verified automatically. '
             '${access.platform == AuthPlatform.android ? "Android key attestation" : "Apple App Attest"} '
             'is unavailable. You can request personal uploads through My MeshMapper.',
-      final reason? => verificationMessage(reason, clockOff: access.clockOff),
+      final reason? => verificationMessage(reason,
+          clockOff: access.clockOff, androidKeyRetry: access.androidKeyRetry),
       _ when access.busy => 'Checking this installation with the server.',
       _ when access.needsRecovery => 'Try again to finish verification.',
       _ when access.enrolled && !access.hasMappingGrant =>
@@ -155,7 +157,9 @@ class InstallationStatusPage extends StatelessWidget {
         AppToast.error(
             context,
             delay == null
-                ? verificationMessage(failure.status, clockOff: access.clockOff)
+                ? verificationMessage(failure.status,
+                    clockOff: access.clockOff,
+                    androidKeyRetry: failure.androidKeyRetry)
                 : 'Try again in ${formatPortalBackoff(delay)}.');
       }
     }

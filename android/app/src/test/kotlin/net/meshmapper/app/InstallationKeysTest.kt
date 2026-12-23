@@ -388,6 +388,13 @@ class InstallationKeysTest {
         assertEquals(setOf(old), pairs.keys)
     }
 
+    @Test fun nativeDiagnosticsNeverForwardTheExceptionOrItsMessage() {
+        val failure = java.security.ProviderException("private", IOException("private"))
+        assertEquals(mapOf("category" to "provider"), installationDiagnostics(failure))
+        assertEquals(mapOf("category" to "io"), installationDiagnostics(IOException("private")))
+        assertNull(installationDiagnostics(IllegalStateException("private")))
+    }
+
     @Test fun keyStoreFailuresAndBadChainsAreNeverCalledUnsupported() {
         val op = op("create", 5)
         val c = challenge("enroll", op, 0)

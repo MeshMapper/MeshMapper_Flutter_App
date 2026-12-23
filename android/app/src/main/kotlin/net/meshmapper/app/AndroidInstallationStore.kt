@@ -54,7 +54,8 @@ internal object InstallationChannel {
                     main.post { result.success(value) }
                 } catch (error: Exception) {
                     val code = installationCode(error)
-                    main.post { result.error(code, null, null) }
+                    val details = if (code == "unavailable") installationDiagnostics(error) else null
+                    main.post { result.error(code, null, details) }
                 }
             }
         }
@@ -68,6 +69,25 @@ internal fun installationCode(error: Exception): String = when (error) {
     is UserNotAuthenticatedException -> "locked"
     is IllegalArgumentException -> "denied"
     else -> "unavailable"
+}
+
+// ProviderException can wrap the actionable Keystore error. Only public
+// codes and fixed categories cross the channel, never messages or aliases.
+internal fun installationDiagnostics(error: Exception): Map<String, Any>? {
+    if (Build.VERSION.SDK_INT >= 33) {
+        val cause = generateSequence<Throwable>(error) { it.cause }.take(8)
+            .filterIsInstance<android.security.KeyStoreException>().firstOrNull()
+        if (cause != null) {
+            val retry = if (cause.isTransientFailure) cause.retryPolicy
+                else android.security.KeyStoreException.RETRY_NEVER
+            return mapOf("keystore" to cause.numericErrorCode, "retry" to retry)
+        }
+    }
+    return when (error) {
+        is java.security.ProviderException -> mapOf("category" to "provider")
+        is IOException -> mapOf("category" to "io")
+        else -> null
+    }
 }
 
 // What Keystore reports for one key. Android 12 and later name a security
