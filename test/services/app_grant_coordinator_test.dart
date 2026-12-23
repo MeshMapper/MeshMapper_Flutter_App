@@ -5529,6 +5529,70 @@ void main() {
     }
   });
 
+  for (final signedIn in [false, true]) {
+    testWidgets('guided key fallback opens only the chosen step (signed in: $signedIn)',
+        (tester) async {
+      final app = (await tester.runAsync(() async {
+        if (!signedIn) await portal.logout();
+        final app = await provider((_, __, ___, ____) async => fail('no drive'));
+        attestRefusal = 'unavailable';
+        attestDetails = {'generationFailed': true, 'keystore': 16, 'retry': 1};
+        await expectLater(require(), failed);
+        await expectLater(coordinator.verifyAgain(), failed);
+        return app;
+      }))!;
+      final key = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+          value: app, child: MaterialApp(navigatorKey: key, home: const Scaffold())));
+      final choice = showInstallationVerification(key.currentState!.overlay!.context,
+          const GrantFailure(AuthStatus.androidKeyFailed),
+          action: VerificationAction.connect);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('hardware key attestation'), findsOneWidget);
+      expect(find.text('Installation Status'), findsNothing);
+      expect(browser, isEmpty);
+      expect(find.text('Retry verification'), findsNothing);
+      expect(find.byType(Divider), findsNothing);
+      expect(find.byType(FilledButton), findsOneWidget);
+      expect(tester.getCenter(find.text('Learn more')).dy,
+          lessThan(tester.getCenter(find.byType(FilledButton)).dy));
+      expect(tester.getCenter(find.text('Go Offline')).dy,
+          greaterThan(tester.getCenter(find.byType(FilledButton)).dy));
+      await tester.tap(find.widgetWithText(FilledButton,
+          signedIn ? 'Request personal uploads' : 'Sign in with MeshMapper'));
+      await tester.pumpAndSettle();
+      expect(await choice, isNull);
+      expect(starts, isEmpty);
+      if (signedIn) {
+        expect(browser, isEmpty);
+        expect(find.text('Allow personal uploads?'), findsOneWidget);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+        expect(find.text('Allow personal uploads?'), findsNothing);
+        expect(starts, isEmpty);
+        expect(find.text('Request personal uploads'), findsOneWidget);
+      } else {
+        expect(browser.single.origin, ServerConfig.portalUrl);
+        expect(find.text('Allow personal uploads?'), findsNothing);
+        await tester.runAsync(() => signIn(1));
+        await tester.pumpAndSettle();
+        expect(find.text('Allow personal uploads?'), findsOneWidget);
+        expect(starts, isEmpty);
+        await tester.tap(find.text('Continue in browser'));
+        await tester.pumpAndSettle();
+        await tester.runAsync(() => pumpEventQueue());
+        await tester.pumpAndSettle();
+        expect(starts, hasLength(1));
+        expect(find.text('Back to Connect'), findsNothing);
+        await tester.runAsync(() => callback());
+        await tester.pumpAndSettle();
+        expect(find.text('Back to Connect'), findsOneWidget);
+        expect(app.isConnected, isFalse);
+      }
+      expect(find.text('Learn more'), findsOneWidget);
+    });
+  }
+
   testWidgets('repeated Android generation failures keep both choices visible',
       (tester) async {
     final app = (await tester.runAsync(() async {
@@ -5539,7 +5603,7 @@ void main() {
       expect(
           verificationMessage(coordinator.status!,
               androidKeyRetry: coordinator.androidKeyRetry),
-          contains('Retry verification'));
+          contains('If it fails again'));
       await expectLater(coordinator.verifyAgain(), failed);
       return app;
     }))!;
@@ -5553,6 +5617,7 @@ void main() {
     await tester.runAsync(() => coordinator.verifyAgain(fresh: true));
     await tester.pumpAndSettle();
     expect(find.text('Last check passed'), findsOneWidget);
+    expect(find.text('Learn more'), findsOneWidget);
     expect(find.text('Request personal uploads'), findsNothing);
     expect(starts, isEmpty);
   });
@@ -8453,7 +8518,9 @@ class _SyntheticProvider extends AppStateProvider {
       required super.connected,
       required super.timeout,
       required super.recording})
-      : super.forAuthorizationTests();
+      : super.forAuthorizationTests() {
+    grants!.portal.onAccountChanged = notifyListeners;
+  }
 
   @override
   String get zoneCode => 'TEST';

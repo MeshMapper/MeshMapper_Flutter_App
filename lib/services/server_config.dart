@@ -71,6 +71,9 @@ class ServerConfig {
   /// Debug-log upload and bug-report door.
   static String get debugSubmitUrl => '$siteUrl/debug/submitdebug.php';
 
+  static const String verificationHelpUrl =
+      'https://wiki.$liveDomain/app_verification/';
+
   /// First-run guide on the main site.
   static String get onboardingUrl => '$siteUrl/?onboarding';
 

@@ -14,7 +14,6 @@ import 'models/noise_floor_session.dart';
 import 'providers/app_state_provider.dart';
 import 'screens/main_scaffold.dart';
 import 'screens/settings/installation_status_page.dart';
-import 'widgets/verification_dialog.dart';
 import 'services/bluetooth/bluetooth_service.dart';
 import 'services/bluetooth/mobile_bluetooth.dart';
 import 'services/bluetooth/web_bluetooth.dart';
@@ -365,14 +364,8 @@ class _ThemedAppState extends State<_ThemedApp> {
           final navigator = _navigator.currentState;
           final overlay = navigator?.overlay;
           if (navigator == null || overlay == null || !mounted) return null;
-          return showVerificationDialog(overlay.context, failure,
-              action: action,
-              update: update,
-              requiresReauthentication:
-                  appState.grants?.requiresReauthentication ?? false,
-              clockOff: appState.grants?.clockOff ?? false,
-              openInstallation: () => navigator.push(MaterialPageRoute<void>(
-                  builder: (_) => const InstallationStatusPage())));
+          return showInstallationVerification(overlay.context, failure,
+              action: action, update: update);
         };
 
         return MaterialApp(

@@ -5,6 +5,7 @@ import '../../providers/app_state_provider.dart';
 import '../../services/app_auth/enrollment_client.dart';
 import '../../services/app_auth/grant_coordinator.dart';
 import '../../services/app_auth/models.dart';
+import '../../utils/store_links.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/verification_dialog.dart';
 import 'portal_actions.dart';
@@ -35,21 +36,64 @@ String installationStatus(GrantCoordinator? access) {
   return 'Not yet verified';
 }
 
-String _automaticCheckReason(VerificationDetail detail) => switch (detail) {
-  VerificationDetail.bootloader =>
-    'Android reported that this phone’s bootloader is unlocked.',
-  VerificationDetail.operatingSystem =>
-    'MeshMapper doesn’t recognize the signing key for this version of Android.',
-  VerificationDetail.bootState =>
-    'Android couldn’t confirm a supported boot state.',
-  VerificationDetail.appSigner =>
-    'MeshMapper doesn’t recognize the key that signed this copy of the app.',
-};
+/// A portal handoff ends the original attempt. A browser callback can
+/// update access, but cannot connect a radio or upload a saved recording.
+Future<StartChoice?> showInstallationVerification(
+    BuildContext context, GrantFailure failure,
+    {required VerificationAction action, StoreLink? update}) {
+  final app = context.read<AppStateProvider>();
+  final access = app.grants;
+  final navigator = Navigator.of(context);
+  final offer = access != null &&
+      access.status == failure.status &&
+      access.canConsent &&
+      !access.keyMissing &&
+      !app.isConnected &&
+      !app.isAutoReconnecting &&
+      !app.isSwitchingServer &&
+      const {
+        AuthStatus.androidKeyFailed,
+        AuthStatus.deviceUnsupported,
+        AuthStatus.verificationUnsupported,
+      }.contains(failure.status);
+  final step = !offer
+      ? null
+      : app.isPortalLoggedIn
+          ? PersonalUploadStep.request
+          : PersonalUploadStep.signIn;
+  return showVerificationDialog(
+    context,
+    failure,
+    action: action,
+    update: update,
+    requiresReauthentication: access?.requiresReauthentication ?? false,
+    clockOff: access?.clockOff ?? false,
+    personalStep: step,
+    openInstallation: () {
+      if (!navigator.mounted || app.grants != access) return;
+      navigator.push(MaterialPageRoute<void>(
+          builder: (_) => InstallationStatusPage(
+              setup: offer ? access : null,
+              fromConnect: action == VerificationAction.connect)));
+    },
+  );
+}
 
-class InstallationStatusPage extends StatelessWidget {
-  const InstallationStatusPage({super.key});
+class InstallationStatusPage extends StatefulWidget {
+  const InstallationStatusPage(
+      {super.key, this.setup, this.fromConnect = false});
 
   static const title = 'Installation Status';
+  final GrantCoordinator? setup;
+  final bool fromConnect;
+
+  @override
+  State<InstallationStatusPage> createState() => _InstallationStatusPageState();
+}
+
+class _InstallationStatusPageState extends State<InstallationStatusPage> {
+  bool _openedLogin = false;
+  bool _offeredConsent = false;
 
   @override
   Widget build(BuildContext context) {
@@ -57,7 +101,11 @@ class InstallationStatusPage extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(
         toolbarHeight: 40,
-        title: const Text(title, style: TextStyle(fontSize: 18)),
+        title: Text(
+            widget.setup == null
+                ? InstallationStatusPage.title
+                : 'Personal uploads',
+            style: const TextStyle(fontSize: 18)),
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
@@ -73,6 +121,7 @@ class InstallationStatusPage extends StatelessWidget {
                     'MeshMapper couldn’t read the installation status. Try connecting again.'),
               ),
             ]),
+          const VerificationHelpButton(),
         ],
       ),
     );
@@ -107,17 +156,26 @@ class InstallationStatusPage extends StatelessWidget {
         !access.keyMissing &&
         !access.busy &&
         !access.awaitingConsent;
+    final guided = widget.setup == access;
     final summary = switch (status) {
       _ when access.keyMissing =>
         'A new installation needs fresh verification or a new personal approval. '
             'Your saved drives stay on this phone.',
       _ when access.awaitingConsent =>
         'Finish authorizing uploads in your browser or cancel this request.',
+      _ when guided && showConsent && appState.isPortalLoggedIn =>
+        'Request permission to upload your drives with this account. '
+            'You’ll confirm the request in the MeshMapper Portal.',
+      AuthStatus.androidKeyFailed => personalUploadMessage(
+          AuthStatus.androidKeyFailed,
+          appState.isPortalLoggedIn
+              ? PersonalUploadStep.request
+              : PersonalUploadStep.signIn),
       AuthStatus.verificationUnsupported when access.personalCheckUnsupported =>
-        '${detail == null ? "Automatic verification is unavailable." : _automaticCheckReason(detail)} '
+        '${detail == null ? "Automatic verification is unavailable." : automaticCheckReason(detail)} '
             'Your personal upload approval still applies.',
       AuthStatus.verificationUnsupported when detail != null =>
-        '${_automaticCheckReason(detail)} '
+        '${automaticCheckReason(detail)} '
             'You can request personal uploads through My MeshMapper.',
       AuthStatus.deviceUnsupported when access.platform != AuthPlatform.other =>
         'This phone or app version cannot be verified automatically. '
@@ -221,6 +279,42 @@ class InstallationStatusPage extends StatelessWidget {
           () => access.beginConsent(purpose, confirmedReplacement: replace));
     }
 
+    // The dialog chose setup explicitly. Wait until the connection attempt
+    // unwinds, then open each step just once. Cancel leaves manual controls.
+    if (guided &&
+        mayChange &&
+        showConsent &&
+        !_offeredConsent &&
+        !access.keyMissing &&
+        !access.awaitingConsent) {
+      final signedIn = appState.isPortalLoggedIn;
+      if (signedIn || !_openedLogin) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!context.mounted ||
+              ModalRoute.isCurrentOf(context) != true ||
+              appState.grants != access ||
+              !access.canConsent ||
+              appState.isPortalLoggedIn != signedIn ||
+              _offeredConsent ||
+              appState.isConnected ||
+              appState.isConnecting ||
+              appState.verifying ||
+              appState.isSwitchingServer ||
+              appState.isAutoReconnecting ||
+              appState.isUploadingOfflineSession) {
+            return;
+          }
+          if (signedIn) {
+            _offeredConsent = true;
+            confirm(AuthPurpose.portalConsent);
+          } else if (!_openedLogin) {
+            _openedLogin = true;
+            startPortalSignIn(context, appState);
+          }
+        });
+      }
+    }
+
     final request = access.keyMissing || access.awaitingConsent
         ? null
         : reviewRequest(status);
@@ -266,7 +360,8 @@ class InstallationStatusPage extends StatelessWidget {
           TextButton(
               onPressed:
                   mayChange ? () => startPortalSignIn(context, appState) : null,
-              child: const Text('Sign in for uploads')),
+              child: Text(
+                  guided ? 'Sign in with MeshMapper' : 'Sign in for uploads')),
         if (showConsent && appState.isPortalLoggedIn)
           TextButton(
               onPressed:
@@ -322,7 +417,11 @@ class InstallationStatusPage extends StatelessWidget {
           const SizedBox(height: 8),
           Text(summary, style: body),
           if (request != null) UploadReviewLink(request: request, body: body),
-          if (actions.isNotEmpty) ...[
+          if (guided && verified && widget.fromConnect)
+            FilledButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Back to Connect')),
+          if (actions.isNotEmpty && !(guided && verified)) ...[
             Divider(height: 20, color: theme.dividerColor),
             TextButtonTheme(
                 data: TextButtonThemeData(

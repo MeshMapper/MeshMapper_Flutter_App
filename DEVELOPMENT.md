@@ -1718,7 +1718,16 @@ distribution with the personal build override.
 
 During first Android enrollment only, the app remembers one provider failure
 generating a challenged request key. A second failure before any enrollment
-is sent offers **Request personal uploads** alongside **Retry verification**.
+is sent offers **Sign in with MeshMapper** or, for a signed-in account,
+**Request personal uploads**. **Retry verification** stays available in
+**Settings > Installation Status**. **Learn more** opens the public wiki
+without sending any installation or account details.
+
+The guided route closes the original attempt. It opens sign-in if needed,
+then asks for confirmation once on return. Cancellation leaves the manual
+controls available. Approval offers a way back to Connect and never starts
+a connection automatically.
+
 The checkpoint survives a restart or an expired challenge. An intervening
 different native error clears the first failure. The local `androidKeyFailed`
 status never claims the device lacks attestation and sends no fallback header.

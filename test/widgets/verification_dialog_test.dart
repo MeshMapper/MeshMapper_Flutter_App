@@ -13,6 +13,55 @@ void main() {
   const blocked =
       GrantFailure(AuthStatus.installRevoked, requestId: 'private-request-id');
 
+  testWidgets('first key failure prioritizes retry and opens help in place',
+      (tester) async {
+    final key = GlobalKey<NavigatorState>();
+    await tester
+        .pumpWidget(MaterialApp(navigatorKey: key, home: const Scaffold()));
+    final urls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(mail,
+        (call) async {
+      urls.add(call.arguments['url'] as String);
+      return true;
+    });
+    final choice = showVerificationDialog(
+        key.currentState!.overlay!.context,
+        const GrantFailure(AuthStatus.verificationUnavailable,
+            androidKeyRetry: AndroidKeyRetry.firstFailure),
+        action: VerificationAction.connect);
+    await tester.pumpAndSettle();
+    expect(find.text('Unable to verify installation'), findsOneWidget);
+    expect(find.text('Sign in with MeshMapper'), findsNothing);
+    final retry = find.widgetWithText(FilledButton, 'Retry verification');
+    expect(tester.getCenter(retry).dy,
+        lessThan(tester.getCenter(find.text('Go Offline')).dy));
+    await tester.tap(find.text('Learn more'));
+    await tester.pumpAndSettle();
+    expect(urls, ['https://wiki.meshmapper.net/app_verification/']);
+    await tester.tap(retry);
+    expect(await choice, StartChoice.retry);
+  });
+
+  testWidgets('missing browser leaves the guide address and offline action',
+      (tester) async {
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(mail, (_) async => false);
+    final key = GlobalKey<NavigatorState>();
+    await tester
+        .pumpWidget(MaterialApp(navigatorKey: key, home: const Scaffold()));
+    final choice = showVerificationDialog(key.currentState!.overlay!.context,
+        const GrantFailure(AuthStatus.androidKeyFailed),
+        action: VerificationAction.connect,
+        personalStep: PersonalUploadStep.signIn,
+        openInstallation: () => fail('help cannot start sign-in'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Learn more'));
+    await tester.pumpAndSettle();
+    expect(find.text(ServerConfig.verificationHelpUrl), findsOneWidget);
+    await tester.tap(find.text('Go Offline'));
+    expect(await choice, StartChoice.offline);
+  });
+
   testWidgets('review opens a private draft and leaves the drive choice open',
       (tester) async {
     final key = GlobalKey<NavigatorState>();
@@ -361,11 +410,19 @@ void main() {
     await tester.ensureVisible(offline);
     expect(tester.widget<FilledButton>(offline).onPressed, isNotNull);
     expect(
-        tester.widget<TextButton>(find.byType(TextButton)).onPressed, isNull);
+        tester
+            .widget<TextButton>(
+                find.widgetWithText(TextButton, 'Retry in 3 seconds'))
+            .onPressed,
+        isNull);
     await tester.pump(const Duration(seconds: 2));
     expect(find.text('Retry in 1 second'), findsOneWidget);
     expect(
-        tester.widget<TextButton>(find.byType(TextButton)).onPressed, isNull);
+        tester
+            .widget<TextButton>(
+                find.widgetWithText(TextButton, 'Retry in 1 second'))
+            .onPressed,
+        isNull);
     await tester.pump(const Duration(seconds: 1));
     await tester.pumpAndSettle();
     final retry = find.text('Retry verification');

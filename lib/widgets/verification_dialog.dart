@@ -16,6 +16,9 @@ import 'offline_mode_toggle.dart';
 String verificationTitle(AuthStatus status,
         {bool clockOff = false, AndroidKeyRetry? androidKeyRetry}) =>
     switch (status) {
+      AuthStatus.verificationUnavailable
+          when androidKeyRetry == AndroidKeyRetry.firstFailure =>
+        'Unable to verify installation',
       AuthStatus.verificationUnavailable when androidKeyRetry != null =>
         'Android verification unavailable',
       AuthStatus.verificationUnavailable => connectionInterrupted,
@@ -31,9 +34,9 @@ String verificationTitle(AuthStatus status,
       AuthStatus.signInRequired => 'Sign in required',
       AuthStatus.consentWithdrawn => 'Upload permission needed',
       AuthStatus.verificationUnsupported ||
-      AuthStatus.deviceUnsupported ||
-      AuthStatus.androidKeyFailed =>
+      AuthStatus.deviceUnsupported =>
         'Personal uploads',
+      AuthStatus.androidKeyFailed => 'Can’t verify this app',
       AuthStatus.buildBlocked || AuthStatus.updateRequired => 'Update required',
       AuthStatus.operationConflict => 'Upload conflict',
       AuthStatus.grantExpired => 'Verification expired',
@@ -62,8 +65,7 @@ String verificationMessage(AuthStatus status,
       AuthStatus.verificationUnsupported =>
         'This installation could not be verified. You can request personal uploads.',
       AuthStatus.androidKeyFailed =>
-        'Android couldn’t create the installation key after two attempts. '
-            'Try verification again or request personal uploads through My MeshMapper.',
+        personalUploadMessage(status, PersonalUploadStep.signIn),
       AuthStatus.deviceUnsupported =>
         'This phone or app version cannot be verified automatically. '
             'Sign in to request personal uploads for this installation.',
@@ -77,7 +79,8 @@ String verificationMessage(AuthStatus status,
       AuthStatus.operationConflict =>
         'The server has a different record of this upload. Keep the recording and contact support.',
       AuthStatus.verificationUnavailable when androidKeyRetry != null =>
-        'Android couldn’t prepare the installation key. ${_keyAdvice(androidKeyRetry)}',
+        'Android couldn’t create the installation key for this app. '
+            '${_keyAdvice(androidKeyRetry)}',
       AuthStatus.verificationUnavailable => verificationUnavailable,
       AuthStatus.rateLimited =>
         'Wait a moment before trying to verify upload access again.',
@@ -88,9 +91,12 @@ String verificationMessage(AuthStatus status,
       AuthStatus.unknown => 'MeshMapper couldn’t verify upload access.',
     };
 
+const _keyFailure = 'Android couldn’t create a verification key. '
+    'Your phone may not support hardware key attestation.';
+
 String _keyAdvice(AndroidKeyRetry retry) => switch (retry) {
       AndroidKeyRetry.firstFailure =>
-        'Tap Retry verification. If Android can’t create the key again, you can request personal uploads.',
+        'If it fails again, you can request personal uploads.',
       AndroidKeyRetry.connectivity =>
         'Check your internet connection so Android can get verification keys, then try again.',
       AndroidKeyRetry.update =>
@@ -101,11 +107,39 @@ String _keyAdvice(AndroidKeyRetry retry) => switch (retry) {
         'Try again later. If this continues, send your debug log to MeshMapper support.',
     };
 
+String automaticCheckReason(VerificationDetail detail) => switch (detail) {
+      VerificationDetail.bootloader =>
+        'Android reported that this phone’s bootloader is unlocked.',
+      VerificationDetail.operatingSystem =>
+        'MeshMapper doesn’t recognize the signing key for this version of Android.',
+      VerificationDetail.bootState =>
+        'Android couldn’t confirm a supported boot state.',
+      VerificationDetail.appSigner =>
+        'MeshMapper doesn’t recognize the key that signed this copy of the app.',
+    };
+
+enum PersonalUploadStep { signIn, request }
+
+String personalUploadMessage(AuthStatus status, PersonalUploadStep step,
+    {VerificationDetail? detail}) {
+  final reason = switch (status) {
+    AuthStatus.androidKeyFailed => _keyFailure,
+    AuthStatus.verificationUnsupported when detail != null =>
+      automaticCheckReason(detail),
+    _ => 'This installation couldn’t be verified automatically.',
+  };
+  final next = step == PersonalUploadStep.signIn
+      ? 'Sign in to request personal uploads.'
+      : 'You can request personal uploads instead.';
+  return '$reason $next';
+}
+
 Future<StartChoice?> showVerificationDialog(
         BuildContext context, GrantFailure failure,
         {required VerificationAction action,
         StoreLink? update,
         VoidCallback? openInstallation,
+        PersonalUploadStep? personalStep,
         bool requiresReauthentication = false,
         bool clockOff = false}) =>
     showDialog<StartChoice>(
@@ -115,6 +149,7 @@ Future<StartChoice?> showVerificationDialog(
             action: action,
             update: update,
             openInstallation: openInstallation,
+            personalStep: personalStep,
             requiresReauthentication: requiresReauthentication,
             clockOff: clockOff));
 
@@ -125,12 +160,14 @@ class VerificationDialog extends StatefulWidget {
       required this.action,
       this.update,
       this.openInstallation,
+      this.personalStep,
       this.requiresReauthentication = false,
       this.clockOff = false});
   final GrantFailure failure;
   final VerificationAction action;
   final StoreLink? update;
   final VoidCallback? openInstallation;
+  final PersonalUploadStep? personalStep;
 
   /// An existing personal approval needs a fresh browser decision.
   final bool requiresReauthentication;
@@ -184,7 +221,10 @@ class _VerificationDialogState extends State<VerificationDialog> {
     final wait = _until.difference(clock.now());
     final request = reviewRequest(status);
     final keyRetry = widget.failure.androidKeyRetry;
+    final step = widget.personalStep;
     final message = switch (status) {
+      _ when step != null =>
+        personalUploadMessage(status, step, detail: widget.failure.detail),
       AuthStatus.verificationUnavailable when keyRetry != null =>
         verificationMessage(status, androidKeyRetry: keyRetry),
       AuthStatus.installRevoked when resumePersonal =>
@@ -197,7 +237,6 @@ class _VerificationDialogState extends State<VerificationDialog> {
     };
     final retry = widget.action != VerificationAction.recheck &&
         (outage ||
-            status == AuthStatus.androidKeyFailed ||
             (status == AuthStatus.installRevoked && !resumePersonal) ||
             status == AuthStatus.proofInvalid ||
             status == AuthStatus.updateRequired ||
@@ -206,6 +245,9 @@ class _VerificationDialogState extends State<VerificationDialog> {
     final update = widget.update;
     final hasAction = openSetup != null || update != null;
 
+    final keyProblem =
+        keyRetry != null || status == AuthStatus.androidKeyFailed;
+    final retryFirst = keyProblem && !hasAction && retry;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final dark = colors.brightness == Brightness.dark;
@@ -232,12 +274,14 @@ class _VerificationDialogState extends State<VerificationDialog> {
     final retryLabel = switch (widget.action) {
       _ when waiting =>
         'Retry in $seconds ${seconds == 1 ? 'second' : 'seconds'}',
+      _ when keyProblem => 'Retry verification',
       VerificationAction.upload when outage => 'Retry upload',
       VerificationAction.checkZone => 'Retry zone check',
       _ when outage => 'Retry verification',
       _ => 'Try again',
     };
     final guidance = switch (widget.action) {
+      VerificationAction.connect when keyProblem || step != null => null,
       VerificationAction.connect =>
         'Offline mode saves this drive on your phone. To upload it later, go to Settings › Data › Offline Sessions.',
       VerificationAction.upload
@@ -284,7 +328,7 @@ class _VerificationDialogState extends State<VerificationDialog> {
               ),
             ]),
             const SizedBox(height: 8),
-            Text(message, style: body),
+            VerificationHelpButton(message: message, style: body),
             if (request != null) ...[
               const SizedBox(height: 4),
               UploadReviewLink(request: request, body: body),
@@ -301,7 +345,13 @@ class _VerificationDialogState extends State<VerificationDialog> {
                   Navigator.pop(context);
                   openSetup();
                 },
-                child: const Text('Installation Status'),
+                child: Text(
+                    switch (step) {
+                      PersonalUploadStep.signIn => 'Sign in with MeshMapper',
+                      PersonalUploadStep.request => 'Request personal uploads',
+                      null => 'Installation Status',
+                    },
+                    textAlign: TextAlign.center),
               ),
             if (update != null)
               FilledButton(
@@ -314,23 +364,8 @@ class _VerificationDialogState extends State<VerificationDialog> {
                 },
                 child: Text(update.label, textAlign: TextAlign.center),
               ),
-            if (allowOffline)
-              if (hasAction)
-                TextButton.icon(
-                  style: TextButton.styleFrom(foregroundColor: accent),
-                  onPressed: goOffline,
-                  icon: const Icon(OfflineModeToggle.goOfflineIcon, size: 18),
-                  label: const Text(OfflineModeToggle.goOfflineLabel),
-                )
-              else
-                FilledButton.icon(
-                  style: primaryStyle,
-                  onPressed: goOffline,
-                  icon: const Icon(OfflineModeToggle.goOfflineIcon, size: 18),
-                  label: const Text(OfflineModeToggle.goOfflineLabel),
-                ),
             if (retry)
-              if (!allowOffline && !hasAction)
+              if (retryFirst || !allowOffline && !hasAction)
                 FilledButton(
                   style: primaryStyle,
                   onPressed: waiting ? null : tryAgain,
@@ -356,9 +391,87 @@ class _VerificationDialogState extends State<VerificationDialog> {
                   ),
                 ),
               ],
+            if (allowOffline)
+              if (hasAction || retryFirst)
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                      foregroundColor: colors.onSurfaceVariant),
+                  onPressed: goOffline,
+                  icon: const Icon(OfflineModeToggle.goOfflineIcon, size: 18),
+                  label: const Text(OfflineModeToggle.goOfflineLabel),
+                )
+              else
+                FilledButton.icon(
+                  style: primaryStyle,
+                  onPressed: goOffline,
+                  icon: const Icon(OfflineModeToggle.goOfflineIcon, size: 18),
+                  label: const Text(OfflineModeToggle.goOfflineLabel),
+                ),
           ],
         ),
       ),
+    );
+  }
+}
+
+class VerificationHelpButton extends StatefulWidget {
+  const VerificationHelpButton({super.key, this.message, this.style});
+
+  final String? message;
+  final TextStyle? style;
+
+  @override
+  State<VerificationHelpButton> createState() => _VerificationHelpButtonState();
+}
+
+class _VerificationHelpButtonState extends State<VerificationHelpButton> {
+  bool _showUrl = false;
+
+  Future<void> _open() async {
+    try {
+      if (await launchUrl(Uri.parse(ServerConfig.verificationHelpUrl),
+          mode: LaunchMode.externalApplication)) {
+        return;
+      }
+    } on Exception {
+      // Keep a copyable address available when there is no browser.
+    }
+    if (mounted) setState(() => _showUrl = true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final inline = widget.message != null;
+    final help = TextButton(
+      onPressed: _open,
+      style: TextButton.styleFrom(
+        foregroundColor: verificationAccent(context),
+        padding: inline ? EdgeInsets.zero : null,
+        minimumSize: inline ? Size.zero : null,
+        tapTargetSize: inline ? MaterialTapTargetSize.shrinkWrap : null,
+      ),
+      child: const Text('Learn more'),
+    );
+    return Column(
+      crossAxisAlignment:
+          inline ? CrossAxisAlignment.start : CrossAxisAlignment.center,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (inline)
+          Text.rich(
+            TextSpan(text: '${widget.message} ', children: [
+              WidgetSpan(
+                alignment: PlaceholderAlignment.baseline,
+                baseline: TextBaseline.alphabetic,
+                child: help,
+              ),
+            ]),
+            style: widget.style,
+          )
+        else
+          help,
+        if (_showUrl) const SelectableText(ServerConfig.verificationHelpUrl),
+      ],
     );
   }
 }
