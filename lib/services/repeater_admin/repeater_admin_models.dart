@@ -204,11 +204,10 @@ class AdminProof {
   /// True when both the login and the access list agree the app is admin.
   bool get isProven => loginAdmin && aclConfirmed;
 
-  /// The wire shape of this proof, as sent with a repeater claim.
+  /// Signed claims accept only these three fields. Keep ACL permissions local.
   Map<String, dynamic> toWire() => {
         'login': loginAdmin ? 'admin' : 'guest',
         'acl': aclConfirmed,
-        'perms': aclPerms ?? 0,
         'fw_level': fwLevel,
       };
 }

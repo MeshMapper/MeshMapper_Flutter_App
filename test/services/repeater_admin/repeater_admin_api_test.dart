@@ -5,9 +5,18 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mesh_mapper/services/app_auth/mapping_authorization.dart';
 import 'package:mesh_mapper/services/repeater_admin/repeater_admin_api.dart';
+import 'package:mesh_mapper/services/repeater_admin/repeater_admin_models.dart';
 
 /// Request shapes pinned by MeshMapper_Server/docs/APP_API.md.
 void main() {
+  const adminProof = AdminProof(
+    loginAdmin: true,
+    aclConfirmed: true,
+    aclPerms: 3,
+    fwLevel: 2,
+    aclEntries: 4,
+    ownEntryIsAdmin: true,
+  );
   http.Request? seen;
   String? sessionId = 'YOW-20260910-0001';
   String? radioConfig = '910.525,62.5,7,5';
@@ -40,12 +49,7 @@ void main() {
           'administrators': ['Alice', 'Bob'],
           'claimed_at': 10,
           'updated_at': 20,
-        })).claim('ab' * 32, {
-      'login': 'admin',
-      'acl': true,
-      'perms': 3,
-      'fw_level': 2
-    });
+        })).claim('ab' * 32, adminProof.toWire());
     expect(seen!.url.toString(), RepeaterAdminApi.endpoint);
     expect(seen!.headers['content-type'], startsWith('application/json'));
     final b = body();
@@ -53,8 +57,7 @@ void main() {
     expect(b['action'], 'claim');
     expect(b['app_ver'], '1.4.0');
     expect(b['repeater'], 'AB' * 32);
-    expect(
-        b['proof'], {'login': 'admin', 'acl': true, 'perms': 3, 'fw_level': 2});
+    expect(b['proof'], {'login': 'admin', 'acl': true, 'fw_level': 2});
     expect(b.keys.toSet().intersection(RepeaterAdminApi.forbiddenTopLevelKeys),
         isEmpty);
     expect(result.ok, isTrue);
@@ -197,8 +200,8 @@ void main() {
   });
 
   test('every action carries the radio config at the top level', () async {
-    await api((_) => ok({'administrators': []})).claim(
-        'ab' * 32, {'login': 'admin', 'acl': true, 'perms': 3, 'fw_level': 2});
+    await api((_) => ok({'administrators': []}))
+        .claim('ab' * 32, adminProof.toWire());
     expect(body()['radio_freq'], '910.525,62.5,7,5');
 
     await api((_) => ok({})).unclaim('ab' * 32);

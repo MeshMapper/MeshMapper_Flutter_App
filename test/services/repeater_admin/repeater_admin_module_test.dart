@@ -142,8 +142,7 @@ void main() {
       3,
     ]);
 
-    expect(await future,
-        {'login': 'admin', 'acl': true, 'perms': 3, 'fw_level': 2});
+    expect(await future, {'login': 'admin', 'acl': true, 'fw_level': 2});
   });
 
   test('NeighboursModule.run returns the page fetched by the real session',

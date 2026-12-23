@@ -421,7 +421,7 @@ void main() {
   });
 
   group('AdminProof', () {
-    test('toWire is the claim proof', () {
+    test('claim proof keeps the radio permission byte local', () {
       const proof = AdminProof(
           loginAdmin: true,
           aclConfirmed: true,
@@ -430,8 +430,7 @@ void main() {
           aclEntries: 1,
           ownEntryIsAdmin: true);
       expect(proof.isProven, isTrue);
-      expect(proof.toWire(),
-          {'login': 'admin', 'acl': true, 'perms': 3, 'fw_level': 2});
+      expect(proof.toWire(), {'login': 'admin', 'acl': true, 'fw_level': 2});
     });
     test('unanswered ACL is not proven', () {
       const proof = AdminProof(
@@ -440,8 +439,8 @@ void main() {
           aclEntries: 0,
           ownEntryIsAdmin: false);
       expect(proof.isProven, isFalse);
-      expect(proof.toWire(),
-          {'login': 'admin', 'acl': false, 'perms': 0, 'fw_level': null});
+      expect(
+          proof.toWire(), {'login': 'admin', 'acl': false, 'fw_level': null});
     });
   });
 

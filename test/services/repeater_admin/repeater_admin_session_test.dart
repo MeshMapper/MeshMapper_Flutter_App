@@ -362,8 +362,8 @@ void main() {
       final proof = session.proof!;
       expect(proof.isProven, isTrue);
       expect(proof.aclEntries, 2);
-      expect(proof.toWire(),
-          {'login': 'admin', 'acl': true, 'perms': 3, 'fw_level': 2});
+      expect(proof.aclPerms, 3);
+      expect(proof.toWire(), {'login': 'admin', 'acl': true, 'fw_level': 2});
       expect(session.lastError, isNull);
       expect(session.state, RepeaterAdminState.admin);
     });
