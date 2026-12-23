@@ -74,7 +74,7 @@ String verificationMessage(AuthStatus status,
       AuthStatus.proofInvalid => clockOff
           ? "Check the phone's date and time. They differ from the server by more than a minute, "
               'so uploads cannot be verified. Turn on automatic date and time in your phone settings, then try again.'
-          : 'MeshMapper couldn’t verify this installation. Try again. If this continues, contact support.',
+          : 'MeshMapper couldn’t verify this request. Try again. If this continues, contact support.',
       AuthStatus.operationConflict =>
         'The server has a different record of this upload. Keep the recording and contact support.',
       AuthStatus.verificationUnavailable when androidKeyRetry != null =>

@@ -6,6 +6,7 @@ import 'package:mesh_mapper/providers/app_state_provider.dart';
 import 'package:mesh_mapper/screens/connection_screen.dart';
 import 'package:mesh_mapper/screens/onboarding/onboarding_prompt_gate.dart';
 import 'package:mesh_mapper/services/bluetooth/ble_connect_retry_policy.dart';
+import 'package:mesh_mapper/utils/connection_messages.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -66,6 +67,22 @@ void main() {
     await tester.tap(find.text('Retry GPS'));
     await tester.pumpAndSettle();
     expect(appState.restarts, 1);
+  });
+
+  testWidgets('radio refusal shows registration help and keeps retry available',
+      (tester) async {
+    final state = _RegistrationErrorState();
+    addTearDown(state.dispose);
+    await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+      value: state,
+      child: const MaterialApp(home: ConnectionScreen()),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Couldn’t register radio'), findsOneWidget);
+    expect(find.textContaining('radio’s clock'), findsOneWidget);
+    expect(find.text('Couldn’t verify access'), findsNothing);
+    expect(find.text('Try Again'), findsOneWidget);
+    expect(find.text('Go Offline'), findsOneWidget);
   });
 
   testWidgets('pairing help and retry fit on a short landscape screen',
@@ -290,6 +307,15 @@ class _PairingErrorState extends _ConnectedAppState {
   TransportType get selectedTransport => TransportType.ble;
   @override
   String get connectionError => IosPairingFailure.removed.message;
+}
+
+class _RegistrationErrorState extends _PairingErrorState {
+  @override
+  bool get isAuthError => true;
+  @override
+  bool get isRadioRegistrationError => true;
+  @override
+  String get connectionError => radioRegistrationMessages['radio_clock']!;
 }
 
 class _WaitingForGpsState extends _ConnectedAppState {

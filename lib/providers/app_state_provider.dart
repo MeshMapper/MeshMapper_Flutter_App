@@ -646,7 +646,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   ConnectionStatus _connectionStatus = ConnectionStatus.disconnected;
   ConnectionStep _connectionStep = ConnectionStep.disconnected;
   String? _connectionError;
-  bool _isAuthError = false; // Track if connection failed due to auth
+  String? _authErrorReason;
   bool _isNetworkError = false; // Track if connection failed due to network
   AppUpdateRequirement? _appUpdateRequirement; // Set when /auth said outofdate
 
@@ -2063,7 +2063,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   ConnectionStatus get connectionStatus => _connectionStatus;
   ConnectionStep get connectionStep => _connectionStep;
   String? get connectionError => _connectionError;
-  bool get isAuthError => _isAuthError;
+  bool get isAuthError => _authErrorReason != null;
+  bool get isRadioRegistrationError =>
+      _authErrorReason == 'registration_failed';
   bool get isNetworkError => _isNetworkError;
 
   /// Non-null while the current connection error is the server refusing
@@ -5348,7 +5350,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       debugLog('[SCAN] Clearing failed connect state (error -> disconnected)');
       _connectionStep = ConnectionStep.disconnected;
     }
-    _isAuthError = false;
+    _authErrorReason = null;
     _isNetworkError = false;
     notifyListeners();
 
@@ -5675,35 +5677,24 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         };
       }
 
-      debugLog('[APP] Stage 1 failed: ${result['message'] ?? 'Unknown error'}');
-
       final stage1Reason = result['reason'] as String?;
-      if (stage1Reason == 'gps_inaccurate' || stage1Reason == 'gps_stale') {
-        debugError(
-            '[APP] Stage 1 failed for GPS reason ($stage1Reason), skipping Stage 2');
-        return {
-          'success': false,
-          'reason': stage1Reason,
-          'message': result['message'] as String?,
-        };
-      }
+      debugLog('[APP] Stage 1 declined: $stage1Reason');
+      // Only a missing radio needs a signed contact. Preserve other denials.
+      if (stage1Reason != 'unknown_device') return result;
 
-      // Stage 2: Auth failed, attempt registration via signed contact_uri
       debugLog('[APP] Stage 2: Attempting registration via contact_uri...');
 
       String? contactUri;
       try {
         debugLog('[APP] Requesting signed contact URI from device...');
         contactUri = await _meshCoreConnection!.exportContact();
-        debugLog(
-            '[APP] Received contact URI: ${contactUri.substring(0, 50)}...');
+        debugLog('[APP] Received registration contact');
       } catch (e) {
         debugError('[APP] Failed to get contact URI from device: $e');
         return {
           'success': false,
           'reason': 'registration_failed',
-          'message':
-              'Companion not found in backend and failed to register via API'
+          'message': radioExportFailed
         };
       }
 
@@ -5815,13 +5806,14 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     final errorStr = e.toString();
     if (errorStr.contains('AUTH_FAILED:')) {
-      _isAuthError = true;
+      _authErrorReason = 'unknown';
       final parts = errorStr.split('AUTH_FAILED:');
       if (parts.length > 1) {
         final errorParts = parts[1].split(':');
         final reason = errorParts.isNotEmpty ? errorParts[0] : 'unknown';
         final serverMessage =
             errorParts.length > 1 ? errorParts.sublist(1).join(':') : null;
+        _authErrorReason = reason;
         _isNetworkError = reason == 'network_error';
         _connectionError = _getErrorMessage(reason, serverMessage);
         if (reason == 'outofdate') {
@@ -5832,7 +5824,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         _connectionError = 'Authentication failed';
       }
     } else {
-      _isAuthError = false;
+      _authErrorReason = null;
       _isNetworkError = false;
       if (e is IosPairingFailure) {
         _connectionError = e.message;
@@ -5944,7 +5936,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _isConnecting = false;
       _connectionStep = ConnectionStep.disconnected;
       _connectionError = null;
-      _isAuthError = false;
+      _authErrorReason = null;
       _isNetworkError = false;
       notifyListeners();
       // The cancelled attempt is abandoned without a cleanup of its own, so
@@ -5999,7 +5991,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     _connectionStep = ConnectionStep.transportConnecting;
     _connectionError = null;
-    _isAuthError = false;
+    _authErrorReason = null;
     _isNetworkError = false;
     notifyListeners();
 
@@ -6289,7 +6281,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     _connectionStep = ConnectionStep.transportConnecting;
     _connectionError = null;
-    _isAuthError = false;
+    _authErrorReason = null;
     _isNetworkError = false;
     notifyListeners();
     TcpService? tcpService;
@@ -6484,7 +6476,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     _connectionStep = ConnectionStep.transportConnecting;
     _connectionError = null;
-    _isAuthError = false;
+    _authErrorReason = null;
     _isNetworkError = false;
     notifyListeners();
     try {
@@ -6677,7 +6669,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     _connectionStep = ConnectionStep.transportConnecting;
     _connectionError = null;
-    _isAuthError = false;
+    _authErrorReason = null;
     _isNetworkError = false;
     notifyListeners();
     try {
@@ -11494,33 +11486,24 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         _modeSwitchError = serverUnreachable;
         return (success: false, error: _modeSwitchError);
       } else {
-        // Stage 1 failed — check if Stage 2 is worth attempting
-        debugLog(
-            '[APP] Stage 1 failed: ${result['message'] ?? 'Unknown error'}');
-
         final stage1Reason = result['reason'] as String?;
-        if (stage1Reason == 'gps_inaccurate' || stage1Reason == 'gps_stale') {
-          debugError(
-              '[APP] Stage 1 failed for GPS reason ($stage1Reason), skipping Stage 2');
-          _modeSwitchError = result['message'] as String? ?? 'GPS error';
+        debugLog('[APP] Stage 1 declined: $stage1Reason');
+        if (stage1Reason != 'unknown_device') {
+          _modeSwitchError =
+              _getErrorMessage(stage1Reason, result['message'] as String?);
           return (success: false, error: _modeSwitchError);
         }
 
-        // ============================================================
-        // STAGE 2: Auth failed, attempt registration via signed contact_uri
-        // ============================================================
         debugLog('[APP] Stage 2: Attempting registration via contact_uri...');
 
         String? contactUri;
         try {
           debugLog('[APP] Requesting signed contact URI from device...');
           contactUri = await _meshCoreConnection!.exportContact();
-          debugLog(
-              '[APP] Received contact URI: ${contactUri.substring(0, 50)}...');
+          debugLog('[APP] Received registration contact');
         } catch (e) {
           debugError('[APP] Failed to get contact URI from device: $e');
-          _modeSwitchError =
-              'Companion not found in backend and failed to register via API';
+          _modeSwitchError = radioExportFailed;
           return (success: false, error: _modeSwitchError);
         }
 
@@ -13457,6 +13440,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       return serverMessage;
     }
     switch (reason) {
+      case 'registration_failed':
+        return serverMessage ?? radioRegistrationFailed;
       case 'unknown_device':
         return 'Unknown device. Please advertise yourself on the mesh using the official MeshCore app.';
       case 'outside_zone':

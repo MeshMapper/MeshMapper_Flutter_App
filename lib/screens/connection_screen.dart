@@ -1542,9 +1542,11 @@ class _ConnectionScreenState extends State<ConnectionScreen>
               Text(
                 appState.isNetworkError
                     ? connectionInterrupted
-                    : appState.isAuthError
-                        ? 'Couldn’t verify access'
-                        : 'Connection Failed',
+                    : !appState.isAuthError
+                        ? 'Connection Failed'
+                        : appState.isRadioRegistrationError
+                            ? 'Couldn’t register radio'
+                            : 'Couldn’t verify access',
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               const SizedBox(height: 8),

@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:clock/clock.dart';
 import 'package:http/http.dart' as http;
 
+import '../utils/connection_messages.dart'
+    show radioRegistrationMessages, radioRegistrationFailed;
 import '../utils/constants.dart' show AppConstants;
 import '../utils/reporting_watts.dart';
 import '../models/device_catalog.dart';
@@ -1460,6 +1462,17 @@ class ApiService {
 
       // For connect/register: add device metadata and GPS coords
       if (reason == 'connect' || reason == 'register') {
+        // A missing region would fail the signed request schema before the
+        // server could distinguish the radio from the installation.
+        if (live &&
+            reason == 'register' &&
+            (iataCode == null || iataCode.trim().isEmpty)) {
+          return {
+            'success': false,
+            'reason': 'registration_failed',
+            'message': radioRegistrationMessages['region_mismatch'],
+          };
+        }
         if (lat == null || lon == null) {
           throw Exception('GPS coordinates required for $reason');
         }
@@ -1560,6 +1573,22 @@ class ApiService {
         request: payload,
         response: data,
       );
+
+      if (reason == 'register' &&
+          data['success'] == false &&
+          (data['reason'] == 'registration_failed' ||
+              data['reason'] == 'unknown_device')) {
+        final detail = data['sub_reason'];
+        final message = radioRegistrationMessages[detail];
+        debugWarn('[API] Radio registration declined: ${data['reason']} '
+            '(${message == null ? 'unspecified' : detail})');
+        // The old App-key response has a timestamp message used to query
+        // the radio clock. Keep that path for legacy clients.
+        if (installation != null || message != null) {
+          data['reason'] = 'registration_failed';
+          data['message'] = message ?? radioRegistrationFailed;
+        }
+      }
 
       // Store session info on successful connect or register
       // Note: 'register' now returns full auth response directly (no retry needed)

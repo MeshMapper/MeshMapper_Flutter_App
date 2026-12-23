@@ -3998,6 +3998,102 @@ void main() {
       DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true));
   const clockText = "Check the phone's date and time";
 
+  test('second radio registration errors leave the installation usable',
+      () async {
+    final grant = await require();
+    var detail = 'invalid_advert';
+    var requests = 0;
+    final api = _SyntheticApi(MappingAuthorization(() => coordinator,
+        send: (used, route, body, _) async {
+      requests++;
+      expect(used, same(grant));
+      expect(route, 'auth');
+      if (body['reason'] == 'connect') {
+        if (body['public_key'] == 'bb' * 32) {
+          return http.Response(
+              '{"success":false,"reason":"unknown_device"}', 403);
+        }
+        return reply({
+          'success': true,
+          'session_id': 'ZZZ-20261217-0001',
+          'rx_allowed': true,
+          'tx_allowed': false,
+          'grp_data_app_id': 0x01D0,
+          'expires_at': time + 300,
+          'zone': {'code': 'ZZZ'}
+        });
+      }
+      expect(body['reason'], 'register');
+      expect(body.containsKey('public_key'), false);
+      return http.Response(
+          jsonEncode({
+            'success': false,
+            'reason': 'registration_failed',
+            'sub_reason': detail,
+            'message': 'Do not display raw server text',
+          }),
+          400);
+    }));
+    addTearDown(api.dispose);
+    Future<Map<String, dynamic>?> register(String? region) => api.requestAuth(
+        reason: 'register',
+        contactUri: 'fixture',
+        publicKey: 'bb' * 32,
+        iataCode: region,
+        lat: 0,
+        lon: 0);
+    expect((await register(null))?['reason'], 'registration_failed');
+    expect(requests, 0);
+    expect(
+        (await api.requestAuth(
+            reason: 'connect',
+            publicKey: 'bb' * 32,
+            lat: 0,
+            lon: 0))?['reason'],
+        'unknown_device');
+    for (final entry in {
+      'invalid_advert': 'radio’s contact',
+      'invalid_name': 'radio’s name',
+      'radio_clock': 'radio’s clock',
+      'region_mismatch': 'GPS',
+      'other': 'MeshCore',
+    }.entries) {
+      detail = entry.key;
+      final result = await register('ZZZ');
+      expect(result?['message'], contains(entry.value));
+      expect(api.hasSession, false);
+      expect(coordinator.status, isNull);
+      expect(coordinator.hasMappingGrant, true);
+    }
+    expect(
+        (await api.requestAuth(
+            reason: 'connect',
+            publicKey: 'aa' * 32,
+            lat: 0,
+            lon: 0))?['success'],
+        true);
+    expect(api.hasSession, true);
+  });
+
+  test('a real installation refusal while registering still stops admission',
+      () async {
+    final api = _SyntheticApi(MappingAuthorization(() => coordinator,
+        send: (_, __, ___, ____) async =>
+            http.Response('{"success":false,"reason":"proof_invalid"}', 403)));
+    addTearDown(api.dispose);
+    await expectLater(
+        api.requestAuth(
+            reason: 'register',
+            publicKey: 'bb' * 32,
+            contactUri: 'fixture',
+            iataCode: 'ZZZ',
+            lat: 0,
+            lon: 0),
+        failed);
+    expect(coordinator.status, AuthStatus.proofInvalid);
+    expect(coordinator.hasMappingGrant, false);
+  });
+
   test('only a reply dated outside the proof window shows a wrong clock', () {
     expect(clockOutsideProofWindow(dated(1061), 1000), true);
     expect(clockOutsideProofWindow(dated(939), 1000), true);

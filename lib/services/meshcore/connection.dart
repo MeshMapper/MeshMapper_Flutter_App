@@ -2259,7 +2259,7 @@ class MeshCoreConnection {
       final contactUri = 'meshcore://$hexString';
 
       debugLog(
-          '[CONN] Received export contact: ${contactUri.substring(0, 50)}...');
+          '[CONN] Received export contact (${advertPacketBytes.length} bytes)');
 
       _exportContactCompleter?.complete(contactUri);
       _exportContactCompleter = null;
