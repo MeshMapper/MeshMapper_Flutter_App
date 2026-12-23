@@ -56,8 +56,8 @@ class WardrivingSettingsPage extends StatelessWidget {
               secondary: const Icon(Icons.my_location),
               title: const Text('Broadcast My Coordinates'),
               subtitle: Text(prefs.broadcastCoords
-                  ? 'Real GPS is sent on the air'
-                  : 'Coordinates stay private (sent only to the server)'),
+                  ? 'Anyone with a compatible decoder and the public group key can read your location, even in Anonymous Mode. Text chat apps won’t show it.'
+                  : 'Only the coverage upload includes GPS. Turn on to share your location with anyone who has a compatible decoder and the public group key.'),
               value: prefs.broadcastCoords,
               onChanged: (value) => appState.setBroadcastCoords(value),
             ),
@@ -523,34 +523,6 @@ class WardrivingSettingsPage extends StatelessWidget {
                       },
               ),
             ),
-            SwitchListTile(
-              secondary: const Icon(Icons.delete_sweep),
-              title: Row(
-                children: [
-                  const Flexible(child: Text('Delete Channel on Disconnect')),
-                  const SizedBox(width: 4),
-                  IconButton(
-                    onPressed: () => _showDeleteChannelInfo(context),
-                    icon: Icon(
-                      Icons.info_outline,
-                      size: 18,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                    visualDensity: VisualDensity.compact,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(),
-                  ),
-                ],
-              ),
-              subtitle: Text(prefs.deleteChannelOnDisconnect
-                  ? 'Removes #wardriving channel from device'
-                  : 'Keeps #wardriving channel on device'),
-              value: prefs.deleteChannelOnDisconnect,
-              onChanged: (value) {
-                appState.updatePreferences(
-                    prefs.copyWith(deleteChannelOnDisconnect: value));
-              },
-            ),
           ]),
         ],
       ),
@@ -599,12 +571,12 @@ class WardrivingSettingsPage extends StatelessWidget {
       builder: (context) => AlertDialog(
         title: const Text('Enable Anonymous Mode?'),
         content: Text(
-          'Your device will be renamed to "Anonymous" for all mesh pings. '
+          'Your session and radio advertisements will use "Anonymous". '
           'Other mesh users will not see your companion name, and you will '
           'not appear on the public leaderboard.\n\n'
           'Your public key is still sent to authenticate your session, and '
           'your sessions and pings are still recorded against it. Anonymous '
-          'Mode hides your name. It does not hide your device.\n\n'
+          'Mode does not hide radio paths or a location you choose to broadcast. Mapping pings never include a name.\n\n'
           '${isConnected ? 'Your device will disconnect and reconnect automatically.\n\n' : ''}'
           'If the app crashes or BLE disconnects unexpectedly, your device '
           'may remain named "Anonymous" until you reconnect and properly disconnect. '
@@ -670,7 +642,7 @@ class WardrivingSettingsPage extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Replaces Active Mode. Alternates between auto-pinging #wardriving and sending zero-hop discovery pings each interval, tracking repeaters from pings, nearby repeaters, and received mesh traffic.',
+              'Replaces Active Mode. Alternates between sending mapping pings and sending zero-hop discovery pings each interval, tracking repeaters from pings, nearby repeaters, and received mesh traffic.',
               style: TextStyle(fontSize: 14),
             ),
             SizedBox(height: 12),
@@ -912,45 +884,6 @@ class WardrivingSettingsPage extends StatelessWidget {
               );
             },
             child: const Text('Enable'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _showDeleteChannelInfo(BuildContext context) {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Row(
-          children: [
-            Icon(Icons.delete_sweep, size: 24),
-            SizedBox(width: 8),
-            Flexible(child: Text('Delete Channel on Disconnect')),
-          ],
-        ),
-        content: const Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'When enabled, the #wardriving channel is removed from your radio when you disconnect. '
-              'This keeps your radio\'s channel list clean.\n\n'
-              'When disabled, the channel remains on the radio after disconnect.',
-              style: TextStyle(fontSize: 14),
-            ),
-            SizedBox(height: 12),
-            Text(
-              'If the app crashes or BLE disconnects unexpectedly, your device '
-              'may retain the #wardriving channel until you reconnect and properly disconnect.',
-              style: TextStyle(fontSize: 13, color: Colors.amber),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Got it'),
           ),
         ],
       ),

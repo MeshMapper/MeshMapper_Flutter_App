@@ -192,6 +192,31 @@ class ApiService {
   bool _heartbeatEnabled = false; // Track if heartbeat mode is active
   String? _sessionId;
   bool _txAllowed = false;
+  final bool Function()? mappingCapable;
+  int? _supportRevision;
+  bool get mappingSupported => _supportRevision == ServerConfig.revision.value;
+  bool get _mappingClient => installation != null || mappingCapable != null;
+  bool get _radioEligible => mappingCapable?.call() == true;
+
+  // A withdrawal latches until a fresh admission. A successful observation
+  // upload (or a replayed receipt) alone cannot reacquire a flood slot.
+  bool _rollout = false;
+  bool get mappingHeld =>
+      _mappingClient && (!mappingSupported || !_rollout || !_radioEligible);
+  void Function()? onMappingWithdrawn;
+
+  void withdrawMapping() {
+    if (!_rollout && !_txAllowed) return;
+    final wasEnabled = _txAllowed;
+    _permitEpoch++;
+    _rollout = false;
+    _txAllowed = false;
+    _capacityTimer?.cancel();
+    _fallbackTimer?.cancel();
+    if (wasEnabled) onMappingWithdrawn?.call();
+    onTransmitChanged?.call();
+  }
+
   // Signed mobile drives can map directly without reserving flood capacity.
   bool _directAllowed = false;
   bool _rxAllowed = false;
@@ -306,6 +331,7 @@ class ApiService {
 
   ApiService({
     this.installation,
+    this.mappingCapable,
     TagReservations? reservations,
     int Function()? elapsed,
     http.Client? client,
@@ -514,6 +540,9 @@ class ApiService {
   Map<String, dynamic> _sanitizePayload(Map<String, dynamic> payload) {
     final sanitized = Map<String, dynamic>.from(payload);
     sanitized.remove('key');
+    sanitized.remove('wire_key');
+    sanitized.remove('tags');
+    sanitized.remove('wire_tag');
     sanitized.remove('session_id');
     sanitized.remove('public_key');
     sanitized.remove('contact_uri');
@@ -640,7 +669,7 @@ class ApiService {
   bool get directAllowed => _directAllowed;
 
   /// Whether this session holds a flood slot.
-  bool get txAllowed => _txAllowed;
+  bool get txAllowed => _txAllowed && !mappingHeld;
 
   /// Check if RX is allowed
   bool get rxAllowed => _rxAllowed;
@@ -767,11 +796,10 @@ class ApiService {
 
   bool get listeningOnly =>
       installation != null &&
-      (_driveBlocked ||
-          (!_txAllowed && (!_directAllowed || _floodModeRunning)));
+      (_driveBlocked || (!txAllowed && (!_directAllowed || _floodModeRunning)));
 
   bool get tagsAvailable =>
-      _txAllowed &&
+      txAllowed &&
       _tagsOffered &&
       reservations.session == _sessionId &&
       reservations.available;
@@ -786,6 +814,7 @@ class ApiService {
 
   void _scheduleCapacityCheck({bool immediate = false}) {
     if (installation == null ||
+        mappingHeld ||
         !_heartbeatEnabled ||
         !driveCurrent ||
         !listeningOnly ||
@@ -801,6 +830,7 @@ class ApiService {
     _capacityTimer?.cancel();
     _capacityTimer = Timer(Duration(milliseconds: delay), () async {
       if (!_heartbeatEnabled ||
+          mappingHeld ||
           !driveCurrent ||
           !listeningOnly ||
           isSessionIdle?.call() == true) {
@@ -830,7 +860,7 @@ class ApiService {
                       RadioAction.direct => _directAllowed || _txAllowed,
                       RadioAction.manualFlood ||
                       RadioAction.autoFlood =>
-                        _txAllowed && !floodDisabled,
+                        txAllowed && !floodDisabled,
                     }) &&
                     radio?.toLowerCase() == _radio &&
                     until != null &&
@@ -851,8 +881,20 @@ class ApiService {
       {bool admission = false}) {
     final id = _sessionId!;
     final expiry = data['expires_at'];
-    final allowed = data['tx_allowed'];
-    if (expiry is! int || allowed is! bool) {
+    final eligible = data['grp_data_tx'] == true && _radioEligible;
+    if (!eligible || (admission && data['replayed'] == true)) {
+      withdrawMapping();
+    }
+    if (data['replayed'] == true) {
+      if (admission || data['tx_allowed'] != true) {
+        pauseTransmissions();
+        onTransmitChanged?.call();
+      }
+      return;
+    }
+    if (admission) _rollout = eligible;
+    final allowed = data['tx_allowed'] == true && !mappingHeld;
+    if (expiry is! int || data['tx_allowed'] is! bool) {
       pauseTransmissions();
       _scheduleCapacityCheck();
       onTransmitChanged?.call();
@@ -894,14 +936,14 @@ class ApiService {
   Future<IssuedTag?> reserveTag(String id, CaptureTx capture) async {
     if (id != _sessionId ||
         listeningOnly ||
-        !_txAllowed ||
+        !txAllowed ||
         !_tagsOffered ||
         installation == null) {
       return null;
     }
     try {
       if (reservations.pending != null) await retryTagTransfer?.call();
-      if (id != _sessionId || listeningOnly || !_txAllowed) return null;
+      if (id != _sessionId || listeningOnly || !txAllowed) return null;
       final result = await reservations.consume(id, ping: capture);
       if (reservations.low && id == _sessionId) _armFallback();
       return result;
@@ -915,7 +957,7 @@ class ApiService {
     if (_fallbackTimer?.isActive == true ||
         _refilling ||
         listeningOnly ||
-        !_txAllowed) {
+        !txAllowed) {
       return;
     }
     _fallbackTimer = Timer(const Duration(seconds: 10), fallbackRefill);
@@ -924,7 +966,7 @@ class ApiService {
   Future<void> fallbackRefill() async {
     final id = _sessionId;
     if (id == null ||
-        !_txAllowed ||
+        !txAllowed ||
         !_tagsOffered ||
         !reservations.low ||
         listeningOnly ||
@@ -974,6 +1016,7 @@ class ApiService {
     final id = _sessionId!;
     final epoch = _driveEpoch;
     final seq = ++_request;
+    if (!mappingSupported) throw unavailable;
     final standalone = payload['action'] == 'refill';
     bool current() =>
         epoch == _driveEpoch &&
@@ -994,7 +1037,7 @@ class ApiService {
       }
       throw unavailable;
     }
-    var refill = _txAllowed &&
+    var refill = txAllowed &&
             _tagsOffered &&
             !listeningOnly &&
             reservations.low &&
@@ -1011,6 +1054,9 @@ class ApiService {
       if (_fallbackOp == operation) throw unavailable;
       _fallbackOp = operation;
       payload['previous'] = refill['previous'];
+      if (refill.containsKey('tag_format')) {
+        payload['tag_format'] = refill['tag_format'];
+      }
     } else {
       if (payload['heartbeat'] == true) {
         payload['action'] = 'heartbeat';
@@ -1108,8 +1154,13 @@ class ApiService {
     }
     // The server accepted a request of this drive: its binding is good.
     _freshAdmissionUsed = false;
+    if (seq >= _applied && data['grp_data_tx'] != true) {
+      _applied = seq;
+      withdrawMapping();
+    }
     if (refill != null &&
         seq >= _applied &&
+        !mappingHeld &&
         data['tx_allowed'] == true &&
         data['tags'] != null) {
       await reservations.accept(id, refill, data);
@@ -1119,7 +1170,7 @@ class ApiService {
       if (!standalone) {
         _applied = seq;
         _publishActivity(data, response, sent);
-      } else if (data['tx_allowed'] == false && _txAllowed) {
+      } else if (data['tx_allowed'] != true && _txAllowed) {
         _applied = seq;
         if (_directAllowed) {
           _txAllowed = false;
@@ -1151,6 +1202,7 @@ class ApiService {
     required String appVersion,
     String? radioFreq,
   }) async {
+    final revision = ServerConfig.revision.value;
     final stopwatch = Stopwatch()..start();
     try {
       final timestamp = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -1197,6 +1249,16 @@ class ApiService {
             '${response.body.length > 200 ? response.body.substring(0, 200) : response.body}');
       }
 
+      if (revision == ServerConfig.revision.value &&
+          response.statusCode == 200 &&
+          data?['success'] == true &&
+          data?['in_zone'] == true) {
+        _supportRevision =
+            data?['grp_data_v1_supported'] == true ? revision : null;
+        if (!mappingSupported && _mappingClient && hasSession) {
+          withdrawMapping();
+        }
+      }
       _logApiCall(
         endpoint: '/wardrive-api.php/status',
         method: 'POST',
@@ -1405,6 +1467,33 @@ class ApiService {
           throw Exception('GPS coordinates required for $reason');
         }
 
+        if (_mappingClient && !offlineMode && !skipSessionStore) {
+          final revision = ServerConfig.revision.value;
+          if (!mappingSupported &&
+              accuracyMeters != null &&
+              accuracyMeters >= 0 &&
+              accuracyMeters <= 50) {
+            await checkZoneStatus(
+                lat: lat,
+                lon: lon,
+                accuracyMeters: accuracyMeters,
+                appVersion: appVersion ?? AppConstants.appVersion,
+                radioFreq: radioFreq);
+          }
+          if (!current() ||
+              revision != ServerConfig.revision.value ||
+              !mappingSupported) {
+            return {
+              'success': false,
+              'reason': 'unsupported_mapping',
+              'message':
+                  'This server has not confirmed support for mapping datagrams. Offline recording is available.'
+            };
+          }
+          payload['ping_transport'] = 'grp_data_v1';
+          if (!_radioEligible) payload['rx_only'] = true;
+          if (installation != null) payload['tag_format'] = 'compact';
+        }
         if (who != null) payload['who'] = who;
         payload['ver'] = appVersion ?? 'UNKNOWN';
         // Offline ver belongs to the saved drive. Only the running build
@@ -1587,7 +1676,8 @@ class ApiService {
             _admitting = false;
             _publishActivity(data, response, sent, admission: true);
           } else {
-            _txAllowed = data['tx_allowed'] == true;
+            _rollout = data['grp_data_tx'] == true;
+            _txAllowed = data['tx_allowed'] == true && !mappingHeld;
             _sessionExpiresAt = data['expires_at'] as int?;
             _pingCounter = data['resume_counter'] as int? ?? 0;
           }
@@ -2488,6 +2578,7 @@ class ApiService {
     _pingCounter = 0;
     _sessionExpiresAt = null;
     if (!keepPolicy) {
+      _rollout = false;
       _txAllowed = false;
       _rxAllowed = false;
       _channels = [];

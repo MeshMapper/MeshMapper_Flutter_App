@@ -68,13 +68,13 @@ class _TxDispatch {
 /// TX Flow:
 /// 1. Validate GPS lock, 25m min distance (zone validation handled server-side)
 /// 2. Start TxTracker to monitor for repeater echoes
-/// 3. Send a wire tag with optional coordinates to the #wardriving channel
+/// 3. Send a single group datagram with optional coordinates
 /// 4. Start 5-second RX listening window
 /// 5. Post to API queue with type "TX"
 ///
 /// RX Flow (via TxTracker):
 /// 1. TxTracker receives LogRxData packets via UnifiedRxHandler
-/// 2. Validates packet: GroupText header, channel hash, message correlation
+/// 2. Validates packet: group data flood, identical payload, repeater path
 /// 3. Extracts repeater ID from path (first hop)
 /// 4. After window ends, collect results and post to API queue with type "RX"
 ///
@@ -157,7 +157,7 @@ class PingService {
   int? _pendingTxTimestamp;
   int? _pendingTxNoiseFloor;
   int? _pendingTxPingCounter; // wire-tag ping counter
-  String? _pendingTxWireTag; // wire-tag body sent on air (null in coords mode)
+  String? _pendingTxWireTag; // compact tag without coordinate suffix
   Completer<void>? _txWindowCompletion;
   bool _txWindowFinalizing = false;
   _TxDispatch? _dispatch;
@@ -944,8 +944,7 @@ class PingService {
             manual ? RadioAction.manualFlood : RadioAction.autoFlood,
             epoch,
             shouldAbortBeforeTransmit)
-        .requiring(() => !dispatch.cancelled)
-        .trackingSubmission(() => dispatch.submitted = true);
+        .requiring(() => !dispatch.cancelled);
     IssuedTag? reserved;
     final sessionId = getSessionId?.call();
 
@@ -999,11 +998,8 @@ class PingService {
         await _connection.awaitWritableState();
       }
 
-      // Last suspension point before the transmission: with the write gate
-      // already open, nothing below this awaits until the BLE send. Checking
-      // here rather than at the send itself is the same instant in wall-clock
-      // terms and leaves no TxPing record and no consumed wire-tag counter
-      // behind for a ping that never went out.
+      // Avoid a reservation if the caller already gave up. The radio permit
+      // checks the deadline again after the durable reservation and gates.
       if (_deadlinePassed(shouldAbortBeforeTransmit)) {
         _pingInProgress = false;
         return false;
@@ -1101,12 +1097,13 @@ class PingService {
           ? (_connection.deviceModel?.powerDbm ?? 22)
           : outputDbm(reported);
 
-      // Build the on-air body ONCE (same string is used for TxTracker echo
-      // correlation AND the actual transmission). Power is sent per-ping in the API.
-      //
-      // A keyed wire tag "MM:<tag>" (privacy default), or "MM:<tag>:lat,lon" when
-      // Broadcast My Coordinates is on (tag + plaintext coords). Those are the only
-      // two shapes: without a session there is no tag, and the ping is refused.
+      // Capture the privacy choice and applied route before reserving a
+      // counter. A parked write must still match this exact drive and fix.
+      final codec = _connection.mappingCodec;
+      final width = _hopBytes;
+      if (codec == null || width < 1 || width > 3) {
+        throw const TransmissionPaused();
+      }
       final coordsStr =
           '${position.latitude.toStringAsFixed(5)},${position.longitude.toStringAsFixed(5)}';
       final broadcastCoords = getBroadcastCoords?.call() ?? false;
@@ -1146,7 +1143,8 @@ class PingService {
       final txPingCounter = reserved.counter;
       if (txPingCounter == 2047) _exhaustedSession = sessionId;
       final txWireTag = reserved.bare;
-      final pingMessage = broadcastCoords ? '$txWireTag:$coordsStr' : txWireTag;
+      final packet = codec.encode(
+          broadcastCoords ? '$txWireTag:$coordsStr' : txWireTag, timestamp);
 
       // Everything below runs in [goingOut], which the connection calls once
       // the frame is past every write gate (a sign, a scope lease) and just
@@ -1176,16 +1174,7 @@ class PingService {
         // This fixes timing issue where echoes arrived before onTxPing was called
         onTxPing?.call(txPing);
 
-        // Start TX echo tracking BEFORE sending ping (matches web client flow)
-        // Reference: startTxTracking() called before sendChannelTextMessage() in wardrive.js
-        final channelIndex = _connection.wardrivingChannelIndex;
-        final channelHash = _connection.wardrivingChannelHash;
-        final channelKey = _connection.wardrivingChannelKey;
-
-        if (_txTracker != null &&
-            channelIndex != null &&
-            channelHash != null &&
-            channelKey != null) {
+        if (_txTracker != null) {
           debugLog('[PING] Starting TX echo tracking');
 
           // Wire up real-time echo callback before starting tracking
@@ -1259,24 +1248,42 @@ class PingService {
           };
 
           txTracker.startTracking(
-            payload: pingMessage,
-            channelIdx: channelIndex,
-            channelHash: channelHash,
-            channelKey: channelKey,
+            payload: packet.group,
             windowDuration: _rxListeningWindow,
           );
         } else {
-          debugWarn(
-              '[PING] TX tracking not available - channel info missing or no tracker');
+          debugWarn('[PING] TX tracking not available');
         }
 
         // Play transmit sound immediately before sending
         _audioService?.playTransmitSound();
       }
 
-      // Send ping via BLE (pre-composed body, authorized tag and optional coordinates)
-      await dispatch.wait(permit
-          .dispatch(() => _connection.sendPing(pingMessage, onWire: goingOut)));
+      final guarded = permit
+          .requiring(() =>
+              getSessionId?.call() == sessionId &&
+              checkTxAllowed?.call() != false &&
+              (getBroadcastCoords?.call() ?? false) == broadcastCoords &&
+              _hopBytes == width &&
+              _isCurrentFix(position) &&
+              identical(codec, _connection.mappingCodec))
+          .trackingSubmission(() {
+        goingOut();
+        dispatch.submitted = true;
+      });
+      try {
+        await dispatch.wait(guarded
+            .dispatch(() => _connection.sendPing(packet, hopBytes: width)));
+      } on TransmissionPaused {
+        rethrow;
+      } catch (_) {
+        if (!dispatch.submitted || dispatch.cancelled || epoch != _sendEpoch) {
+          rethrow;
+        }
+        // The transport may have delivered the packet. Keep its echo
+        // window, position and cooldown, then settle the same counter once.
+        debugWarn('[PING] Delivery uncertain after submission');
+      }
 
       // A force teardown can land while BLE is awaiting its sent confirmation.
       // The radio may have accepted the packet, but this stale send must not
@@ -1284,10 +1291,10 @@ class PingService {
       // Only stop a tracker that still names this exact payload: a newer epoch
       // may have started tracking its own packet on the shared tracker.
       if (dispatch.cancelled || epoch != _sendEpoch) {
-        if (_txTracker?.sentPayload == pingMessage) {
+        if (identical(_txTracker?.sentPayload, packet.group)) {
           _txTracker?.stopTracking();
         }
-        await _settleInterrupted(sessionId, txPingCounter, 'None');
+        await _settleInterrupted(sessionId, txPingCounter, _heardSoFar());
         debugLog('[PING] Session ended during BLE send, not arming TX window');
         return false;
       }
@@ -1329,8 +1336,12 @@ class PingService {
       if (reserved != null && sessionId != null && finishTag != null) {
         // A pre-dispatch refusal consumes the counter without recording a
         // fictitious transmission. A transport failure is ambiguous.
-        await _settleInterrupted(sessionId, reserved.counter,
-            e is TransmissionPaused ? null : 'None');
+        final possible = dispatch.submitted && e is! TransmissionPaused;
+        if (dispatch.submitted && epoch == _sendEpoch) {
+          _txTracker?.stopTracking();
+        }
+        await _settleInterrupted(
+            sessionId, reserved.counter, possible ? _heardSoFar() : null);
       }
       if (epoch != _sendEpoch) return false;
       if (!manual && !_pendingDisable) _rescheduleAutoLane();
@@ -3057,6 +3068,14 @@ class PingService {
     }
   }
 
+  String _heardSoFar() {
+    final echoes = _txTracker?.repeaters.entries.map((entry) {
+      final snr = entry.value.snr;
+      return '${entry.key}(${snr?.toStringAsFixed(2) ?? 'null'})';
+    }).join(',');
+    return echoes == null || echoes.isEmpty ? 'None' : echoes;
+  }
+
   void _cancelPendingTxWindow() {
     final dispatch = _dispatch;
     if (dispatch != null) {
@@ -3066,12 +3085,7 @@ class PingService {
     final counter = _pendingTxPingCounter;
     final id = _pendingSession;
     if (id != null && counter != null && finishTag != null) {
-      final echoes = _txTracker?.repeaters.entries.map((entry) {
-        final snr = entry.value.snr;
-        return '${entry.key}(${snr?.toStringAsFixed(2) ?? 'null'})';
-      }).join(',');
-      _settling = _settleInterrupted(
-          id, counter, echoes == null || echoes.isEmpty ? 'None' : echoes);
+      _settling = _settleInterrupted(id, counter, _heardSoFar());
     }
     _rxWindowTimer?.cancel();
     _rxWindowTimer = null;

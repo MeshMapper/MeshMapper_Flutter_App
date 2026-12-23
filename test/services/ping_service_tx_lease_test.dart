@@ -1,6 +1,5 @@
 import 'package:mesh_mapper/services/app_auth/drive_deadline.dart';
 import 'package:mesh_mapper/services/app_auth/tag_reservations.dart';
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:clock/clock.dart';
@@ -12,7 +11,7 @@ import 'package:mesh_mapper/services/api_queue_service.dart';
 import 'package:mesh_mapper/services/countdown_timer_service.dart';
 import 'package:mesh_mapper/services/fix_altitude.dart';
 import 'package:mesh_mapper/services/gps_service.dart';
-import 'package:mesh_mapper/services/meshcore/crypto_service.dart';
+import 'package:mesh_mapper/services/meshcore/mapping_datagram.dart';
 import 'package:mesh_mapper/services/meshcore/packet_metadata.dart';
 import 'package:mesh_mapper/services/meshcore/protocol_constants.dart';
 import 'package:mesh_mapper/services/meshcore/tx_tracker.dart';
@@ -103,31 +102,13 @@ class _FakeWakelock implements WakelockService {
   Future<void> dispose() async {}
 }
 
-/// A one-hop flood echo of [message] on the channel with [key], heard via
-/// repeater 0x4E.
-PacketMetadata _echo(String message, Uint8List key) {
-  final plain = Uint8List.fromList(
-      [0, 0, 0, 0, 0, ...utf8.encode(message)]); // timestamp, flags, text
-  final encrypted = CryptoService.encryptChannelMessage(plain, key);
-  const header =
-      (PayloadType.grpTxt << PacketHeader.typeShift) | RouteType.flood;
-  return PacketMetadata.fromLogRxData({
-    'raw': Uint8List.fromList([
-      header,
-      0x01, // one 1-byte hop
-      0x4E,
-      CryptoService.computeChannelHash(key),
-      0, 0, // MAC
-      ...encrypted,
-    ]),
-    'lastSnr': 5.0,
-    'lastRssi': -80,
-  });
-}
+PacketMetadata _echo(Uint8List group) => PacketMetadata.fromRawPacket(
+    raw: Uint8List.fromList([0x19, 1, 0x4e, ...group]), snr: 5, rssi: -80);
 
 void main() {
   test('expiry behind a radio lease cancels the actual write', () {
     onScopeClock(PollingScopeRadio.new, (async, radio, conn) {
+      conn.fixtureCodec = MappingCodec.fixture;
       conn.connect((_) async => null);
       async.elapse(const Duration(seconds: 5));
       final lease = grant(async, conn)!;
@@ -135,7 +116,9 @@ void main() {
       final permit = RadioPermit(() => allowed);
       var held = false;
       permit
-          .dispatch(() => conn.sendPing('MM:2YVNPAr5OIw'))
+          .dispatch(() => conn.sendPing(
+              MappingCodec.fixture.encode('2YVNPAr5OIw', 1),
+              hopBytes: 1))
           .catchError((Object e) {
         held = e is TransmissionPaused;
       });
@@ -143,7 +126,7 @@ void main() {
       allowed = false;
       lease.release();
       async.flushMicrotasks();
-      expect(radio.count(CommandCodes.sendChannelTxtMsg), 0);
+      expect(radio.count(CommandCodes.sendRawPacket), 0);
       expect(held, true);
     });
   });
@@ -152,6 +135,7 @@ void main() {
       'force teardown settles the final reservation before a held scope lease opens',
       () {
     onScopeClock(PollingScopeRadio.new, (async, radio, conn) {
+      conn.fixtureCodec = MappingCodec.fixture;
       conn.connect((_) async => null);
       async.elapse(const Duration(seconds: 5));
       final lease = grant(async, conn)!;
@@ -171,7 +155,7 @@ void main() {
       ping.getSessionId = () => 'ZZZ-20261217-0001';
       ping.reserveTag = (_, __) async {
         events.add('reserved');
-        return const IssuedTag(2047, 'MM:2YVNPAr5OIw');
+        return const IssuedTag(2047, '2YVNPAr5OIw');
       };
       ping.finishTag = (_, counter, heard) async {
         expect(heard, isNull);
@@ -191,7 +175,7 @@ void main() {
       expect(events, ['reserved', 'settled 2047', 'ended', 'joined']);
       lease.release();
       async.flushMicrotasks();
-      expect(radio.count(CommandCodes.sendChannelTxtMsg), 0);
+      expect(radio.count(CommandCodes.sendRawPacket), 0);
       expect(events.length, 4);
       ping.dispose();
     });
@@ -200,9 +184,10 @@ void main() {
   test('a TX parked behind a lease starts its echo window when it goes out',
       () {
     onScopeClock(PollingScopeRadio.new, (async, radio, conn) {
+      conn.fixtureCodec = MappingCodec.fixture;
       conn.connect((_) async => null);
       async.elapse(const Duration(seconds: 5));
-      expect(conn.wardrivingChannelKey, isNotNull);
+      expect(conn.mappingCodec, isNotNull);
 
       final tracker = TxTracker();
       final queue = _FakeApiQueue();
@@ -220,7 +205,7 @@ void main() {
         txTracker: tracker,
       )
         ..getSessionId = (() => 'PAR-20260611-0013')
-        ..reserveTag = ((_, __) async => const IssuedTag(1, 'MM:2YVNPAr5OIw'));
+        ..reserveTag = ((_, __) async => const IssuedTag(1, '2YVNPAr5OIw'));
       TxPing? recorded;
       ping.onTxPing = (txPing) => recorded = txPing;
 
@@ -228,12 +213,12 @@ void main() {
       var sent = false;
       ping.sendTxPing(manual: true).then((ok) => sent = ok);
       async.elapse(const Duration(milliseconds: 3500));
-      expect(radio.count(CommandCodes.sendChannelTxtMsg), 0,
+      expect(radio.count(CommandCodes.sendRawPacket), 0,
           reason: 'the TX is still parked behind the lease');
 
       lease.release();
       async.flushMicrotasks();
-      expect(radio.count(CommandCodes.sendChannelTxtMsg), 1);
+      expect(radio.count(CommandCodes.sendRawPacket), 1);
       final wentOut = clock.now();
       radio.emit([ResponseCodes.ok]);
       async.flushMicrotasks();
@@ -245,9 +230,7 @@ void main() {
       expect(tracker.isListening, isTrue,
           reason: 'the echo window runs from the send, not from the wait');
       TxEchoResult? result;
-      tracker
-          .handlePacket(_echo(tracker.sentPayload!, conn.wardrivingChannelKey!))
-          .then((r) => result = r);
+      tracker.handlePacket(_echo(tracker.sentPayload!)).then((r) => result = r);
       async.flushMicrotasks();
       expect(result, TxEchoResult.directEcho);
       expect(recorded!.heardRepeaters.single.repeaterId, '4E');

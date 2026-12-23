@@ -1,3 +1,4 @@
+import 'package:mesh_mapper/services/meshcore/mapping_datagram.dart';
 import 'package:mesh_mapper/services/app_auth/tag_reservations.dart';
 import 'dart:async';
 import 'dart:typed_data';
@@ -78,13 +79,7 @@ class _FakeConnection implements MeshCoreConnection {
   int? get lastNoiseFloor => null;
 
   @override
-  int? get wardrivingChannelIndex => null;
-
-  @override
-  Uint8List? get wardrivingChannelKey => null;
-
-  @override
-  int? get wardrivingChannelHash => null;
+  MappingCodec get mappingCodec => MappingCodec.fixture;
 
   @override
   Stream<({Uint8List raw, double snr, int rssi})> get controlDataStream =>
@@ -159,7 +154,7 @@ PingService _build(_FakeGps gps, _FakeConnection conn, List<int> scheduled) {
     deviceId: 'TEST',
   )..checkRecentCoverage = (lat, lon, kind) => RecentCoverage.clear;
   service.getSessionId = () => 'YOW-20261012-0001';
-  service.reserveTag = (_, __) async => const IssuedTag(1, 'MM:2YVNPAr5OIw');
+  service.reserveTag = (_, __) async => const IssuedTag(1, '2YVNPAr5OIw');
   service.onAutoPingScheduled =
       (intervalMs, skipReason) => scheduled.add(intervalMs);
   return service;

@@ -803,6 +803,11 @@ class _ConnectionScreenState extends State<ConnectionScreen>
             ],
 
             // Registered via row
+            if (!appState.offlineMode && !appState.txAllowed) ...[
+              const SizedBox(height: 8),
+              Text(appState.mappingHoldMessage,
+                  style: Theme.of(context).textTheme.bodySmall),
+            ],
             if (appState.authType != null && !appState.offlineMode) ...[
               const SizedBox(height: 4),
               _buildAuthTypeRow(context, appState.authType!),

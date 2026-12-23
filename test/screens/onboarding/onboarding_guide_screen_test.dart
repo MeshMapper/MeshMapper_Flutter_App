@@ -337,10 +337,10 @@ void main() {
       'best balance of broad mesh coverage and low airtime use',
       'Only that repeater responds',
       'uses the least airtime',
-      'Alternates between discovery requests and channel flood messages',
-      'Flood messages use more airtime',
+      'Alternates between discovery requests and mapping pings',
+      'Mapping pings use more airtime',
       'uses the most airtime',
-      'Only sends channel flood messages through the mesh',
+      'Only sends mapping pings through the mesh',
       'disabled by default in MeshMapper',
       'most aggressive mapping mode',
     ]) {
@@ -636,7 +636,7 @@ void main() {
     );
     await openDetails(tester, 'Why modes differ offline');
     expect(
-      find.textContaining('assigns a TX slot when you connect'),
+      find.textContaining('Eligible sessions get a TX slot'),
       findsWidgets,
     );
     expect(find.textContaining('Discovery and Trace work without a slot.'),
@@ -717,7 +717,7 @@ void main() {
 
     await goToPage(tester, 10);
     expect(
-      find.textContaining('your channel message routed through the mesh'),
+      find.textContaining('your mapping ping routed through the mesh'),
       findsWidgets,
     );
 

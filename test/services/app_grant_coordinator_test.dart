@@ -1023,7 +1023,7 @@ void main() {
       () async {
     final denied = Completer<http.Response>();
     final started = Completer<void>();
-    final api = ApiService(
+    final api = _MappingApi(
         installation: MappingAuthorization(() => coordinator,
             send: (_, route, body, op) async {
           if (body['action'] == 'batch') {
@@ -1034,6 +1034,7 @@ void main() {
           return http.Response(
               jsonEncode({
                 'success': true,
+                'grp_data_tx': true,
                 'tx_allowed': true,
                 'expires_at': now + 300,
                 if (route == 'auth') ...{
@@ -1110,6 +1111,7 @@ void main() {
       return http.Response(
           jsonEncode({
             'success': true,
+            'grp_data_tx': true,
             'tx_allowed': true,
             'expires_at': now + 300,
             'rejected': rejected,
@@ -1129,7 +1131,7 @@ void main() {
                 DateTime.fromMillisecondsSinceEpoch(now * 1000, isUtc: true))
           });
     });
-    final api = ApiService(installation: gateway, elapsed: () => 10);
+    final api = _MappingApi(installation: gateway, elapsed: () => 10);
     final queue = ApiQueueService(apiService: api);
     queue.recordings = saved;
     await queue.init();
@@ -1178,6 +1180,7 @@ void main() {
           return http.Response(
               jsonEncode({
                 'success': true,
+                'grp_data_tx': true,
                 'tx_allowed': true,
                 'expires_at': time + 300,
                 'rejected': 0,
@@ -1197,7 +1200,7 @@ void main() {
               });
         }));
     final gateway = MappingAuthorization(() => coordinator, transport: signed);
-    final api = ApiService(installation: gateway, elapsed: () => 10);
+    final api = _MappingApi(installation: gateway, elapsed: () => 10);
     final queue = ApiQueueService(apiService: api);
     await queue.init();
     addTearDown(() {
@@ -1278,6 +1281,7 @@ void main() {
           return http.Response(
               jsonEncode({
                 'success': true,
+                'grp_data_tx': true,
                 'tx_allowed': true,
                 'expires_at': time + 300,
                 'rejected': 0,
@@ -1296,7 +1300,7 @@ void main() {
               });
         }));
     final gateway = MappingAuthorization(() => coordinator, transport: signed);
-    final api = ApiService(installation: gateway, elapsed: () => 10);
+    final api = _MappingApi(installation: gateway, elapsed: () => 10);
     final queue = ApiQueueService(apiService: api);
     await queue.init();
     addTearDown(() {
@@ -1373,6 +1377,7 @@ void main() {
       if (leg == 'auth') {
         return reply({
           'success': true,
+          'grp_data_tx': true,
           'tx_allowed': true,
           'rx_allowed': true,
           'expires_at': time + 300,
@@ -1385,7 +1390,7 @@ void main() {
       seen.add((body, grant.scopes));
       return next ?? reply({'success': true, 'repeaters': const []});
     });
-    final api = ApiService(installation: gateway, elapsed: () => 10);
+    final api = _MappingApi(installation: gateway, elapsed: () => 10);
     addTearDown(api.dispose);
     await api.requestAuth(
         reason: 'connect', publicKey: 'aa' * 32, lat: 0, lon: 0);
@@ -1432,6 +1437,7 @@ void main() {
       return reply({
         'success': true,
         'expires_at': time + 300,
+        'grp_data_tx': true,
         'tx_allowed': true,
         'rejected': 0
       });
@@ -1466,6 +1472,7 @@ void main() {
             'success': true,
             'rejected': 0,
             'expires_at': time + 300,
+            'grp_data_tx': true,
             'tx_allowed': true
           });
         });
@@ -1496,6 +1503,7 @@ void main() {
               'success': true,
               'rejected': 0,
               'expires_at': time + 300,
+              'grp_data_tx': true,
               'tx_allowed': true
             });
           });
@@ -1543,6 +1551,7 @@ void main() {
         'success': true,
         'rejected': 0,
         'expires_at': time + 300,
+        'grp_data_tx': true,
         'tx_allowed': true
       });
     });
@@ -1614,6 +1623,7 @@ void main() {
         'rejected': rejected,
         if (rejected > 0) 'rejected_reason': 'wire_tag_mismatch',
         'expires_at': time + 300,
+        'grp_data_tx': true,
         'tx_allowed': true
       };
 
@@ -2087,6 +2097,7 @@ void main() {
       if (body['session_id'] != first) return recorded;
       return reply({
         ...jsonDecode(recorded.body) as Map,
+        'grp_data_tx': true,
         'tx_allowed': true,
         'expires_at': time + 9000,
         ...block(1985)
@@ -2888,6 +2899,7 @@ void main() {
           return reply({
             'success': true,
             'expires_at': time + 300,
+            'grp_data_tx': true,
             'tx_allowed': true,
             'rejected': 0
           });
@@ -3245,6 +3257,7 @@ void main() {
           jsonEncode({
             'success': true,
             if (leg == 'wardrive') 'rejected': 0,
+            'grp_data_tx': true,
             'tx_allowed': true,
             'expires_at': time + 300,
             if (leg == 'auth') ...{
@@ -3263,7 +3276,7 @@ void main() {
           });
     });
     Future<(ApiService, ApiQueueService)> open(String key) async {
-      final api = ApiService(installation: gateway, elapsed: () => 1000);
+      final api = _MappingApi(installation: gateway, elapsed: () => 1000);
       final queue = ApiQueueService(apiService: api);
       await queue.init();
       await api.requestAuth(reason: 'connect', publicKey: key, lat: 0, lon: 0);
@@ -3325,7 +3338,12 @@ void main() {
     final radio = 'fe' * 32;
     final gateway =
         MappingAuthorization(() => coordinator, send: (_, leg, body, op) async {
-      if (leg == 'auth') expect(body.containsKey('flood_slot'), false);
+      if (leg == 'auth') {
+        expect(body.containsKey('flood_slot'), false);
+        expect(body['ping_transport'], 'grp_data_v1');
+        expect(body['tag_format'], 'compact');
+        expect(body.containsKey('rx_only'), false);
+      }
       return http.Response(
           jsonEncode({
             'success': true,
@@ -3333,6 +3351,7 @@ void main() {
             'zone': {'code': 'ZZZ'},
             'rx_allowed': true,
             'direct_allowed': true,
+            'grp_data_tx': true,
             'tx_allowed': flood,
             // An obsolete exemption must never authorize a send.
             'manual_allowed': true,
@@ -3347,7 +3366,7 @@ void main() {
                 DateTime.fromMillisecondsSinceEpoch(time * 1000, isUtc: true))
           });
     });
-    final api = ApiService(
+    final api = _MappingApi(
         installation: gateway,
         elapsed: () => ms,
         reservations:
@@ -3417,6 +3436,169 @@ void main() {
     expect(api.listeningOnly, true);
   });
 
+  test('live admission requires in-zone support on this server revision',
+      () async {
+    final radio = 'fe' * 32;
+    var supported = false;
+    var checks = 0;
+    final bodies = <Map>[];
+    final api = ApiService(
+        mappingCapable: () => false,
+        client: MockClient((request) async {
+          if (request.url.path.endsWith('/status')) {
+            checks++;
+            return reply({
+              'success': true,
+              'in_zone': true,
+              if (supported) 'grp_data_v1_supported': true
+            });
+          }
+          bodies.add(jsonDecode(request.body) as Map);
+          return reply({
+            'success': true,
+            'session_id': 'ZZZ-20261217-0003',
+            'tx_allowed': false,
+            'rx_allowed': true,
+            'grp_data_tx': false
+          });
+        }));
+    addTearDown(api.dispose);
+    addTearDown(ServerConfig.resetForTest);
+    Future<void> connect() async {
+      await api.requestAuth(
+          reason: 'connect',
+          publicKey: radio,
+          lat: 0,
+          lon: 0,
+          accuracyMeters: 1);
+    }
+
+    await connect();
+    expect(bodies, isEmpty);
+    expect(api.hasSession, false);
+    supported = true;
+    await connect();
+    expect(bodies.single['ping_transport'], 'grp_data_v1');
+    expect(bodies.single['rx_only'], true);
+    expect(bodies.single.containsKey('tag_format'), false);
+    expect(api.txAllowed, false);
+    await api.requestAuth(reason: 'disconnect', publicKey: radio);
+    await api.requestAuth(
+        reason: 'register',
+        contactUri: 'fixture',
+        offlineMode: true,
+        skipSessionStore: true,
+        lat: 0,
+        lon: 0);
+    for (final body in bodies.skip(1)) {
+      expect(body.keys, isNot(contains('ping_transport')));
+      expect(body.keys, isNot(contains('rx_only')));
+      expect(body.keys, isNot(contains('tag_format')));
+    }
+    supported = false;
+    ServerConfig.useLive();
+    await connect();
+    expect(checks, 3);
+    expect(bodies.length, 3);
+  });
+
+  test(
+      'rollout withdrawal latches until fresh admission while direct RX survives',
+      () async {
+    final radio = 'fe' * 32;
+    var capable = false;
+    var ms = 0;
+    var replay = false;
+    bool? rollout = false;
+    var sent = 0;
+    Map? record;
+    final api = _MappingApi(
+        installation: MappingAuthorization(() => coordinator,
+            send: (_, leg, body, __) async {
+          sent++;
+          if (leg == 'auth') {
+            expect(body['ping_transport'], 'grp_data_v1');
+            expect(body['tag_format'], 'compact');
+            expect(body['rx_only'], capable ? isNull : isTrue);
+          }
+          final now = time + ms ~/ 1000;
+          return http.Response(
+              jsonEncode({
+                'success': true,
+                'session_id': 'ZZZ-20261217-0003',
+                'zone': {'code': 'ZZZ'},
+                'rx_allowed': true,
+                'direct_allowed': true,
+                if (rollout != null) 'grp_data_tx': rollout,
+                if (replay) 'replayed': true,
+                'tx_allowed': true,
+                'expires_at': now + 300,
+                if (leg == 'auth' && capable) ...block(1),
+              }),
+              200,
+              headers: {
+                'date': HttpDate.format(DateTime.fromMillisecondsSinceEpoch(
+                    now * 1000,
+                    isUtc: true))
+              });
+        }),
+        capable: () => capable,
+        elapsed: () => ms,
+        reservations: TagReservations(
+            load: (_) async => record,
+            save: (_, value) async {
+              record = value;
+            }));
+    addTearDown(api.dispose);
+    Future<void> admit() async {
+      ms += 1000;
+      await api.requestAuth(
+          reason: 'connect', publicKey: radio, lat: 0, lon: 0);
+    }
+
+    Future<void> refresh() async {
+      ms += 1000;
+      await api.sendHeartbeat(lat: 0, lon: 0);
+    }
+
+    await admit();
+    expect(api.permit(radio, action: RadioAction.direct).allowed(), true);
+    expect(api.permit(radio).allowed(), false);
+    await api.fallbackRefill();
+    expect(sent, 1);
+    capable = true;
+    rollout = true;
+    await admit();
+    final held = api.permit(radio);
+    expect(held.allowed(), true);
+    replay = true;
+    await refresh();
+    expect(api.permit(radio).until, held.until);
+    replay = false;
+    rollout = null;
+    await refresh();
+    expect(held.allowed(), false);
+    expect(api.rxAllowed, true);
+    expect(api.permit(radio, action: RadioAction.direct).allowed(), true);
+    rollout = true;
+    await refresh();
+    expect(api.permit(radio).allowed(), false);
+    expect(await api.reserveTag(api.sessionId!, capture), isNull);
+    await admit();
+    expect(api.permit(radio).allowed(), true);
+    for (int i = 1; i <= 56; i++) {
+      expect((await api.reserveTag(api.sessionId!, capture))?.counter, i);
+      await api.reservations.finish(api.sessionId!, i, null);
+    }
+    rollout = false;
+    await api.fallbackRefill();
+    expect(api.permit(radio).allowed(), false);
+    expect(api.rxAllowed, true);
+    final count = sent;
+    await api.fallbackRefill();
+    expect(sent, count);
+  });
+
   test('late heartbeat cannot revive an expired or replaced grant', () async {
     var ms = 0;
     final pending = Completer<http.Response>();
@@ -3425,6 +3607,7 @@ void main() {
     http.Response accepted(bool tx, int now) => http.Response(
             jsonEncode({
               'success': true,
+              'grp_data_tx': true,
               'tx_allowed': tx,
               'rx_allowed': true,
               'expires_at': now + 300,
@@ -3446,7 +3629,7 @@ void main() {
       }
       return accepted(false, time + 60);
     });
-    final api = ApiService(
+    final api = _MappingApi(
         installation: gateway,
         elapsed: () => ms,
         reservations:
@@ -3488,6 +3671,7 @@ void main() {
       return http.Response(
           jsonEncode({
             'success': true,
+            'grp_data_tx': true,
             'tx_allowed': true,
             'rx_allowed': true,
             'expires_at': now + 300,
@@ -3503,7 +3687,7 @@ void main() {
                 DateTime.fromMillisecondsSinceEpoch(now * 1000, isUtc: true))
           });
     });
-    final api = ApiService(
+    final api = _MappingApi(
         installation: gateway,
         elapsed: () => ms,
         reservations:
@@ -3545,6 +3729,7 @@ void main() {
       return http.Response(
           jsonEncode({
             'success': true,
+            'grp_data_tx': true,
             'tx_allowed': true,
             'rx_allowed': true,
             'expires_at': now + 300,
@@ -3562,7 +3747,7 @@ void main() {
                 isUtc: true))
           });
     });
-    final api = ApiService(
+    final api = _MappingApi(
         installation: gateway,
         elapsed: () => ms,
         reservations:
@@ -3635,7 +3820,7 @@ void main() {
   ]) {
     test('a refused proof dated $name: wrong clock is $clock', () async {
       var refuse = true;
-      final api = ApiService(
+      final api = _MappingApi(
           installation: MappingAuthorization(() => coordinator,
               send: (_, route, body, op) async => refuse
                   ? http.Response(
@@ -3648,6 +3833,7 @@ void main() {
                       'success': true,
                       'session_id': 'ZZZ-20261217-0001',
                       'rx_allowed': true,
+                      'grp_data_tx': true,
                       'tx_allowed': false,
                       'expires_at': time + 300,
                       'zone': {'code': 'ZZZ'}
@@ -3683,7 +3869,7 @@ void main() {
   ApiService boundDrive(List<String> calls, Set<String> stale,
       {bool Function()? admits, int Function()? lateBy}) {
     var sessions = 0;
-    final api = ApiService(
+    final api = _MappingApi(
         installation: MappingAuthorization(() => coordinator,
             send: (_, route, body, op) async {
           if (route == 'auth') {
@@ -3693,6 +3879,7 @@ void main() {
               'success': true,
               'session_id': 'ZZZ-20261217-000${++sessions}',
               'rx_allowed': true,
+              'grp_data_tx': true,
               'tx_allowed': false,
               'expires_at': time + 300,
               'zone': {'code': 'ZZZ'}
@@ -3707,6 +3894,7 @@ void main() {
           return reply({
             'success': true,
             'expires_at': time + 300,
+            'grp_data_tx': true,
             'tx_allowed': false,
             'rejected': 0
           });
@@ -3817,7 +4005,7 @@ void main() {
   test(
       'expired queue survives failed admission and a new confirmed session retries',
       () async {
-    final api = ApiService(
+    final api = _MappingApi(
         installation: MappingAuthorization(() => coordinator,
             send: (_, leg, body, op) async {
           if (leg == 'auth') {
@@ -3825,6 +4013,7 @@ void main() {
               'success': true,
               'session_id': 'ZZZ-20261217-0001',
               'rx_allowed': true,
+              'grp_data_tx': true,
               'tx_allowed': false,
               'expires_at': time + 300,
               'zone': {'code': 'ZZZ'}
@@ -3873,6 +4062,7 @@ void main() {
         send: (grant, leg, body, op) async {
       final data = <String, dynamic>{
         'success': true,
+        'grp_data_tx': true,
         'tx_allowed': allowed,
         'expires_at': server + 300
       };
@@ -3889,12 +4079,15 @@ void main() {
         }
       } else if (body['action'] == 'batch') {
         expect(body['batch_id'], op);
+        expect(body.containsKey('tag_format'), isFalse);
+        expect(body['refill']['tag_format'], 'compact');
         refs.add(body['refill']['op_id']);
         throw TimeoutException('reply lost');
       } else if (body['action'] == 'refill') {
         refs.add(op);
         standalone++;
         expect(body['previous'], 64);
+        expect(body['tag_format'], 'compact');
         data.addAll(block(65));
       } else {
         expect(body['action'], 'heartbeat');
@@ -3904,7 +4097,7 @@ void main() {
             DateTime.fromMillisecondsSinceEpoch(server * 1000, isUtc: true))
       });
     });
-    final api = ApiService(
+    final api = _MappingApi(
         installation: gateway, reservations: journal, elapsed: () => ms);
     addTearDown(api.dispose);
     Future<void> connect() async {
@@ -3963,6 +4156,7 @@ void main() {
         send: (grant, route, payload, op) async {
       final data = <String, dynamic>{
         'success': true,
+        'grp_data_tx': true,
         'tx_allowed': true,
         'expires_at': time + 300,
       };
@@ -3989,7 +4183,7 @@ void main() {
             DateTime.fromMillisecondsSinceEpoch(time * 1000, isUtc: true))
       });
     });
-    final api = ApiService(
+    final api = _MappingApi(
         installation: gateway,
         elapsed: () => 1000,
         reservations:
@@ -4019,6 +4213,7 @@ void main() {
           'success': true,
           'session_id': 'ZZZ-20261217-0001',
           'expires_at': time + 300,
+          'grp_data_tx': true,
           'tx_allowed': true,
           'rx_allowed': true,
           'zone': {'code': 'ZZZ'},
@@ -4028,7 +4223,7 @@ void main() {
       expect(payload['session_id'], 'ZZZ-20261217-0001');
       return reply({'success': true});
     });
-    final api = ApiService(
+    final api = _MappingApi(
         installation: gateway,
         reservations:
             TagReservations(load: (_) async => null, save: (_, __) async {}),
@@ -4570,7 +4765,7 @@ void main() {
   test('hard denial while admission is in flight invalidates the late 200',
       () async {
     final sent = Completer<void>(), answer = Completer<http.Response>();
-    final api = ApiService(
+    final api = _MappingApi(
         client: MockClient(serve),
         installation: MappingAuthorization(() => coordinator,
             send: (_, __, ___, ____) async {
@@ -4664,7 +4859,7 @@ void main() {
     AuthStatus.rateLimited
   ]) {
     test('admission delivers typed ${status.reason} to callers', () async {
-      final api = ApiService(
+      final api = _MappingApi(
           client: MockClient(serve),
           installation: MappingAuthorization(() => coordinator,
               send: (_, __, ___, ____) async => denial(status)));
@@ -4826,7 +5021,8 @@ void main() {
   late _SyntheticApi api;
   late OfflineSessionService offline;
   Future<AppStateProvider> provider(SignedMappingPost send,
-      {bool connected = false,
+      {_Connection? connection,
+      bool connected = false,
       bool recording = false,
       bool restore = false,
       bool open = true}) async {
@@ -4837,7 +5033,7 @@ void main() {
     final app = _SyntheticProvider(
         recording: recording,
         bluetooth: _Radio(),
-        connection: _Connection(),
+        connection: connection ?? _Connection(),
         sessions: offline,
         auth: coordinator,
         api: api,
@@ -4893,6 +5089,7 @@ void main() {
             'success': true,
             'session_id': 'ZZZ-20261217-0001',
             'zone': {'code': 'ZZZ'},
+            'grp_data_tx': true,
             'tx_allowed': true,
             'rx_allowed': true,
             'expires_at': time + 300,
@@ -5211,6 +5408,7 @@ void main() {
           'session_id': 'ZZZ-20261217-0001',
           'zone': {'code': 'ZZZ'},
           'rx_allowed': true,
+          'grp_data_tx': true,
           'tx_allowed': true,
           'expires_at': time + 300
         });
@@ -5248,6 +5446,58 @@ void main() {
     expect(api.driveCurrent, false);
     expect(posts, 1);
   });
+  testWidgets('a rollout hold permits silent recording alongside Discovery',
+      (tester) async {
+    final app = (await tester.runAsync(() async {
+      final app = await provider(
+          (_, __, ___, ____) async => http.Response(
+                  jsonEncode({
+                    'success': true,
+                    'session_id': 'ZZZ-20261217-0002',
+                    'zone': {'code': 'ZZZ'},
+                    'reason': 'rollout_hold',
+                    'rx_allowed': true,
+                    'direct_allowed': true,
+                    'grp_data_tx': false,
+                    'tx_allowed': false,
+                    'expires_at': time + 300
+                  }),
+                  200,
+                  headers: {
+                    'date': HttpDate.format(DateTime.fromMillisecondsSinceEpoch(
+                        time * 1000,
+                        isUtc: true))
+                  }),
+          connected: true);
+      expect(await app.authorizeConnection(ServerConfig.revision.value), true);
+      await api.requestAuth(
+          reason: 'connect', publicKey: 'ab' * 32, lat: 0, lon: 0);
+      return app;
+    }))!;
+    final logger = RxLogger(
+        onRxEntry: (_) async {},
+        getGpsLocation: () =>
+            (lat: 0.0, lon: 0.0, altitude: const FixAltitude.unknown()));
+    app.rxLoggerForAuthorizationTests = logger;
+    expect(app.listeningOnly, false);
+    for (final controls in [
+      const PingControls(),
+      const CompactPingControls(),
+      const LandscapePingControls()
+    ]) {
+      await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+          value: app, child: MaterialApp(home: Scaffold(body: controls))));
+      await tester.tap(find.text('Record RX'));
+      await tester.pump();
+      expect(app.listeningOnly, true);
+      expect(logger.isWardriving, true);
+      await tester.tap(find.text('Stop'));
+      await tester.pump();
+      expect(app.listeningOnly, false);
+      expect(logger.isWardriving, false);
+    }
+  });
+
   for (final cause in ['full', 'second installation']) {
     testWidgets('receive-only admission $cause permits RX recording and Stop',
         (tester) async {
@@ -5261,6 +5511,7 @@ void main() {
                     'session_id': 'ZZZ-20261217-0001',
                     'zone': {'code': 'ZZZ'},
                     'rx_allowed': true,
+                    'grp_data_tx': true,
                     'tx_allowed': true,
                     'expires_at': time + 300
                   })));
@@ -5282,6 +5533,7 @@ void main() {
             'zone': {'code': 'ZZZ'},
             'reason': 'zone_full',
             'rx_allowed': true,
+            'grp_data_tx': true,
             'tx_allowed': false,
             'expires_at': time + 300
           });
@@ -5351,6 +5603,7 @@ void main() {
               'session_id': 'ZZZ-20261217-0001',
               'zone': {'code': 'ZZZ'},
               'rx_allowed': true,
+              'grp_data_tx': true,
               'tx_allowed': false,
               'expires_at': time + 300
             }),
@@ -5438,6 +5691,7 @@ void main() {
           'success': true,
           'session_id': 'ZZZ-20261217-0001',
           'zone': {'code': 'ZZZ'},
+          'grp_data_tx': true,
           'tx_allowed': true,
           'rx_allowed': true,
           'expires_at': time + 300,
@@ -5479,6 +5733,7 @@ void main() {
         'success': true,
         'session_id': 'ZZZ-20261217-0001',
         'zone': {'code': 'ZZZ'},
+        'grp_data_tx': true,
         'tx_allowed': true,
         'rx_allowed': true,
         'expires_at': time + 300,
@@ -5631,6 +5886,7 @@ void main() {
         return reply({
           'success': true,
           'expires_at': time + 300,
+          'grp_data_tx': true,
           'tx_allowed': true,
           'rejected': 0
         });
@@ -5641,6 +5897,7 @@ void main() {
         'session_id':
             'ZZZ-20261217-000${calls.where((call) => call == 'auth').length}',
         'zone': {'code': 'ZZZ'},
+        'grp_data_tx': true,
         'tx_allowed': true,
         'rx_allowed': true,
         'expires_at': time + 300,
@@ -5714,6 +5971,7 @@ void main() {
           'success': true,
           'session_id': 'ZZZ-20261217-0001',
           'zone': {'code': 'ZZZ'},
+          'grp_data_tx': true,
           'tx_allowed': true,
           'rx_allowed': true,
           'expires_at': time + 300
@@ -5722,10 +5980,75 @@ void main() {
     final result = await app.createAuthCallback()();
     expect(result?['success'], true);
     expect(app.canCompleteConnection, true);
-    expect(app.acceptConnectionStep(ConnectionStep.channelSetup), true);
+    expect(app.acceptConnectionStep(ConnectionStep.gpsInit), true);
     await portal.logout();
     expect(app.acceptConnectionStep(ConnectionStep.connected), false);
     expect(app.isConnected, false);
+  });
+
+  test('an unsupported server keeps the radio available for offline recording',
+      () async {
+    final app =
+        await provider((_, __, ___, ____) async => fail('no live drive'));
+    api.supported = false;
+    expect(await app.authorizeConnection(ServerConfig.revision.value), true);
+    final result = await app.createAuthCallback()();
+    expect(result?['reason'], 'record_offline');
+    expect(app.offlineMode, true);
+    expect(app.acceptConnectionStep(ConnectionStep.connected), true);
+    expect(api.sessionId, isNull);
+    expect(api.zoneChecks, 1);
+  });
+
+  test('Go Online applies regional scope and width before allowing TX',
+      () async {
+    final connection = _RegionalConnection();
+    final app = await provider(
+        (_, __, ___, ____) async => http.Response(
+                jsonEncode({
+                  'success': true,
+                  'session_id': 'ZZZ-20261217-0003',
+                  'zone': {'code': 'ZZZ'},
+                  'rx_allowed': true,
+                  'grp_data_tx': true,
+                  'tx_allowed': true,
+                  'expires_at': time + 300,
+                  'scopes': ['#YOW', '#OTHER'],
+                  'hop_bytes': 2,
+                  ...block(1),
+                }),
+                200,
+                headers: {
+                  'date': HttpDate.format(DateTime.fromMillisecondsSinceEpoch(
+                      time * 1000,
+                      isUtc: true))
+                }),
+        connected: true,
+        recording: true,
+        connection: connection);
+    final result = await app.retryOnlineMode();
+    expect(result.success, true, reason: result.error);
+    expect(app.scope, '#YOW');
+    expect(connection.scopeKey, hasLength(16));
+    expect(connection.mode, 1);
+    expect(app.hopBytes, 2);
+    expect(app.listeningOnly, false);
+    expect(app.offlineMode, false);
+  });
+
+  test('Go Online checks support before closing an offline recording',
+      () async {
+    final app = await provider(
+        (_, __, ___, ____) async => fail('no live drive'),
+        connected: true,
+        recording: true);
+    api.supported = false;
+    final result = await app.retryOnlineMode();
+    expect(result.success, false);
+    expect(result.error, contains('support'));
+    expect(api.zoneChecks, 1);
+    expect(app.offlineMode, true);
+    expect(api.sessionId, isNull);
   });
 
   for (final cancel in [false, true]) {
@@ -5865,6 +6188,7 @@ void main() {
             'session_id': 'offline-20261217-0001',
             'offline_mode': true,
             'rx_allowed': true,
+            'grp_data_tx': true,
             'tx_allowed': false,
             'expires_at': time + 300
           });
@@ -5909,6 +6233,7 @@ void main() {
           'session_id': 'offline-20261217-0001',
           'offline_mode': true,
           'rx_allowed': true,
+          'grp_data_tx': true,
           'tx_allowed': false,
           'expires_at': time + 300
         });
@@ -5977,6 +6302,7 @@ void main() {
             'session_id':
                 replaced ? 'offline-20261217-0002' : 'offline-20260617-0001',
             'rx_allowed': true,
+            'grp_data_tx': true,
             'tx_allowed': false,
             'expires_at': time + 300
           });
@@ -6163,6 +6489,7 @@ void main() {
           'success': true,
           'offline_mode': true,
           'session_id': 'offline-20261217-0001',
+          'grp_data_tx': true,
           'tx_allowed': false,
           'rx_allowed': true,
           'expires_at': time + 300
@@ -6225,6 +6552,7 @@ void main() {
         return reply({
           'success': true,
           'offline_mode': true,
+          'grp_data_tx': true,
           'tx_allowed': false,
           'rx_allowed': true,
           'expires_at': time + 300,
@@ -6449,6 +6777,7 @@ void main() {
           'success': true,
           'offline_mode': true,
           'session_id': 'offline-20261217-0001',
+          'grp_data_tx': true,
           'tx_allowed': false,
           'rx_allowed': true,
           'expires_at': time + 300
@@ -6523,6 +6852,7 @@ void main() {
           'success': true,
           'offline_mode': true,
           'session_id': 'offline-20261217-000$admissions',
+          'grp_data_tx': true,
           'tx_allowed': false,
           'rx_allowed': true,
           'expires_at': time + 300
@@ -6812,6 +7142,7 @@ void main() {
                   'success': true,
                   'offline_mode': true,
                   'session_id': 'offline-20261217-0001',
+                  'grp_data_tx': true,
                   'tx_allowed': false,
                   'rx_allowed': true,
                   'expires_at': time + 300
@@ -6917,6 +7248,7 @@ void main() {
           'offline_mode': true,
           'session_id': 'ZZZ-20261217-0001',
           'rx_allowed': true,
+          'grp_data_tx': true,
           'tx_allowed': false,
           'expires_at': time + 300
         }));
@@ -7044,6 +7376,7 @@ void main() {
           'session_id':
               payload['offline_mode'] == true ? 'saved' : 'ZZZ-20261217-0001',
           'zone': {'code': 'ZZZ'},
+          'grp_data_tx': true,
           'tx_allowed': true,
           'rx_allowed': true,
           'expires_at': time + 300
@@ -7187,6 +7520,7 @@ void main() {
         'success': true,
         'session_id': 'ZZZ-20261217-0001',
         'zone': {'code': 'ZZZ'},
+        'grp_data_tx': true,
         'tx_allowed': true,
         'rx_allowed': true,
         'expires_at': time + 300
@@ -7858,7 +8192,24 @@ class _SyntheticProvider extends AppStateProvider {
   Future<void> checkZoneStatus() async {}
 }
 
-class _SyntheticApi extends ApiService {
+/// This synthetic peer has already advertised support on /status.
+class _MappingApi extends ApiService {
+  _MappingApi(
+      {super.installation,
+      super.elapsed,
+      super.reservations,
+      super.client,
+      bool Function()? capable})
+      : super(mappingCapable: capable ?? (() => true));
+
+  @override
+  bool get mappingSupported => true;
+}
+
+class _SyntheticApi extends _MappingApi {
+  bool supported = true;
+  @override
+  bool get mappingSupported => supported;
   int zoneOutages = 0;
   int zoneChecks = 0;
 
@@ -7871,7 +8222,11 @@ class _SyntheticApi extends ApiService {
       String? radioFreq}) async {
     zoneChecks++;
     if (zoneChecks <= zoneOutages) return null;
-    return {'success': true, 'in_zone': true};
+    return {
+      'success': true,
+      'in_zone': true,
+      if (supported) 'grp_data_v1_supported': true
+    };
   }
 
   _SyntheticApi(MappingAuthorization auth)
@@ -7897,9 +8252,33 @@ class _Radio extends Fake implements BluetoothService {
 
 class _Connection extends Fake implements MeshCoreConnection {
   @override
+  bool get isScopeLeaseActive => false;
+  @override
+  bool get hasScopeReplyDebt => false;
+  @override
   String get devicePublicKey => 'ab' * 32;
   @override
   dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _RegionalConnection extends _Connection {
+  @override
+  DeviceQueryResponse get deviceInfo => const DeviceQueryResponse(
+      protocolVersion: 13,
+      manufacturer: 'Fixture',
+      pathHashMode: 0,
+      clientRepeat: false);
+  Uint8List? scopeKey;
+  int? mode;
+  @override
+  Future<void> setFloodScope(Uint8List key) async {
+    scopeKey = key;
+  }
+
+  @override
+  Future<void> setPathHashMode(int width) async {
+    mode = width;
+  }
 }
 
 /// What the server does with a signed coverage batch, live and after its
@@ -7939,6 +8318,7 @@ class _BatchPeer {
         'rejected': rejected,
         if (rejected > 0) 'rejected_reason': 'wire_tag_mismatch',
         'expires_at': expires,
+        'grp_data_tx': true,
         'tx_allowed': tx,
       };
 

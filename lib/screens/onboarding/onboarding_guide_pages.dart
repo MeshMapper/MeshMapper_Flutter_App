@@ -387,7 +387,7 @@ Widget buildConnectPage(BuildContext context) {
         icon: Icons.check_circle_outline,
         title: '3. Wait for Connected',
         text:
-            'MeshMapper checks your location and prepares the wardriving channel.',
+            'MeshMapper checks your location. Sending mapping pings requires companion v1.16.0 or later and uses no radio channel slots.',
         color: accent,
       ),
       _VisualPanel(
@@ -546,14 +546,14 @@ Widget buildModesPage(BuildContext context) {
         icon: Icons.compare_arrows,
         title: 'Hybrid Mode',
         text:
-            'Alternates between discovery requests and channel flood messages. Flood messages use more airtime because repeaters forward them through the mesh.',
+            'Alternates between discovery requests and mapping pings. Mapping pings use more airtime because repeaters forward them through the mesh.',
         color: Colors.purple,
       ),
       GuideIconRow(
         icon: Icons.sensors,
         title: 'Active Mode',
         text:
-            'Only sends channel flood messages through the mesh. It uses the most airtime and is the most aggressive mapping mode.',
+            'Only sends mapping pings through the mesh. It uses the most airtime and is the most aggressive mapping mode.',
         color: PingColors.txSuccess,
       ),
       const GuideCallout(
@@ -903,7 +903,7 @@ Widget buildResultsPage(BuildContext context) {
   final results = <(String, String, Color)>[
     (
       'BIDIR',
-      'your channel message routed through the mesh to an observer and your radio heard a repeat. Happens in Active and Hybrid modes.',
+      'your mapping ping routed through the mesh to an observer and your radio heard a repeat. Happens in Active and Hybrid modes.',
       PingColors.coverageBidir
     ),
     (
@@ -913,7 +913,7 @@ Widget buildResultsPage(BuildContext context) {
     ),
     (
       'TX',
-      'your channel message reached an observer through the mesh, but your radio heard no repeats. Happens in Active and Hybrid modes.',
+      'your mapping ping reached an observer through the mesh, but your radio heard no repeats. Happens in Active and Hybrid modes.',
       PingColors.coverageTx
     ),
     (
@@ -1208,7 +1208,7 @@ Widget buildOnlineOfflinePage(BuildContext context) {
         children: [
           GuideCallout(
             text:
-                'MeshMapper assigns a TX slot when you connect if one is available. Manual pings, Active and Hybrid share that slot and require Flood Traffic. Discovery and Trace work without a slot.',
+                'Eligible sessions get a TX slot when one is available. This is server capacity, separate from radio channels. Manual pings, Active and Hybrid share that slot and require Flood Traffic. Discovery and Trace work without a slot.',
             icon: Icons.air,
             color: accent,
           ),
@@ -1257,7 +1257,7 @@ Widget buildPrivacyPage(BuildContext context) {
         icon: Icons.cell_tower,
         title: 'Broadcast My Coordinates',
         text:
-            'Off by default: your location goes to MeshMapper, but is not included in the wardriving message sent over the mesh. Turn it on to include your coordinates in that message.',
+            'Off by default. GPS goes to MeshMapper for coverage. If you turn this on, anyone with a compatible decoder and the public group key can read your location, even in Anonymous Mode. Mapping pings omit names and do not appear in text chat.',
         color: Colors.blue,
       ),
       GuideIconRow(

@@ -12,7 +12,7 @@ enum PingType {
   rx,
 }
 
-/// TX ping data - sent to #wardriving channel
+/// TX mapping ping and repeater echoes
 @HiveType(typeId: 1)
 class TxPing {
   @HiveField(0)

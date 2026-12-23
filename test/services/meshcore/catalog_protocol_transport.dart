@@ -2,19 +2,22 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:mesh_mapper/services/meshcore/buffer_utils.dart';
-import 'package:mesh_mapper/services/meshcore/crypto_service.dart';
 import 'package:mesh_mapper/services/meshcore/protocol_constants.dart';
 
 import 'fake_companion_transport.dart';
 
 /// Responds with complete companion frames, leaving the real handshake intact.
 class CatalogProtocolTransport extends FakeCompanionTransport {
+  final int version;
+  final bool repeat;
   final String manufacturer;
   final String radioName;
   final Future<void> Function()? beforeSelfInfo;
   final bool failSelfInfo;
   CatalogProtocolTransport(
-      {this.manufacturer = 'Tracker',
+      {this.version = 10,
+      this.repeat = false,
+      this.manufacturer = 'Tracker',
       this.radioName = 'Radio B',
       this.beforeSelfInfo,
       this.failSelfInfo = false});
@@ -26,12 +29,12 @@ class CatalogProtocolTransport extends FakeCompanionTransport {
     switch (data.first) {
       case CommandCodes.deviceQuery:
         frame.writeByte(ResponseCodes.deviceInfo);
-        frame.writeByte(10);
+        frame.writeByte(version);
         frame.writeBytes(Uint8List(6));
         frame.writeCString('14-Sep-2026', 12);
         frame.writeCString(manufacturer, 40);
         frame.writeCString('v1.14.0', 20);
-        frame.writeByte(0);
+        frame.writeByte(repeat ? 1 : 0);
         frame.writeByte(0);
       case CommandCodes.appStart:
         if (writes
@@ -57,16 +60,8 @@ class CatalogProtocolTransport extends FakeCompanionTransport {
         frame.writeString(radioName);
       case CommandCodes.setDeviceTime:
         frame.writeByte(ResponseCodes.ok);
-      case CommandCodes.getChannel:
-        if (data[1] > 0) {
-          // ERR_CODE_NOT_FOUND: the firmware's end of the channel list.
-          emit([ResponseCodes.err, ErrorCodes.notFound]);
-          return;
-        }
-        frame.writeByte(ResponseCodes.channelInfo);
-        frame.writeByte(0);
-        frame.writeCString('#wardriving', 32);
-        frame.writeBytes(CryptoService.deriveChannelKey('#wardriving'));
+      case CommandCodes.getDefaultFloodScope:
+        frame.writeByte(ResponseCodes.defaultFloodScope);
       case CommandCodes.getBatteryVoltage:
         frame.writeByte(ResponseCodes.batteryVoltage);
         frame.writeUInt32LE(4000);

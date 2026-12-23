@@ -192,7 +192,7 @@ class _StatusBarState extends State<StatusBar> {
           if (!appState.txAllowed) {
             return (
               '${appState.displayZoneName ?? appState.shortZoneCode} Zone',
-              'This session has no TX slot. Manual pings, Active and Hybrid are unavailable. Discovery and Trace still work.',
+              appState.mappingHoldMessage,
               Icons.flight,
               Colors.red
             );
@@ -228,7 +228,7 @@ class _StatusBarState extends State<StatusBar> {
       case 'tx':
         return (
           'TX Packets',
-          'TX packets that have been sent out. These are messages to the #wardriving channel.',
+          'Mapping pings sent as data packets. They use no radio channel slots and do not appear in chat.',
           Icons.arrow_upward,
           PingColors.txSuccess
         );

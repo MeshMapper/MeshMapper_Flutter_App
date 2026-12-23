@@ -1623,6 +1623,31 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   // Disposed flag to prevent operations after disposal
   bool _isDisposed = false;
 
+  void _initializeCountdownTimers() {
+    // Initialize countdown timers. They self-notify via ChangeNotifier so only
+    // widgets listening to the timers directly rebuild on each 500ms tick.
+    _cooldownTimer = CooldownTimer();
+    _manualPingCooldownTimer = ManualPingCooldownTimer();
+    _autoPingTimer = AutoPingTimer();
+    _rxWindowTimer = RxWindowTimer();
+    _discoveryWindowTimer = DiscoveryWindowTimer();
+    _timerListenable = Listenable.merge([
+      _cooldownTimer,
+      _manualPingCooldownTimer,
+      _autoPingTimer,
+      _rxWindowTimer,
+      _discoveryWindowTimer,
+    ]);
+  }
+
+  void _disposeCountdownTimers() {
+    _cooldownTimer.dispose();
+    _manualPingCooldownTimer.dispose();
+    _autoPingTimer.dispose();
+    _rxWindowTimer.dispose();
+    _discoveryWindowTimer.dispose();
+  }
+
   bool _headless = false;
   Duration _verificationTimeout = const Duration(seconds: 20);
 
@@ -1643,6 +1668,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         _serverSettings = ServerSettings.live,
         signedMappingPost = null {
     _headless = true;
+    _initializeCountdownTimers();
     _verificationTimeout = timeout;
     _meshCoreConnection = connection;
     _currentPosition = position;
@@ -2840,10 +2866,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
       return true;
     }
-    if (!listeningOnly ||
+    if ((!listeningOnly && (!isConnected || offlineMode || txAllowed)) ||
         !_apiService.driveCurrent ||
         !rxAllowed ||
         _rxLogger == null ||
+        isPingInProgress ||
         isPendingDisable ||
         _autoPingEnabled ||
         _autoPingStarting ||
@@ -2867,6 +2894,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     final connection = _meshCoreConnection;
     final generation = _sessionRecoveryGeneration;
     final offline = offlineMode;
+    final scope = _scope;
+    final width = effectiveHopBytes;
+    final privacy = _privacyRevision;
     final permit = offline
         ? RadioPermit(() => action == RadioAction.direct)
         : _apiService.permit(_devicePublicKey, action: action);
@@ -2881,6 +2911,12 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         !_isConnecting &&
         !isPendingDisable &&
         !_recordingReceiveOnly &&
+        (action == RadioAction.direct ||
+            txAllowed &&
+                floodTrafficEnabled &&
+                _scope == scope &&
+                width == effectiveHopBytes &&
+                privacy == _privacyRevision) &&
         identical(_pingService, service) &&
         identical(_meshCoreConnection, connection) &&
         generation == _sessionRecoveryGeneration &&
@@ -2913,6 +2949,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   bool get txAllowed => _apiService.txAllowed;
+  String get mappingHoldMessage =>
+      _meshCoreConnection?.mappingHold ??
+      (_apiService.mappingHeld
+          ? 'Mapping pings are paused for this region. You can still receive traffic.'
+          : 'This session has no TX slot. Manual pings, Active and Hybrid are unavailable. Discovery and Trace still work.');
   bool get rxAllowed => _apiService.rxAllowed;
   bool get hasApiSession => _apiService.hasSession;
   bool get isApiRxOnlyMode => hasApiSession && listeningOnly && rxAllowed;
@@ -4613,6 +4654,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     // Initialize services
     _apiService = ApiService(
+      mappingCapable: () =>
+          !kIsWeb && _meshCoreConnection?.mappingCodec != null,
       installation: kIsWeb
           ? null
           : MappingAuthorization(() => grants,
@@ -4724,6 +4767,14 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     };
 
     _apiService.onSessionExpiredRecovery = _recoverExpiredLiveSession;
+    _apiService.onMappingWithdrawn = () {
+      if (_isDisposed || !isConnected || offlineMode) return;
+      if (_autoPingEnabled && _autoMode.needsFloodSlot && !isPendingDisable) {
+        unawaited(toggleAutoPing(_autoMode));
+      }
+      logError(mappingHoldMessage,
+          severity: ErrorSeverity.warning, autoSwitch: false);
+    };
     _apiService.onTransmitChanged = () {
       if (!_isDisposed) notifyListeners();
     };
@@ -4783,20 +4834,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
                     firmwareVersion: firmwareVersion,
                     operationId: op));
 
-    // Initialize countdown timers. They self-notify via ChangeNotifier so only
-    // widgets listening to the timers directly rebuild on each 500ms tick.
-    _cooldownTimer = CooldownTimer();
-    _manualPingCooldownTimer = ManualPingCooldownTimer();
-    _autoPingTimer = AutoPingTimer();
-    _rxWindowTimer = RxWindowTimer();
-    _discoveryWindowTimer = DiscoveryWindowTimer();
-    _timerListenable = Listenable.merge([
-      _cooldownTimer,
-      _manualPingCooldownTimer,
-      _autoPingTimer,
-      _rxWindowTimer,
-      _discoveryWindowTimer,
-    ]);
+    _initializeCountdownTimers();
     // Attached on every platform. Its first job is closing a finished manual
     // session, which is session bookkeeping rather than an iOS concern; without
     // it Android would open a manual session on the first tap and never close
@@ -5475,7 +5513,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         };
       }
 
-      // Anonymous mode: rename device before auth so mesh pings broadcast as "Anonymous"
+      // Retain the anonymous session name and radio advertisement policy.
       if (_preferences.anonymousMode && !_isAnonymousRenamed) {
         final realName = _meshCoreConnection!.selfInfo?.name;
         if (realName != null && realName.isNotEmpty) {
@@ -5596,7 +5634,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         action: VerificationAction.connect,
         interactive: !_isAutoReconnecting,
       );
-      if (result?['reason'] == 'network_error' ||
+      if (result?['reason'] == 'unsupported_mapping' ||
+          result?['reason'] == 'network_error' ||
           result?['reason'] == 'upload_paused' ||
           result?['reason'] == 'record_offline') {
         return result;
@@ -5693,7 +5732,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         action: VerificationAction.connect,
         interactive: !_isAutoReconnecting,
       );
-      if (registerResult?['reason'] == 'network_error' ||
+      if (registerResult?['reason'] == 'unsupported_mapping' ||
+          registerResult?['reason'] == 'network_error' ||
           registerResult?['reason'] == 'upload_paused' ||
           registerResult?['reason'] == 'record_offline') {
         return registerResult;
@@ -5767,12 +5807,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// Handle connection errors — shared by all transport connection methods.
   Future<void> _handleConnectionError(Object e) async {
     debugError('[APP] Connection failed: $e');
-
-    try {
-      await _meshCoreConnection?.deleteWardrivingChannelEarly();
-    } catch (channelError) {
-      debugError('[APP] Cleanup channel delete failed: $channelError');
-    }
 
     try {
       if (_meshCoreConnection != null) {
@@ -6823,7 +6857,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       debugLog('[CONN] Flood scope set successfully');
     } else {
       _scope = null;
-      debugLog('[CONN] No regional scope — using unscoped flood');
+      debugLog('[CONN] No regional scope, using the companion default');
     }
 
     // Snapshot user's preferences before zone admin overrides (single baseline)
@@ -6906,6 +6940,17 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     await _configurePathHashMode();
 
+    final mappingConnection = _meshCoreConnection!;
+    mappingConnection.onMappingUnsupported = () {
+      if (identical(mappingConnection, _meshCoreConnection)) {
+        _apiService.withdrawMapping();
+        // The companion refused the command despite its version. Readmit
+        // once as RX-only so the server can release our flood slot.
+        if (!_userRequestedDisconnect && !_isDisposed && isConnected) {
+          unawaited(_recoverExpiredLiveSession());
+        }
+      }
+    };
     _pingService = PingService(
       radioPermit: _radioPermit,
       gpsService: _gpsService,
@@ -8998,7 +9043,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       notifyListeners();
 
       // Release the sign gate before any teardown write (advert-name restore,
-      // path-hash restore, flood scope, channel deletion) is parked behind it.
+      // path-hash restore, flood scope) is parked behind it.
       // Ahead of the recovery wait below, not after it: the wait can take
       // seconds, and a live sign holding the gate for all of them is exactly
       // what aborting first is meant to prevent.
@@ -9142,14 +9187,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         await _meshCoreConnection?.clearFloodScope();
       } catch (e) {
         debugLog('[CONN] Failed to clear flood scope: $e');
-      }
-
-      // Delete wardriving channel FIRST, while BLE connection is still active
-      // This prevents "GATT Server is disconnected" errors
-      if (_preferences.deleteChannelOnDisconnect) {
-        await _meshCoreConnection?.deleteWardrivingChannelEarly();
-      } else {
-        debugLog('[CHANNEL] Skipping channel deletion (user preference)');
       }
 
       // Cleanup unified RX handler and TX tracker
@@ -10712,6 +10749,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       final connection = _meshCoreConnection;
       final offline = offlineMode;
       bool current() =>
+          (!mode.needsFloodSlot || txAllowed && floodTrafficEnabled) &&
           identical(service, _pingService) &&
           isConnected &&
           identical(connection, _meshCoreConnection) &&
@@ -11273,6 +11311,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           result['nearest_zone'] as Map<String, dynamic>?,
           isImperial: _preferences.isImperial);
     }
+    if (result['in_zone'] != true || result['grp_data_v1_supported'] != true) {
+      return _getErrorMessage('unsupported_mapping', null);
+    }
     return null;
   }
 
@@ -11407,6 +11448,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         () => _apiService.requestAuth(
           reason: 'connect',
           shouldStoreSession: stillAuthorized,
+          configureBeforeTransmit: true,
           publicKey: _devicePublicKey!,
           who: deviceName,
           appVersion: _appVersion,
@@ -11423,6 +11465,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       );
       if (result?['reason'] == 'upload_paused') {
         return (success: false, error: null);
+      }
+
+      if (result?['reason'] == 'unsupported_mapping') {
+        _modeSwitchError = _getErrorMessage('unsupported_mapping', null);
+        return (success: false, error: _modeSwitchError);
       }
 
       // Check for maintenance mode
@@ -11489,6 +11536,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
             reason: 'register',
             publicKey: _devicePublicKey,
             shouldStoreSession: stillAuthorized,
+            configureBeforeTransmit: true,
             contactUri: contactUri,
             who: deviceName,
             appVersion: _appVersion,
@@ -11539,20 +11587,35 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         return (success: false, error: 'Upload access changed');
       }
 
-      // 5. Apply regional channels before completing the mode change.
-      final channels = result['channels'];
-      if (channels is List) {
-        _regionalChannels = channels.cast<String>().toList();
-        debugLog('[APP] Regional channels updated: $_regionalChannels');
-
-        // Re-initialize channel service with regional channels
-        await ChannelService.setRegionalChannels(_regionalChannels);
+      // Keep the drive blocked until the new scope, hop width and receive
+      // filters are applied, including after a contact registration.
+      final drive = _apiService.driveGeneration;
+      final connection = _meshCoreConnection;
+      final radio = _devicePublicKey;
+      final session = _apiService.sessionId;
+      bool owns() =>
+          stillAuthorized() &&
+          identical(connection, _meshCoreConnection) &&
+          drive == _apiService.driveGeneration &&
+          session == _apiService.sessionId;
+      if (connection == null || radio == null || session == null || !owns()) {
+        return (success: false, error: 'The connection changed.');
       }
-
-      if (!stillAuthorized()) {
-        return (success: false, error: 'Upload access changed');
+      try {
+        final applied =
+            await _applyRecoveredSessionConfiguration(connection, owns);
+        if (!applied || !owns() || !_apiService.confirmConfiguration(drive)) {
+          _modeSwitchError =
+              'Could not apply regional radio settings. You are still offline.';
+          return (success: false, error: _modeSwitchError);
+        }
+        switchSucceeded = true;
+      } finally {
+        if (!switchSucceeded && owns()) {
+          _apiService.pauseTransmissions();
+          await _apiService.requestAuth(reason: 'disconnect', publicKey: radio);
+        }
       }
-      switchSucceeded = true;
       _stopOfflineAutoSaveTimer();
       // Track session zone for zone-to-zone transfer detection
       _sessionZoneCode = _apiService.sessionOrigin ?? zoneCode;
@@ -12989,7 +13052,21 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           await auth.verifyAgain();
           if (!active() || epoch != auth.authorityEpoch) return paused;
         }
-        return await send();
+        final result = await send();
+        if (action == VerificationAction.connect &&
+            result?['reason'] == 'unsupported_mapping' &&
+            active()) {
+          // The server cannot offer authenticated passive admission. Keep
+          // the radio and offline capture, without trying legacy auth.
+          _apiService.disableHeartbeat();
+          _apiService.pauseTransmissions();
+          _meshCoreConnection?.onRequestAuth = null;
+          _setOfflineModeSimple(true);
+          logError(_getErrorMessage('unsupported_mapping', null),
+              severity: ErrorSeverity.warning, autoSwitch: false);
+          return {'success': false, 'reason': 'record_offline'};
+        }
+        return result;
       } on GrantFailure catch (failure) {
         if (!active() ||
             !interactive ||
@@ -13331,7 +13408,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// Broadcast my coordinates: when true, TX pings put real GPS on the air
   /// (legacy). When false (default), pings broadcast the privacy-preserving wire
   /// tag and coords travel only via the API.
+  int _privacyRevision = 0;
   Future<void> setBroadcastCoords(bool enabled) async {
+    if (_preferences.broadcastCoords != enabled) _privacyRevision++;
     _preferences = _preferences.copyWith(broadcastCoords: enabled);
     await _savePreferences();
     debugLog(
@@ -13412,6 +13491,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         return 'Not in any wardriving zone. Move closer to a zone and try again.';
       case 'zone_disabled':
         return 'This zone is currently disabled. Try again later.';
+      case 'unsupported_mapping':
+        return 'This server has not confirmed support for mapping datagrams. You can still record offline.';
       case 'zone_full':
         return 'No TX slot for this session. Discovery and Trace are available.';
       case 'gps_stale':
@@ -14185,6 +14266,12 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           '${authResult['flood_disabled']}');
     }
 
+    // A rollout or radio hold consumes no slot and says nothing about capacity.
+    if (authResult['grp_data_tx'] != true) {
+      _slotEstimate.admit(_currentZone!, authResult);
+      notifyListeners();
+      return;
+    }
     // Sync at_capacity with tx_allowed
     final authTxAllowed = authResult['tx_allowed'] == true;
     _currentZone!['at_capacity'] = !authTxAllowed;
@@ -14742,7 +14829,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           }
         }
         _scope = null;
-        debugLog('[ZONE] No regional scope — using unscoped flood');
+        debugLog('[ZONE] No regional scope, using the companion default');
       }
 
       // 15. Restore user's original preferences, then apply new zone's policies
@@ -17204,6 +17291,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   void dispose() {
     _isDisposed = true;
     if (_headless) {
+      _disposeCountdownTimers();
       _grants?.removeListener(_onGrantChanged);
       _offlineAutoSaveTimer?.cancel();
       _offlineSessionService.dispose();
@@ -17262,11 +17350,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _apiService.dispose();
     _bluetoothService.dispose();
     _audioService.dispose();
-    _cooldownTimer.dispose();
-    _manualPingCooldownTimer.dispose();
-    _autoPingTimer.dispose();
-    _rxWindowTimer.dispose();
-    _discoveryWindowTimer.dispose();
+    _disposeCountdownTimers();
     super.dispose();
   }
 }

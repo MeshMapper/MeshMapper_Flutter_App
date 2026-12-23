@@ -73,7 +73,7 @@ void main() {
       expect(result.deviceModelMatched, isFalse);
       expect(connection.currentStep, ConnectionStep.connected);
       expect(transport.writes.map((frame) => frame.first),
-          contains(CommandCodes.getChannel));
+          isNot(contains(CommandCodes.getChannel)));
     });
   }
 

@@ -95,13 +95,13 @@ class RegionalConfigCard extends StatelessWidget {
               context,
               Icons.filter_alt,
               'Scope',
-              isOfflineMode ? '-' : (scope ?? 'Global'),
+              isOfflineMode ? '-' : (scope ?? 'Radio default'),
               isOffline: isOfflineMode,
             ),
             const SizedBox(height: 12),
 
             // Channels header
-            _buildInfoRow(context, Icons.tag, 'RX Channels', null),
+            _buildInfoRow(context, Icons.tag, 'Receive filters', null),
             const SizedBox(height: 8),
 
             // Channel chips - show Public and #wardriving when offline
@@ -127,7 +127,7 @@ class RegionalConfigCard extends StatelessWidget {
   /// Compact mode: "Regional Settings" header, scope row, channel chips
   Widget _buildCompact(BuildContext context) {
     final displayZone = isOfflineMode ? null : zoneName;
-    final displayScope = isOfflineMode ? '-' : (scope ?? 'Global');
+    final displayScope = isOfflineMode ? '-' : (scope ?? 'Radio default');
 
     return Card(
       child: Padding(
@@ -178,7 +178,7 @@ class RegionalConfigCard extends StatelessWidget {
             const SizedBox(height: 8),
 
             // Channels row
-            _buildCompactRow(context, 'Channels', [
+            _buildCompactRow(context, 'RX filters', [
               _buildChannelChip(context, 'Public', isDefault: true),
               _buildChannelChip(context, '#wardriving', isDefault: true),
               if (!isOfflineMode)

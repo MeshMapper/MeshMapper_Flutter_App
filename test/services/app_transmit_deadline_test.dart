@@ -1,3 +1,4 @@
+import 'package:mesh_mapper/services/meshcore/mapping_datagram.dart';
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -50,8 +51,9 @@ class _FakeGps implements GpsService {
   @override
   void markActivityPosition(Position position) {}
 
+  Position? lastMarked;
   @override
-  void markPingPosition(Position position) {}
+  void markPingPosition(Position position) => lastMarked = position;
 
   @override
   Future<Position?> getFreshPosition(
@@ -71,10 +73,10 @@ class _FakeConnection implements MeshCoreConnection {
   final messages = <String>[];
   Completer<void>? parked;
   Completer<void>? submitted;
-  Future<void> write(String value) async {
+  Future<void> write(MappingDatagram value) async {
     if (parked != null) await parked!.future;
     RadioPermit.current!.submitting();
-    messages.add(value);
+    messages.add(MappingCodec.fixture.accepts(value.group) ? 'data' : 'bad');
     if (submitted != null) await submitted!.future;
   }
 
@@ -90,13 +92,7 @@ class _FakeConnection implements MeshCoreConnection {
   int? get lastNoiseFloor => null;
 
   @override
-  int? get wardrivingChannelIndex => null;
-
-  @override
-  Uint8List? get wardrivingChannelKey => null;
-
-  @override
-  int? get wardrivingChannelHash => null;
+  MappingCodec get mappingCodec => MappingCodec.fixture;
 
   @override
   Stream<({Uint8List raw, double snr, int rssi})> get controlDataStream =>
@@ -117,7 +113,7 @@ class _FakeConnection implements MeshCoreConnection {
       return Future.value(Uint8List(4));
     }
     if (invocation.memberName == #sendPing) {
-      return write(invocation.positionalArguments.first as String);
+      return write(invocation.positionalArguments.first as MappingDatagram);
     }
     throw UnimplementedError('MeshCoreConnection.${invocation.memberName}');
   }
@@ -215,9 +211,33 @@ void main() {
     expect(outcomes, [(1, null)]);
     await tester.pump(const Duration(seconds: 6));
     expect(await ping.sendTxPing(), true);
-    expect(radio.messages, [token(2)]);
+    expect(radio.messages, ['data']);
     ping.dispose();
   });
+  testWidgets('ambiguous radio failure retains pacing and one capture',
+      (tester) async {
+    final radio = _FakeConnection()..submitted = Completer<void>();
+    final gps = _FakeGps()..position = _pos();
+    final ping = _build(gps, radio, DiscoveryWindowTimer());
+    final outcomes = <(int, String?)>[];
+    ping.reserveTag = (_, __) async => IssuedTag(1, token(1));
+    ping.finishTag = (_, counter, heard) async {
+      outcomes.add((counter, heard));
+    };
+    final send = ping.sendTxPing();
+    await tester.pump();
+    radio.submitted!.completeError(Exception('lost reply'));
+    await tester.pump();
+    expect(await send, true);
+    expect(gps.lastMarked, gps.position);
+    expect(ping.isInManualCooldown(), true);
+    await tester.pump(const Duration(seconds: 8));
+    expect(await ping.sendTxPing(), false);
+    expect(radio.messages, ['data']);
+    expect(outcomes, [(1, 'None')]);
+    ping.dispose();
+  });
+
   for (final refusal in [true, false]) {
     testWidgets(
         'interrupted submitted command is bounded, definitive refusal=$refusal',
@@ -232,7 +252,7 @@ void main() {
       };
       final send = ping.sendTxPing();
       await tester.pump();
-      expect(radio.messages, [token(1)]);
+      expect(radio.messages, ['data']);
       var stopped = false;
       final stop = ping.forceDisableAutoPing().then((_) {
         stopped = true;
@@ -301,6 +321,38 @@ void main() {
       ping.dispose();
     });
   }
+  testWidgets(
+      'a privacy change while queued spends one tag with no radio write',
+      (tester) async {
+    final gate = Completer<void>();
+    final radio = _FakeConnection()..parked = gate;
+    final ping = _build(_FakeGps()..position = _pos(lat: 45.42, lon: -75.69),
+        radio, DiscoveryWindowTimer());
+    var broadcast = true;
+    final outcomes = <(int, String?)>[];
+    ping.getBroadcastCoords = () => broadcast;
+    ping.reserveTag = (_, capture) async {
+      final tag = IssuedTag(1, token(1));
+      final item = capture(tag);
+      expect(item.wireTag, token(1));
+      expect(item.pingCounter, 1);
+      return tag;
+    };
+    ping.finishTag = (_, n, heard) async {
+      outcomes.add((n, heard));
+    };
+    final result = ping.sendTxPing();
+    await tester.pump();
+    broadcast = false;
+    gate.complete();
+    await tester.pump();
+    expect(await result, false);
+    expect(radio.messages, isEmpty);
+    expect(outcomes, [(1, null)]);
+    expect(ping.pingInProgress, false);
+    ping.dispose();
+  });
+
   testWidgets('a session ID alone cannot mint a tag', (tester) async {
     final radio = _FakeConnection();
     final ping =
@@ -374,11 +426,11 @@ void main() {
     expect(radio.messages, isEmpty);
     ping.checkTxAllowed = () => true;
     expect(await ping.sendTxPing(), true);
-    expect(radio.messages, [token(1)]);
+    expect(radio.messages, ['data']);
     await tester.pump(const Duration(seconds: 6));
     expect(ping.canPingManual(), PingValidation.manualCooldownActive);
     expect(await ping.sendTxPing(), false);
-    expect(radio.messages, [token(1)]);
+    expect(radio.messages, ['data']);
     ping.dispose();
   });
 
@@ -503,7 +555,7 @@ void main() {
         ..confirm(sid, sentMs: 0, nowMs: 0, serverSeconds: 1, expiresAt: 301);
       final ping = _build(gps, radio, DiscoveryWindowTimer(),
           permit: (_) => RadioPermit(() => d.canTransmit(now, sid)));
-      ping.reserveTag = (_, __) async => const IssuedTag(1, 'MM:2YVNPAr5OIw');
+      ping.reserveTag = (_, __) async => const IssuedTag(1, '2YVNPAr5OIw');
       var announced = 0;
       ping.onDiscPing = (_) => announced++;
       gps.freshPositionGate = Completer<void>();

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:mesh_mapper/services/meshcore/mapping_datagram.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart' as fbp;
 import 'package:flutter_blue_plus_platform_interface/flutter_blue_plus_platform_interface.dart';
@@ -59,6 +60,9 @@ class _Link extends StreamTransportBase {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  final raw = MappingCodec.fixture
+      .encode('2YVNPAr5OIw', 1781179200)
+      .command(hopBytes: 1, scopeKey: null);
   test('plugin invoke and GATT mutexes recheck wake and Stop before dispatch',
       () async {
     final platform = _Platform();
@@ -77,8 +81,8 @@ void main() {
         serviceUuid: Guid('abcd'),
         characteristicUuid: Guid('aaaa'));
     var now = 0, running = true;
-    final wake = RadioPermit(() => now < 300000).dispatch(() => ch.write([1]));
-    final stop = RadioPermit(() => running).dispatch(() => ch.write([2]));
+    final wake = RadioPermit(() => now < 300000).dispatch(() => ch.write(raw));
+    final stop = RadioPermit(() => running).dispatch(() => ch.write(raw));
     await Future<void>.delayed(Duration.zero);
     now = 300000;
     running = false;
@@ -89,8 +93,8 @@ void main() {
     platform.release.complete(true);
     await busy;
     await checked;
-    await ch.write([3]);
-    expect(platform.writes, [3]);
+    await RadioPermit(() => true).dispatch(() => ch.write(raw));
+    expect(platform.writes, [65]);
     service.dispose();
   });
   test('USB distinguishes no submission from ambiguous write failure',
@@ -104,11 +108,11 @@ void main() {
         channel, (call) async => throw PlatformException(code: code));
     final service =
         AndroidSerialService(deviceName: 'fixture', productName: 'fixture');
-    await expectLater(service.writeRawBytes(Uint8List(1)),
-        throwsA(isA<TransmissionPaused>()));
+    await expectLater(
+        service.writeRawBytes(raw), throwsA(isA<TransmissionPaused>()));
     code = 'usb_write_failed';
     await expectLater(
-        service.writeRawBytes(Uint8List(1)), throwsA(isA<PlatformException>()));
+        service.writeRawBytes(raw), throwsA(isA<PlatformException>()));
   });
 
   test('a stream link that dropped before the write submits nothing', () async {
@@ -118,19 +122,19 @@ void main() {
     final permit =
         RadioPermit(() => true).trackingSubmission(() => submitted++);
     // A mapping command under a permit was certainly not transmitted.
-    await expectLater(permit.dispatch(() => link.write(Uint8List(1))),
+    await expectLater(permit.dispatch(() => link.write(raw)),
         throwsA(isA<TransmissionPaused>()));
     expect(link.writes, 0);
     expect(submitted, 0);
     // Other writes keep the plain not connected error.
-    await expectLater(link.write(Uint8List(1)), throwsA(isA<StateError>()));
+    await expectLater(link.write(raw), throwsA(isA<StateError>()));
     expect(link.writes, 0);
     link.setConnected(const DiscoveredDevice(id: 'fixture', name: 'fixture'));
-    await permit.dispatch(() => link.write(Uint8List(1)));
+    await permit.dispatch(() => link.write(raw));
     expect(link.writes, 1);
     expect(submitted, 1);
     link.setDisconnected();
-    await expectLater(permit.dispatch(() => link.write(Uint8List(1))),
+    await expectLater(permit.dispatch(() => link.write(raw)),
         throwsA(isA<TransmissionPaused>()));
     expect(link.writes, 1);
     expect(submitted, 1);

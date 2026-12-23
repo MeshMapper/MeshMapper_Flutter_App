@@ -398,21 +398,6 @@ void main() {
       await aborted;
     });
 
-    test('deleteWardrivingChannelEarly is not blocked by a pending sign',
-        () async {
-      final future = connection.sign(nonce32());
-      await transport.settle();
-
-      final aborted = expectLater(
-        future,
-        throwsA(isA<SignException>().having((e) => e.code, 'code', 'aborted')),
-      );
-
-      // Must return promptly, not sit behind the 5s sign timeout.
-      await connection.deleteWardrivingChannelEarly();
-      await aborted;
-    });
-
     test('abortPendingSign releases the gate for teardown-time writes',
         () async {
       final future = connection.sign(nonce32());

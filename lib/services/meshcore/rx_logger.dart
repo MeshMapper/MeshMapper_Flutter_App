@@ -180,11 +180,7 @@ class RxLogger {
           await validator.validate(metadata, skipRssiCheck: carpeaterStripped);
       if (!isWardriving || recording != _recording) return false;
       if (!validation.valid) {
-        final rawHex = metadata.raw
-            .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
-            .join(' ');
         debugLog('[RX LOG] ❌ Packet dropped: ${validation.reason}');
-        debugLog('[RX LOG] Dropped packet hex: $rawHex');
 
         // Log carpeater drops to error log (without auto-switching)
         if (validation.reason == 'carpeater-rssi') {

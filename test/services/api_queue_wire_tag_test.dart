@@ -29,14 +29,16 @@ void main() {
       // without needing a Hive box in the test harness.
       ApiQueueService(apiService: ApiService());
 
-  Future<void> enqueueTaggedTx(ApiQueueService queue) => queue.enqueueTx(
+  Future<void> enqueueTaggedTx(ApiQueueService queue,
+          {String tag = 'MM:YVNPAr5OIw'}) =>
+      queue.enqueueTx(
         latitude: 45.26974,
         longitude: -75.77746,
         heardRepeats: '4e(12.25)',
         timestamp: 1750000000,
         externalAntenna: false,
         pingCounter: 13,
-        wireTag: 'MM:YVNPAr5OIw',
+        wireTag: tag,
       );
 
   Future<void> enqueueRx(ApiQueueService queue) => queue.enqueueRx(
@@ -49,6 +51,14 @@ void main() {
       );
 
   group('tagged pings never outlive the session that minted them', () {
+    test('compact and prefixed tags never enter a recording', () async {
+      final queue = newQueue();
+      await enqueueTaggedTx(queue, tag: '2YVNPAr5OIw');
+      await enqueueTaggedTx(queue, tag: 'MM:2YVNPAr5OIw');
+      expect(queue.queueSize, 2);
+      expect(await queue.extractAllAsJson(), isEmpty);
+    });
+
     test('offline preservation drops them (#108, 92% of prod mismatches)',
         () async {
       final queue = newQueue();

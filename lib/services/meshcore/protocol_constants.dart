@@ -88,6 +88,9 @@ class CommandCodes {
   static const int factoryReset = 51;
   static const int setPathHashMode = 61; // 0x3D - CMD_SET_PATH_HASH_MODE
 
+  static const int getDefaultFloodScope = 64;
+  static const int sendRawPacket = 65;
+
   /// CMD_RUN_CLI_COMMAND: [66][text], answered by one CLI reply, except
   /// `reboot`, which answers nothing. Never sent by the app.
   static const int runCliCommand = 66;
@@ -127,6 +130,8 @@ class ResponseCodes {
   static const int signStart = 19;
   static const int signature = 20;
   static const int advertPath = 22; // 0x16
+  static const int channelDataRecv = 27;
+  static const int defaultFloodScope = 28;
   static const int stats = 24; // 0x18
 }
 

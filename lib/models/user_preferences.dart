@@ -103,8 +103,8 @@ class UserPreferences {
   /// Anonymous mode: rename companion to "Anonymous" during wardriving
   final bool anonymousMode;
 
-  /// Broadcast coordinates: when true, TX pings put real GPS on the air (legacy
-  /// behavior). Default false = privacy-preserving wire tag; coords go via API only.
+  /// Explicit opt-in to append a publicly readable location to a tagged
+  /// radio ping. The authenticated coverage upload always carries GPS.
   final bool broadcastCoords;
 
   /// Discovery drop: count failed discoveries as failed pings and report to API
@@ -115,7 +115,7 @@ class UserPreferences {
   /// flag when the region allows flooding.
   final bool floodTrafficEnabled;
 
-  /// Delete wardriving channel from radio on disconnect
+  /// Legacy preference kept for storage compatibility. No radio slot is touched.
   final bool deleteChannelOnDisconnect;
 
   /// Minimum ping distance in meters (25m floor, user can increase)

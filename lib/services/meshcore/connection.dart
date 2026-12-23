@@ -12,8 +12,7 @@ import '../../utils/debug_logger_io.dart';
 import '../../utils/radio_filter.dart';
 import '../transport/companion_transport.dart';
 import 'buffer_utils.dart';
-import 'channel_service.dart';
-import 'crypto_service.dart';
+import 'mapping_datagram.dart';
 import 'packet_parser.dart';
 import 'protocol_constants.dart';
 import 'scope_lease.dart';
@@ -47,6 +46,7 @@ class DeviceQueryResponse {
   /// Number of channel slots advertised in device-info byte 3.
   /// Null when the parsed format has no capacity or reports zero.
   final int? maxChannels;
+  final bool? clientRepeat;
   final String? firmwareBuildDate; // Added in protocol v8
   final String?
       firmwareVersionString; // e.g. "v1.14.0-9f1a3ea" (v7+, 20-byte C-string)
@@ -57,6 +57,7 @@ class DeviceQueryResponse {
     required this.protocolVersion,
     required this.manufacturer,
     this.maxChannels,
+    this.clientRepeat,
     this.firmwareBuildDate,
     this.firmwareVersionString,
     this.pathHashMode,
@@ -272,6 +273,7 @@ class _OwedReply {
   /// lease has ended: ordinary traffic owes replies too, and never did.
   final bool scopeOwned;
   Timer? expiry;
+  _OwnReplyClaim? rawClaim;
 
   _OwedReply(this.command,
       {required this.selfTelemetry,
@@ -527,16 +529,15 @@ class ContactRecord {
 /// MeshCore connection manager
 /// Ported from content/mc/connection/connection.js in WebClient repo
 ///
-/// Implements the 10-step connection workflow:
+/// Implements the 8-step connection workflow:
 /// 1. BLE GATT Connect
 /// 2. Protocol Handshake
 /// 3. Device Info Query
 /// 4. Device Identification (match device model for display/reporting)
 /// 5. Time Sync
 /// 6. API Capacity Check (slot acquisition)
-/// 7. Channel Setup
-/// 8. GPS Init
-/// 9. Connected State
+/// 7. GPS Init
+/// 8. Connected State
 class MeshCoreConnection {
   final CompanionTransport _transport;
   bool _disposed = false;
@@ -556,7 +557,15 @@ class MeshCoreConnection {
   ConnectionStep _currentStep = ConnectionStep.disconnected;
   DeviceQueryResponse? _deviceInfo;
   DeviceModel? _deviceModel;
-  ChannelInfo? _wardrivingChannel;
+  bool _rawUnsupported = false;
+  int _mappingRevision = 0;
+  Uint8List? _mappingScope;
+  Completer<Uint8List>? _defaultScope;
+  bool _scopeTimedOut = false;
+  void Function()? onMappingUnsupported;
+
+  @visibleForTesting
+  MappingCodec? fixtureCodec;
   StreamSubscription? _dataSubscription;
 
   // Completers for command responses
@@ -807,22 +816,28 @@ class MeshCoreConnection {
     return mv != null ? _milliVoltsToPercent(mv) : null;
   }
 
-  /// Wardriving channel info (index, name, secret) - null if not connected
-  ChannelInfo? get wardrivingChannel => _wardrivingChannel;
-
-  /// Wardriving channel index (for TX tracking) - null if not connected
-  int? get wardrivingChannelIndex => _wardrivingChannel?.channelIndex;
-
-  /// Wardriving channel key (for message decryption) - null if not connected
-  Uint8List? get wardrivingChannelKey => _wardrivingChannel?.secret;
-
-  /// Wardriving channel hash (for echo correlation) - null if not connected
-  int? get wardrivingChannelHash {
-    final channel = _wardrivingChannel;
-    return channel != null
-        ? CryptoService.computeChannelHash(channel.secret)
-        : null;
+  String? get mappingHold {
+    final info = deviceInfo;
+    if (info == null || info.protocolVersion < 13 || _rawUnsupported) {
+      return 'Passive only. Update your companion to v1.16.0 or later to send mapping pings.';
+    }
+    if (info.clientRepeat == true) {
+      return 'Mapping pings are unavailable while client repeat is enabled.';
+    }
+    if ((_scopeTimedOut && _mappingScope == null) ||
+        info.clientRepeat == null ||
+        info.pathHashMode == null ||
+        info.pathHashMode! > 2) {
+      return 'Radio settings could not be verified. Reconnect to send mapping pings.';
+    }
+    if ((fixtureCodec ?? MappingCodec.active) == null) {
+      return 'Mapping pings are not enabled in this build.';
+    }
+    return null;
   }
+
+  MappingCodec? get mappingCodec =>
+      mappingHold == null ? fixtureCodec ?? MappingCodec.active : null;
 
   void _updateStep(ConnectionStep step) {
     _currentStep = step;
@@ -847,6 +862,10 @@ class MeshCoreConnection {
     bool deviceModelMatched = false;
 
     try {
+      _mappingRevision++;
+      _rawUnsupported = false;
+      _mappingScope = null;
+      _scopeTimedOut = false;
       // Step 1: Transport connect (already connected by caller)
       _updateStep(ConnectionStep.transportConnecting);
 
@@ -930,18 +949,11 @@ class MeshCoreConnection {
             'Transport disconnected during authentication. Please try connecting again.');
       }
 
-      // Step 7: Channel Setup
-      _updateStep(ConnectionStep.channelSetup);
-      debugLog('[CONN] Creating #wardriving channel');
-      _wardrivingChannel = await ChannelService.ensureWardrivingChannel(this);
-      debugLog(
-          '[CONN] Channel ready: ${_wardrivingChannel?.name ?? 'unknown'} (CH:${_wardrivingChannel?.channelIndex ?? -1})');
-
-      // Step 8: GPS Init (handled externally)
+      // Step 7: GPS Init (handled externally)
       _updateStep(ConnectionStep.gpsInit);
       // GPS init is handled by GPS service
 
-      // Step 9: Connected
+      // Step 8: Connected
       _updateStep(ConnectionStep.connected);
       debugLog('[CONN] Connection workflow complete');
 
@@ -981,29 +993,6 @@ class MeshCoreConnection {
   }
 
   /// Disconnect and cleanup
-  /// Delete wardriving channel early (before stopping services)
-  /// This should be called FIRST in the disconnect flow to ensure BLE is still connected
-  Future<void> deleteWardrivingChannelEarly() async {
-    // Channel deletion is a gated write; a live sign would park it behind the
-    // sign timeout while BLE is still up. Abort the sign first.
-    _abortPendingSign();
-    _abortScopeWork('channel deletion');
-    _abortPendingAdmin();
-    final channel = _wardrivingChannel;
-    if (channel != null) {
-      if (channel.name == ChannelService.wardrivingChannelName) {
-        await ChannelService.deleteWardrivingChannel(
-            this, channel.channelIndex);
-      } else {
-        // A channel the user saved under their own name with the #wardriving
-        // key was reused, not created, so it stays on the radio.
-        debugLog('[CHANNEL] Keeping reused channel "${channel.name}" at '
-            'index ${channel.channelIndex} (not created by MeshMapper)');
-      }
-      _wardrivingChannel = null;
-    }
-  }
-
   Future<void> disconnect() async {
     try {
       debugLog('[CONN] Disconnecting');
@@ -1019,10 +1008,7 @@ class MeshCoreConnection {
       // Stop battery polling
       _stopBatteryPolling();
 
-      // Channel deletion happens early (before this method is called)
-      // See deleteWardrivingChannelEarly() called from app_state_provider
-
-      // Disconnect BLE
+      _mappingRevision++;
       await _transport.disconnect();
       _deviceInfo = null;
       _deviceModel = null;
@@ -1047,9 +1033,18 @@ class MeshCoreConnection {
     // A CONTACT reply (a contact list stream, a scope lookup) and a new
     // advert push open with a full 32-byte public key, and keys are logged by
     // their 8-hex prefix only: the key past its first 4 bytes is redacted.
-    // Every other frame keeps the full hexdump.
+    // Group data may contain a public location. Never include the group
+    // bytes or the private default-scope key in a diagnostic dump.
     final String frameDump;
-    if (frame[0] == ResponseCodes.signature) {
+    if (frame[0] == ResponseCodes.channelDataRecv ||
+        frame[0] == PushCodes.logRxData &&
+            frame.length > 3 &&
+            ((frame[3] >> PacketHeader.typeShift) & PacketHeader.typeMask) ==
+                PayloadType.grpData) {
+      frameDump = 'GRP_DATA redacted';
+    } else if (frame[0] == ResponseCodes.defaultFloodScope) {
+      frameDump = 'DEFAULT_FLOOD_SCOPE redacted';
+    } else if (frame[0] == ResponseCodes.signature) {
       frameDump = 'SIGNATURE payload redacted';
     } else if ((frame[0] == ResponseCodes.contact ||
             frame[0] == PushCodes.newAdvert) &&
@@ -1078,7 +1073,43 @@ class MeshCoreConnection {
       // The reply ledger sees every frame first. While a lease command
       // awaits its reply, the next reply frame is the lease's, exactly once,
       // before the sign, own-reply, admin and legacy owners are consulted.
+      if (responseCode == ResponseCodes.defaultFloodScope) {
+        // A typed response can arrive before a delayed configuration OK.
+        // Retire only its own entry, never an unrelated claim.
+        final index = _repliesOwed.indexWhere(
+            (entry) => entry.command == CommandCodes.getDefaultFloodScope);
+        if (index >= 0) {
+          _repliesOwed.removeAt(index).expiry?.cancel();
+          final waiter = _defaultScope;
+          if (waiter != null && !waiter.isCompleted) waiter.complete(frame);
+        }
+        return;
+      }
+      final owner = _repliesOwed.firstOrNull;
       final isReply = _accountReply(responseCode);
+      if (isReply &&
+          owner?.command == CommandCodes.sendRawPacket &&
+          (responseCode == ResponseCodes.ok ||
+              responseCode == ResponseCodes.err)) {
+        // Untagged replies are FIFO. After a lost reply we can no longer
+        // confidently attribute a rejection. Leave delivery uncertain.
+        final claim = owner!.rawClaim;
+        if (!_replySyncLost && claim != null && !claim.reply.isCompleted) {
+          claim.answered = true;
+          if (responseCode == ResponseCodes.err) {
+            claim.errorCode = frame.length > 1 ? frame[1] : 0;
+          }
+          claim.settle();
+        }
+        return;
+      }
+      if (isReply &&
+          owner?.command == CommandCodes.getDefaultFloodScope &&
+          responseCode == ResponseCodes.err) {
+        final waiter = _defaultScope;
+        if (waiter != null && !waiter.isCompleted) waiter.complete(frame);
+        return;
+      }
       final leaseWaiter = _leaseReplyWaiter;
       if (isReply && responseCode < 0x80 && leaseWaiter != null) {
         _leaseReplyWaiter = null;
@@ -1789,9 +1820,7 @@ class MeshCoreConnection {
 
   /// Tear down an in-flight sign on disconnect/dispose.
   ///
-  /// Releasing the gate here is what keeps disconnect fast: the wardriving
-  /// channel deletion is a normal (gated) write, so leaving the gate closed
-  /// would park it behind the sign's 5s timeout while the link is dying.
+  /// Release the gate before restoring the radio on disconnect.
   void _abortPendingSign() {
     final wasPending = _failPendingSign(
         const SignException('aborted', 'Connection closed during sign'));
@@ -1804,7 +1833,7 @@ class MeshCoreConnection {
 
   /// Abort any in-flight sign immediately, releasing the write gate so
   /// teardown-time writes (advert-name restore, path-hash restore, flood
-  /// scope, channel deletion) are not parked behind the sign timeout.
+  /// scope) are not parked behind the sign timeout.
   /// Safe to call when no sign is running. The provider calls this FIRST
   /// in its disconnect sequence (wired in a later task).
   void abortPendingSign() => _abortPendingSign();
@@ -1833,6 +1862,7 @@ class MeshCoreConnection {
 
       // Parse additional fields from v9+ firmware
       int? pathHashMode;
+      bool? clientRepeat;
       String? firmwareVersionString;
       if (reader.remainingBytesCount > 0) {
         // FIRMWARE_VERSION: 20-byte null-terminated C-string
@@ -1841,9 +1871,9 @@ class MeshCoreConnection {
           debugLog('[CONN] Firmware version string: $firmwareVersionString');
         }
 
-        // client_repeat: 1 byte (v9+, skip)
-        if (reader.remainingBytesCount >= 1) {
-          reader.readByte(); // client_repeat
+        // A truncated version field must never masquerade as a capability.
+        if (firmwareVersionString != null && reader.remainingBytesCount >= 1) {
+          clientRepeat = reader.readByte() != 0;
         }
 
         // path_hash_mode: 1 byte (v10+)
@@ -1864,6 +1894,7 @@ class MeshCoreConnection {
         firmwareBuildDate: buildDate,
         firmwareVersionString: firmwareVersionString,
         pathHashMode: pathHashMode,
+        clientRepeat: clientRepeat,
       );
 
       _deviceQueryCompleter?.complete(response);
@@ -2254,7 +2285,8 @@ class MeshCoreConnection {
   Future<bool> _write(Uint8List bytes,
       {bool isSignFrame = false,
       void Function()? onWire,
-      ScopeLease? lease}) async {
+      ScopeLease? lease,
+      _OwnReplyClaim? rawClaim}) async {
     final code = bytes.isNotEmpty ? bytes[0] : -1;
     while (true) {
       if (!isSignFrame) {
@@ -2294,7 +2326,8 @@ class MeshCoreConnection {
       debugLog('[SCOPES] Command $code not written: the lease has ended');
       return false;
     }
-    final mapping = code == CommandCodes.sendChannelTxtMsg ||
+    final mapping = code == CommandCodes.sendRawPacket ||
+        code == CommandCodes.sendChannelTxtMsg ||
         code == CommandCodes.sendControlData ||
         code == CommandCodes.sendTracePath ||
         (lease != null && code == CommandCodes.sendAnonReq);
@@ -2312,6 +2345,9 @@ class MeshCoreConnection {
             opensContactStream: shape.opensContactStream,
             scopeOwned: lease != null),
     ];
+    // Reserve the transport queue position now. A later write can enqueue
+    // while command 65 waits behind a plugin lock. Its reply must come
+    // after ours. Bind the raw claim only on actual platform submission.
     _repliesOwed.addAll(owed);
     if (shape.replies == 0 && !_radioRestarting) {
       // Reboot, factory reset or a CLI reboot: the radio answers nothing and
@@ -2329,12 +2365,29 @@ class MeshCoreConnection {
     try {
       if (mapping) {
         permit!.check();
-        await _transport.write(bytes);
+        if (rawClaim == null) {
+          await _transport.write(bytes);
+        } else {
+          await permit.trackingSubmission(() {
+            // Android can retry a refused GATT write. Recheck the permit
+            // on every attempt but arm the tracker and TX log only once.
+            if (owed.single.rawClaim != null) return;
+            permit.onSubmission?.call();
+            owed.single.rawClaim = rawClaim;
+          }).dispatch(() => _transport.write(bytes));
+        }
       } else {
         // A scope lookup can also need local contact restoration.
         await RadioPermit.local(() => _transport.write(bytes));
       }
-    } catch (_) {
+    } catch (error) {
+      if (rawClaim != null) {
+        if (error is TransmissionPaused || owed.single.rawClaim == null) {
+          _repliesOwed.remove(owed.single);
+          rawClaim.settle();
+        }
+        if (!_repliesOwed.contains(owed.single)) rethrow;
+      }
       // CompanionTransport cannot say whether a throwing write went out
       // before it failed, so every throw is ambiguous: the ledger entries
       // stay (and expire as usual) and a contact stream stays requested, so
@@ -2463,6 +2516,14 @@ class MeshCoreConnection {
       _setContactsStream(ContactsStreamState.open);
     }
     if (_repliesOwed.isEmpty) return true;
+    final first = _repliesOwed.first;
+    if (first.command == CommandCodes.sendRawPacket &&
+        (first.rawClaim == null ||
+            (code != ResponseCodes.ok && code != ResponseCodes.err))) {
+      // An earlier delayed reply cannot consume an unsubmitted command.
+      // Typed responses never belong to the raw send.
+      return true;
+    }
     final entry = _repliesOwed.removeAt(0);
     entry.expiry?.cancel();
     if (entry.scopeOwned) _reportScopeRadioBusy();
@@ -2501,8 +2562,11 @@ class MeshCoreConnection {
   void _resetReplyLedger() {
     for (final entry in _repliesOwed) {
       entry.expiry?.cancel();
+      entry.rawClaim?.settle();
     }
     _repliesOwed.clear();
+    final scope = _defaultScope;
+    if (scope != null && !scope.isCompleted) scope.complete(Uint8List(0));
     _reportScopeRadioBusy();
     _contactsStreamWatchdog?.cancel();
     _contactsStreamWatchdog = null;
@@ -2763,8 +2827,7 @@ class MeshCoreConnection {
     );
   }
 
-  /// How long a channel delete waits for its OK during disconnect. Short on
-  /// purpose: teardown must not stall on a radio that stays quiet.
+  /// Maximum wait for a general channel deletion to be acknowledged.
   static const Duration channelDeleteReplyTimeout =
       Duration(milliseconds: 1500);
 
@@ -2803,15 +2866,23 @@ class MeshCoreConnection {
     data.writeByte(CommandCodes.setFloodScope);
     data.writeByte(0); // reserved byte
     data.writeBytes(transportKey); // 16-byte key
+    _mappingRevision++;
+    _mappingScope = Uint8List(0);
     await _sendToRadio(data);
+    _mappingScope = Uint8List.fromList(transportKey);
+    _mappingRevision++;
   }
 
   /// Clear flood scope (return to unscoped global flood)
   Future<void> clearFloodScope() async {
     final data = BufferWriter();
     data.writeByte(CommandCodes.setFloodScope);
-    data.writeByte(0); // reserved byte — no key means clear
+    data.writeByte(0);
+    _mappingRevision++;
+    _mappingScope = Uint8List(0);
     await _sendToRadio(data);
+    _mappingScope = null;
+    _mappingRevision++;
   }
 
   /// Delete channel by setting it to empty
@@ -2869,7 +2940,7 @@ class MeshCoreConnection {
     return true;
   }
 
-  /// Send channel text message (for TX pings)
+  /// General channel messaging. Mapping pings always use sendPing.
   /// Reference: sendCommandSendChannelTxtMsg in connection.js
   ///
   /// [onWire] runs once the frame is past every write gate (sign, scope
@@ -2892,26 +2963,79 @@ class MeshCoreConnection {
     await claim.reply.future;
   }
 
-  /// Send a pre-composed TX body to the #wardriving channel.
-  /// The caller composes the wire tag and optional coordinate suffix
-  /// so the exact same string is used for both TxTracker echo matching and the
-  /// actual transmission.
-  /// Power is not included in the mesh message — it is sent per-ping in the API payload.
-  ///
-  /// [onWire] runs when the frame actually goes out, after any wait behind a
-  /// sign or a scope lease and before the transport write, so echo tracking
-  /// armed there is live for the transmission and timed from it.
-  Future<void> sendPing(String message, {void Function()? onWire}) async {
-    final channel = _wardrivingChannel;
-    if (channel == null) {
+  /// A one-byte response explicitly selects unscoped flood. A timeout is
+  /// never permission to widen the flood. The stored key may be private,
+  /// so use the returned bytes and never reconstruct it from the name.
+  Future<Uint8List?> _readDefaultScope() async {
+    if (_defaultScope != null || _scopeTimedOut) {
       throw const TransmissionPaused();
     }
+    final waiter = _defaultScope = Completer<Uint8List>();
+    try {
+      await _write(Uint8List.fromList([CommandCodes.getDefaultFloodScope]),
+          onWire: RadioPermit.current?.check);
+      final frame = await waiter.future.timeout(ownReplyTimeout);
+      if (!_replySyncLost &&
+          frame.length >= 2 &&
+          frame.first == ResponseCodes.err &&
+          frame[1] == ErrorCodes.unsupportedCmd) {
+        _disableRawMapping();
+      }
+      if (frame.isEmpty || frame.first != ResponseCodes.defaultFloodScope) {
+        throw const TransmissionPaused();
+      }
+      if (frame.length == 1) return null;
+      if (frame.length != 48 ||
+          frame[1] == 0 ||
+          frame.indexOf(0, 1) < 0 ||
+          frame.indexOf(0, 1) > 31 ||
+          frame.skip(32).every((b) => b == 0)) {
+        throw const TransmissionPaused();
+      }
+      return frame.sublist(32);
+    } on TransmissionPaused {
+      rethrow;
+    } catch (_) {
+      // A late untagged response must not answer another lookup.
+      _scopeTimedOut = true;
+      onMappingUnsupported?.call();
+      throw const TransmissionPaused();
+    } finally {
+      _defaultScope = null;
+    }
+  }
 
-    debugLog('[CONN] Sending ping');
-    final timestamp = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    await sendChannelTextMessage(
-        TxtTypes.plain, channel.channelIndex, timestamp, message,
-        onWire: onWire);
+  void _disableRawMapping() {
+    if (_disposed || _rawUnsupported) return;
+    _rawUnsupported = true;
+    onMappingUnsupported?.call();
+  }
+
+  Future<void> sendPing(MappingDatagram ping, {required int hopBytes}) async {
+    final permit = RadioPermit.current;
+    if (permit == null) throw const TransmissionPaused();
+    final revision = _mappingRevision;
+    final guarded = permit.requiring(() =>
+        !_disposed &&
+        currentStep == ConnectionStep.connected &&
+        revision == _mappingRevision &&
+        identical(mappingCodec, ping.codec));
+    guarded.check();
+    final scope = _mappingScope ?? await _readDefaultScope();
+    final command = ping.command(hopBytes: hopBytes, scopeKey: scope);
+    final claim = _OwnReplyClaim(_OwnReplyKind.tx);
+    try {
+      await guarded.dispatch(() => _write(command, rawClaim: claim));
+    } catch (_) {
+      if (!claim.answered) rethrow;
+    }
+    await claim.reply.future.timeout(ownReplyTimeout, onTimeout: claim.settle);
+    if (claim.answered && claim.errorCode != null) {
+      if (claim.errorCode == ErrorCodes.unsupportedCmd) {
+        _disableRawMapping();
+      }
+      throw const TransmissionPaused();
+    }
   }
 
   /// Send discovery request to find nearby repeaters/rooms
@@ -3653,6 +3777,7 @@ class MeshCoreConnection {
     final data = BufferWriter();
     data.writeByte(CommandCodes.setPathHashMode); // 61 (0x3D)
     data.writeByte(0); // reserved
+    _mappingRevision++;
     data.writeByte(mode); // 0=1-byte, 1=2-byte, 2=3-byte
     await _sendToRadio(data);
     debugLog('[CONN] Sent setPathHashMode: mode=$mode (${mode + 1}-byte hops)');

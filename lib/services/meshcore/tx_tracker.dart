@@ -1,9 +1,8 @@
 import 'dart:async';
-import 'dart:convert';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'dart:typed_data';
 
 import '../../utils/debug_logger_io.dart';
-import 'crypto_service.dart';
 import 'packet_metadata.dart';
 import 'packet_validator.dart';
 
@@ -12,10 +11,11 @@ import 'packet_validator.dart';
 class TxTracker {
   bool isListening = false;
   DateTime? sentTimestamp;
-  String? sentPayload;
-  int? channelIndex;
-  int? expectedChannelHash;
-  Uint8List? channelKey;
+  Uint8List? sentPayload;
+
+  bool matches(PacketMetadata metadata) =>
+      metadata.isMappingFlood &&
+      listEquals(sentPayload, metadata.encryptedPayload);
 
   /// Map of repeaterId (hex) -> RepeaterEcho (direct 1-hop echoes)
   final Map<String, RepeaterEcho> repeaters = {};
@@ -54,30 +54,14 @@ class TxTracker {
   /// When true, skip RSSI carpeater check (user setting)
   bool disableRssiFilter = false;
 
-  /// Start tracking echoes for a sent ping
-  ///
-  /// @param payload - The message text sent (for content verification)
-  /// @param channelIdx - Channel index where ping was sent
-  /// @param channelHash - Expected channel hash for validation
-  /// @param channelKey - Key for message decryption
-  /// @param windowDuration - How long to listen (default 7 seconds)
+  /// Arm only when the transport actually submits the immutable group bytes.
   void startTracking({
-    required String payload,
-    required int channelIdx,
-    required int channelHash,
-    required Uint8List channelKey,
+    required Uint8List payload,
     Duration windowDuration = const Duration(seconds: 5),
   }) {
-    debugLog('[TX LOG] Starting echo tracking');
-    debugLog(
-        '[TX LOG] Channel: $channelIdx, Hash: 0x${channelHash.toRadixString(16).padLeft(2, '0')}');
-
     isListening = true;
     sentTimestamp = DateTime.now();
     sentPayload = payload;
-    channelIndex = channelIdx;
-    expectedChannelHash = channelHash;
-    this.channelKey = channelKey;
     repeaters.clear();
     multiHopRepeaters.clear();
 
@@ -118,31 +102,9 @@ class TxTracker {
   /// Handle incoming packet, check if it's an echo
   /// Returns TxEchoResult indicating whether packet was consumed and how
   Future<TxEchoResult> handlePacket(PacketMetadata metadata) async {
-    if (!isListening) return TxEchoResult.notEcho;
-
-    final originalPayload = sentPayload;
-    final expectedHash = expectedChannelHash;
+    if (!isListening || !matches(metadata)) return TxEchoResult.notEcho;
 
     try {
-      debugLog(
-          '[TX LOG] Processing rx_log entry: SNR=${metadata.snr}, RSSI=${metadata.rssi}');
-
-      // VALIDATION STEP 1: Header validation (must be GROUP_TEXT)
-      if (!metadata.isGroupText) {
-        debugLog('[TX LOG] Ignoring: header validation failed '
-            '(header=0x${metadata.header.toRadixString(16).padLeft(2, '0')})');
-        return TxEchoResult.notEcho;
-      }
-      debugLog(
-          '[TX LOG] Header validation passed: 0x${metadata.header.toRadixString(16).padLeft(2, '0')}');
-
-      // VALIDATION STEP 1.5: Path length check (must have hops to identify repeater)
-      if (metadata.pathHashCount == 0) {
-        debugLog(
-            '[TX LOG] Ignoring: no path (direct transmission, not a repeater echo)');
-        return TxEchoResult.notEcho;
-      }
-
       // Extract first hop (first repeater) for use in validation and logging
       var pathHex = metadata.firstHopHex!;
 
@@ -225,88 +187,6 @@ class TxTracker {
       } else {
         debugLog(
             '[TX LOG] ✓ RSSI OK (${metadata.rssi} < ${PacketValidator.maxRssiThreshold})');
-      }
-
-      // VALIDATION STEP 3: Channel hash validation
-      if (metadata.encryptedPayload.length < 3) {
-        debugLog(
-            '[TX LOG] Ignoring: payload too short to contain channel hash');
-        return TxEchoResult.notEcho;
-      }
-
-      final packetChannelHash = metadata.channelHash!;
-      debugLog('[TX LOG] Message correlation check: '
-          'packet_channel_hash=0x${packetChannelHash.toRadixString(16).padLeft(2, '0')}, '
-          'expected=0x${expectedHash?.toRadixString(16).padLeft(2, '0')}');
-
-      if (packetChannelHash != expectedHash) {
-        debugLog('[TX LOG] Ignoring: channel hash mismatch');
-        return TxEchoResult.notEcho;
-      }
-      debugLog(
-          '[TX LOG] Channel hash match confirmed - this is a message on our channel');
-
-      // VALIDATION STEP 4: Message content verification
-      if (channelKey != null && originalPayload != null) {
-        debugLog(
-            '[MESSAGE_CORRELATION] Channel key available, attempting decryption...');
-
-        try {
-          final encryptedMessage = metadata.encryptedPayload.sublist(3);
-          if (!CryptoService.isValidCiphertextLength(encryptedMessage.length)) {
-            debugLog('[MESSAGE_CORRELATION] ❌ REJECT: ciphertext length '
-                '${encryptedMessage.length} is not a multiple of 16');
-            return TxEchoResult.notEcho;
-          }
-          final decryptedBytes = CryptoService.decryptChannelMessage(
-            encryptedMessage,
-            channelKey!,
-          );
-
-          if (decryptedBytes.length < 5) {
-            debugLog(
-                '[MESSAGE_CORRELATION] ❌ REJECT: Decrypted data too short');
-            return TxEchoResult.notEcho;
-          }
-          final messageBytes = decryptedBytes.sublist(5);
-
-          var decryptedMessage =
-              utf8.decode(messageBytes, allowMalformed: true);
-          decryptedMessage =
-              decryptedMessage.replaceAll(RegExp(r'\x00+$'), '').trim();
-
-          debugLog(
-              '[MESSAGE_CORRELATION] Decryption successful, comparing content...');
-
-          final messageMatches = decryptedMessage == originalPayload ||
-              decryptedMessage.contains(originalPayload);
-
-          if (!messageMatches) {
-            debugLog(
-                '[MESSAGE_CORRELATION] ❌ REJECT: Message content mismatch (not an echo of our ping)');
-            debugLog(
-                '[MESSAGE_CORRELATION] This is a different message on the same channel');
-            return TxEchoResult.notEcho;
-          }
-
-          if (decryptedMessage == originalPayload) {
-            debugLog(
-                '[MESSAGE_CORRELATION] ✅ Exact message match confirmed - this is an echo of our ping!');
-          } else {
-            debugLog(
-                '[MESSAGE_CORRELATION] ✅ Message contained in decrypted text (with sender prefix) '
-                '- this is an echo of our ping!');
-          }
-        } catch (e) {
-          debugLog(
-              '[MESSAGE_CORRELATION] ❌ REJECT: Failed to decrypt message: $e');
-          return TxEchoResult.notEcho;
-        }
-      } else {
-        debugWarn(
-            '[MESSAGE_CORRELATION] ⚠️ WARNING: Cannot verify message content - channel key not available');
-        debugWarn(
-            '[MESSAGE_CORRELATION] Proceeding without message content verification (less reliable)');
       }
 
       // --- Validation passed, store the echo ---

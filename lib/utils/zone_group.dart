@@ -142,8 +142,8 @@ enum ReconnectBackstopOutcome {
   handBackToReconnect,
 
   /// No session could be had and the radio is still connected: end the
-  /// session through the live-link path (channel deleted while BLE is up,
-  /// transport closed), never the dead-link abandon.
+  /// session through the live-link path (restore settings while BLE is up,
+  /// then close the transport), never the dead-link abandon.
   abandonOnLiveLink,
 }
 

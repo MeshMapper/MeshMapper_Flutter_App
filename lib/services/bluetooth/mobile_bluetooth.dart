@@ -32,8 +32,8 @@ bool isGattWriteBusy(Object error) =>
     error.toString().contains('ERROR_GATT_WRITE_REQUEST_BUSY');
 
 /// Runs [write], retrying it after each of [delays] while it fails with
-/// [isGattWriteBusy]. Any other error, or a busy error after the last retry,
-/// is rethrown unchanged.
+/// [isGattWriteBusy]. Under a radio permit, exhausting busy retries
+/// proves nothing left the phone. Preserve other failures unchanged.
 @visibleForTesting
 Future<void> writeRetryingGattBusy(
   Future<void> Function() write, {
@@ -53,6 +53,9 @@ Future<void> writeRetryingGattBusy(
         if (attempt > 0) {
           debugWarn('[BLE] Write failed after $attempt GATT busy '
               'retr${attempt == 1 ? 'y' : 'ies'}: $e');
+        }
+        if (RadioPermit.current != null && isGattWriteBusy(e)) {
+          throw const TransmissionPaused();
         }
         rethrow;
       }

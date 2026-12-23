@@ -62,6 +62,12 @@ class CustomApiService {
     'binding',
     'receipt',
     'refill',
+    'wire_key',
+    'tags',
+    'tag_format',
+    'ping_transport',
+    'grp_data_tx',
+    'rx_only',
     'chunk',
     'scope_token',
   };

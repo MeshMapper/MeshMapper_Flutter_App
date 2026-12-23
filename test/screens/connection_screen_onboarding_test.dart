@@ -240,6 +240,8 @@ class _ConnectedAppState extends ChangeNotifier implements AppStateProvider {
   @override
   bool get offlineMode => false;
   @override
+  bool get txAllowed => true;
+  @override
   bool get maintenanceMode => false;
   @override
   bool get isCheckingZone => false;

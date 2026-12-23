@@ -414,7 +414,7 @@ class _HomeScreenState extends State<HomeScreen> {
           if (!appState.txAllowed) {
             return (
               '${appState.displayZoneName ?? appState.shortZoneCode} Zone',
-              'This session has no TX slot. Manual pings, Active and Hybrid are unavailable. Discovery and Trace still work.',
+              appState.mappingHoldMessage,
               Icons.flight,
               Colors.red
             );
@@ -450,7 +450,7 @@ class _HomeScreenState extends State<HomeScreen> {
       case 'tx':
         return (
           'TX Packets',
-          'TX packets that have been sent out. These are messages to the #wardriving channel.',
+          'Mapping pings sent as data packets. They use no radio channel slots and do not appear in chat.',
           Icons.arrow_upward,
           PingColors.txSuccess
         );
@@ -1329,7 +1329,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 color: const Color(0xFF0EA5E9),
                 title: 'Send Ping',
                 description:
-                    'Send a single ping to #wardriving and track which repeaters heard it.',
+                    'Send one mapping ping and track which repeaters heard it.',
               ),
 
               // Active Mode / Hybrid Mode button
@@ -1340,8 +1340,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 color: const Color(0xFF6366F1),
                 title: prefs.hybridModeEnabled ? 'Hybrid Mode' : 'Active Mode',
                 description: prefs.hybridModeEnabled
-                    ? 'Alternates between auto-pinging #wardriving and sending zero-hop discovery pings each interval, tracks repeaters from pings, nearby repeaters, and received mesh traffic.'
-                    : 'Auto-pings #wardriving at your set interval, tracks repeaters from pings and received mesh traffic.',
+                    ? 'Alternates between sending mapping pings and sending zero-hop discovery pings each interval, tracks repeaters from pings, nearby repeaters, and received mesh traffic.'
+                    : 'Sends mapping pings at your set interval, tracks repeaters from pings and received mesh traffic.',
               ),
 
               // Discovery Mode button

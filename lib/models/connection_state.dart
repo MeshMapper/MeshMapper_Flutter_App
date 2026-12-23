@@ -19,7 +19,7 @@ enum ConnectionStatus {
   error,
 }
 
-/// Connection workflow step (10-step sequence from WebClient)
+/// Connection workflow step (8-step sequence from WebClient)
 /// Reference: DEVELOPMENT.md
 enum ConnectionStep {
   /// Initial disconnected state
@@ -46,13 +46,10 @@ enum ConnectionStep {
   /// Step 6: API slot acquisition
   slotAcquisition,
 
-  /// Step 7: Channel setup (#wardriving)
-  channelSetup,
-
-  /// Step 8: GPS initialization
+  /// Step 7: GPS initialization
   gpsInit,
 
-  /// Step 9: Fully connected and ready
+  /// Step 8: Fully connected and ready
   connected,
 
   /// Disconnecting (cleanup in progress)
@@ -103,8 +100,6 @@ extension ConnectionStepExtension on ConnectionStep {
         return 'Syncing time...';
       case ConnectionStep.slotAcquisition:
         return 'Acquiring API slot...';
-      case ConnectionStep.channelSetup:
-        return 'Setting up channel...';
       case ConnectionStep.gpsInit:
         return 'Initializing GPS...';
       case ConnectionStep.connected:
@@ -116,7 +111,7 @@ extension ConnectionStepExtension on ConnectionStep {
     }
   }
 
-  /// Step number (1-9 for active steps)
+  /// Step number (1-8 for active steps)
   int get stepNumber {
     switch (this) {
       case ConnectionStep.disconnected:
@@ -135,12 +130,10 @@ extension ConnectionStepExtension on ConnectionStep {
         return 5;
       case ConnectionStep.slotAcquisition:
         return 6;
-      case ConnectionStep.channelSetup:
-        return 7;
       case ConnectionStep.gpsInit:
-        return 8;
+        return 7;
       case ConnectionStep.connected:
-        return 9;
+        return 8;
       case ConnectionStep.disconnecting:
         return 0;
       case ConnectionStep.error:
@@ -149,5 +142,5 @@ extension ConnectionStepExtension on ConnectionStep {
   }
 
   /// Total steps in workflow (excluding error)
-  static int get totalSteps => 9;
+  static int get totalSteps => 8;
 }

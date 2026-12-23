@@ -24,9 +24,6 @@ class UnifiedRxHandler {
 
   void Function(PacketMetadata)? onAdvert;
 
-  /// Channel key for message decryption (injected for TX validation)
-  Uint8List? channelKey;
-
   UnifiedRxHandler({
     required this.txTracker,
     required this.rxLogger,
@@ -96,19 +93,10 @@ class UnifiedRxHandler {
 
       if (metadata.isAdvert && rxLogger.isWardriving) onAdvert?.call(metadata);
 
-      // Route to TX tracking if active (during 5s echo window)
-      if (txTracker.isListening) {
-        debugLog('[UNIFIED RX] TX tracking active - checking for echo');
-        final result = await txTracker.handlePacket(metadata);
-        if (result.type == TxEchoResultType.directEcho) {
-          debugLog('[UNIFIED RX] Packet was direct TX echo, done');
-          return;
-        }
-        if (result.type == TxEchoResultType.multiHopEcho) {
-          debugLog(
-              '[UNIFIED RX] Packet was multi-hop TX echo, grouped with TX');
-          return;
-        }
+      // A filtered or late echo must never earn a second passive credit.
+      if (txTracker.matches(metadata)) {
+        await txTracker.handlePacket(metadata);
+        return;
       }
 
       // Route to RX wardriving if active

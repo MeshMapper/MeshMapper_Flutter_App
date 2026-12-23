@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import '../../utils/debug_logger_io.dart';
 import 'crypto_service.dart';
 import 'packet_metadata.dart';
+import 'mapping_datagram.dart';
 
 /// Packet validation logic for RX wardriving
 /// Reference: validateRxPacket() in wardrive.js (lines 3419-3515)
@@ -24,8 +25,12 @@ class PacketValidator {
   /// When true, skip RSSI carpeater check (user setting)
   final bool disableRssiFilter;
 
+  final MappingCodec? _codec;
   PacketValidator(
-      {required this.allowedChannels, this.disableRssiFilter = false});
+      {required this.allowedChannels,
+      this.disableRssiFilter = false,
+      MappingCodec? codec})
+      : _codec = codec;
 
   /// Validate packet for RX wardriving
   /// Returns ValidationResult with success/failure and reason
@@ -33,14 +38,6 @@ class PacketValidator {
   Future<ValidationResult> validate(PacketMetadata metadata,
       {bool skipRssiCheck = false}) async {
     try {
-      // Log packet for debugging
-      final rawHex = metadata.raw
-          .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
-          .join(' ');
-      // The raw-packet line below opens each validation, so the separator
-      // banner that used to sit above it carried no data of its own.
-      debugLog(
-          '[RX FILTER] Raw packet (${metadata.raw.length} bytes): $rawHex');
       debugLog(
           '[RX FILTER] Header: 0x${metadata.header.toRadixString(16).padLeft(2, '0')} | '
           'PathHashCount: ${metadata.pathHashCount} | SNR: ${metadata.snr}');
@@ -62,6 +59,13 @@ class PacketValidator {
       }
 
       // VALIDATION 2: Check packet type
+      if (metadata.isMappingFlood) {
+        return (_codec ?? MappingCodec.active)
+                    ?.accepts(metadata.encryptedPayload) ==
+                true
+            ? ValidationResult.success()
+            : ValidationResult.failed('invalid mapping datagram');
+      }
       if (metadata.isGroupText) {
         return await _validateGroupText(metadata);
       } else if (metadata.isAdvert) {

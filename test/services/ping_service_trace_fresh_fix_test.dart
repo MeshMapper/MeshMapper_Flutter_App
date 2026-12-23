@@ -1,3 +1,4 @@
+import 'package:mesh_mapper/services/meshcore/mapping_datagram.dart';
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -76,13 +77,7 @@ class _FakeConnection implements MeshCoreConnection {
   int? get lastNoiseFloor => null;
 
   @override
-  int? get wardrivingChannelIndex => null;
-
-  @override
-  Uint8List? get wardrivingChannelKey => null;
-
-  @override
-  int? get wardrivingChannelHash => null;
+  MappingCodec get mappingCodec => MappingCodec.fixture;
 
   @override
   Stream<({Uint8List raw, double snr, int rssi})> get controlDataStream =>

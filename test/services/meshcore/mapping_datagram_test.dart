@@ -1,0 +1,144 @@
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mesh_mapper/services/meshcore/crypto_service.dart';
+import 'package:mesh_mapper/services/meshcore/mapping_datagram.dart';
+import 'package:mesh_mapper/services/meshcore/packet_metadata.dart';
+import 'package:mesh_mapper/services/meshcore/packet_validator.dart';
+import 'package:mesh_mapper/services/meshcore/tx_tracker.dart';
+
+void main() {
+  final codec = MappingCodec.fixture;
+  const timestamp = 1781179200;
+  final yow = CryptoService.deriveScopeKey('YOW');
+  final cases = [
+    (
+      'YVNPAr5OIw',
+      null,
+      1,
+      '410119001a0a47733548c61b028a7570f73431d57d5b81ec3227cfb936eeb1ab47c1414bc25b63'
+    ),
+    (
+      'YVNPAr5OIw:45.42000,-75.69000',
+      yow,
+      2,
+      '41011840b70000401a215d819db0f141d00cf212ac3ed0151cd33cf0ef92da6f34d7d4570b0c65efd935173979b1c68c5f712a3c4fc583217aabf0'
+    ),
+    (
+      '2YVNPAr5OIw',
+      yow,
+      3,
+      '410118ca7b0000801a0ae6843c4399b8db936ce165b7a022a83ec63103d3495afab900c42eea4543b8cc87'
+    ),
+    (
+      '2YVNPAr5OIw:-90.00000,-180.00000',
+      null,
+      1,
+      '410119001a01692ec0df97d3d529b02b7147b776768e987855da4784b66910db74507c0e97b1b64579c13fe41f0e2ecd43423c4e1d3153'
+    ),
+  ];
+
+  test('Live builds have no assigned ID yet', () {
+    expect(MappingCodec.active, isNull);
+  });
+
+  for (final (body, key, width, hex) in cases) {
+    test('reference frame width $width, body length ${body.length}', () {
+      final datagram = codec.encode(body, timestamp);
+      final command = datagram.command(hopBytes: width, scopeKey: key);
+      expect(
+          command.map((b) => b.toRadixString(16).padLeft(2, '0')).join(), hex);
+      expect(codec.accepts(datagram.group), true);
+      expect(() => datagram.group[0] = 0, throwsUnsupportedError);
+      for (final index in [0, 1, 2, 3, datagram.group.length - 1]) {
+        final changed = Uint8List.fromList(datagram.group);
+        changed[index] ^= 1;
+        expect(codec.accepts(changed), false);
+      }
+    });
+  }
+
+  test('a valid group MAC does not bypass datagram validation', () {
+    // Independently encrypted variants of the first reference payload.
+    for (final hex in [
+      // Different application ID
+      '1a7baec20420e4d8ffd36710c015e12ff4d127ec3227cfb936eeb1ab47c1414bc25b63',
+      // Length beyond plaintext
+      '1a951544e28306c8121afd9dad5ab689b64385ec3227cfb936eeb1ab47c1414bc25b63',
+      // Unknown version
+      '1a7d85966ab2fb38c8f94421ce3839e734a43aec3227cfb936eeb1ab47c1414bc25b63',
+      // Noncanonical tag
+      '1ab93b733548c61b028a7570f73431d57d5b81321fe430add765f6d639d14a6d6d3876',
+      // Nonzero padding
+      '1a8bf1733548c61b028a7570f73431d57d5b81f13f452caaea22d750d7b31474f2a4ad',
+      // Extra zero block
+      '1ae2f7733548c61b028a7570f73431d57d5b81ec3227cfb936eeb1ab47c1414bc25b636f72f0d4e941862665e2f641c40ff22a',
+    ]) {
+      final group = Uint8List.fromList([
+        for (int i = 0; i < hex.length; i += 2)
+          int.parse(hex.substring(i, i + 2), radix: 16)
+      ]);
+      expect(codec.accepts(group), false);
+    }
+  });
+
+  test('only a complete compact tag and bounded suffix are accepted', () {
+    expect(codec.accepts(codec.encode('2ABCDEFGHw', timestamp).group), true);
+    for (final bad in [
+      'MM:2YVNPAr5OIw',
+      ' 2YVNPAr5OIw',
+      '3YVNPAr5OIw',
+      '2YVNPAr5OIx',
+      '2YVNPAr5OIw:',
+      '2YVNPAr5OIw:1,',
+      '2YVNPAr5OIw:-90.00001,0',
+      '2YVNPAr5OIw:0,180.1',
+      '2YVNPAr5OIw:1,2\n',
+      '2YVNPAr5OIw:1,2.12345678901',
+      '2YVNPAr5OIw:1,2:junk'
+    ]) {
+      expect(() => codec.encode(bad, timestamp), throwsFormatException);
+    }
+  });
+
+  test('passive and echo paths require a real hop and exact flood header',
+      () async {
+    const tag = '2YVNPAr5OIw';
+    final payload = codec.encode(tag, timestamp).group;
+    final tracker = TxTracker()..startTracking(payload: payload);
+    addTearDown(tracker.dispose);
+    final validator = PacketValidator(allowedChannels: {}, codec: codec);
+    PacketMetadata packet(List<int> path, {Uint8List? group, double snr = 4}) =>
+        PacketMetadata.fromRawPacket(
+            raw: Uint8List.fromList([...path, ...group ?? payload]),
+            snr: snr,
+            rssi: -72);
+    for (final header in [
+      [0x19, 0],
+      [0x59, 1, 10],
+      [0x1a, 1, 10],
+      [0x19, 0x96, ...List.filled(66, 1)],
+      [0x19, 0xc1, 1, 2, 3, 4]
+    ]) {
+      final rejected = packet(header);
+      expect((await validator.validate(rejected)).valid, false);
+      expect(await tracker.handlePacket(rejected), TxEchoResult.notEcho);
+    }
+    final other =
+        packet([0x19, 1, 10], group: codec.encode(tag, timestamp + 1).group);
+    expect((await validator.validate(other)).valid, true);
+    expect((await validator.validate(other)).plaintext, isNull);
+    expect(await tracker.handlePacket(other), TxEchoResult.notEcho);
+    final heard = packet([0x19, 1, 10]);
+    expect(await tracker.handlePacket(heard), TxEchoResult.directEcho);
+    await tracker.handlePacket(packet([0x19, 1, 10], snr: 9));
+    expect(tracker.repeaters['0A']?.seenCount, 2);
+    expect(tracker.repeaters['0A']?.snr, 9);
+    expect(await tracker.handlePacket(packet([0x19, 2, 10, 11])),
+        TxEchoResult.multiHopEcho);
+    expect(tracker.multiHopRepeaters['0B']?.pathHops, ['0A', '0B']);
+    tracker.stopTracking();
+    expect(tracker.matches(heard), true);
+    expect(await tracker.handlePacket(heard), TxEchoResult.notEcho);
+  });
+}

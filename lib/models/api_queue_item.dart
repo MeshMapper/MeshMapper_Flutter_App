@@ -60,11 +60,11 @@ class ApiQueueItem extends HiveObject {
   @HiveField(15)
   final double? power;
 
-  /// TX wire-tag ping counter (token mode only; null otherwise).
+  /// Counter reserved with this transmission, regardless of coordinate opt-in.
   @HiveField(16)
   final int? pingCounter;
 
-  /// TX wire-tag body sent on the air, e.g. "MM:FlmLG4I" (token mode only; null otherwise).
+  /// Compact tag without coordinates. Older queue entries may include MM:.
   @HiveField(17)
   final String? wireTag;
 
@@ -566,8 +566,7 @@ class ApiQueueItem extends HiveObject {
       'external_antenna': externalAntenna,
       'power': wirePower(power),
       if (power != null) 'power_dbm': outputDbm(power!),
-      // Token-mode TX only. Their presence selects the server's validated path;
-      // absence (coords mode / RX) is the unchanged-from-today coords path.
+      // Retain the original spelling for pending and frozen uploads.
       if (pingCounter != null) 'ping_counter': pingCounter,
       if (wireTag != null) 'wire_tag': wireTag,
       // Altitude, its reference and its accuracy together, or nothing.

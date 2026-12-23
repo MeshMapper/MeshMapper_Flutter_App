@@ -41,11 +41,13 @@ class ScopeRadio extends FakeCompanionTransport {
 /// The real connect handshake plus live pollers; scope, TX and config
 /// commands are only recorded, so the test answers them by hand.
 class PollingScopeRadio extends CatalogProtocolTransport {
+  PollingScopeRadio() : super(version: 13);
   static const Set<int> _manual = {
     CommandCodes.getContactByKey,
     CommandCodes.addUpdateContact,
     CommandCodes.sendAnonReq,
     CommandCodes.sendChannelTxtMsg,
+    CommandCodes.sendRawPacket,
     CommandCodes.sendControlData,
     CommandCodes.setFloodScope,
     CommandCodes.sendLogin,
@@ -55,6 +57,9 @@ class PollingScopeRadio extends CatalogProtocolTransport {
   @override
   Future<void> write(Uint8List data) async {
     if (data.isNotEmpty && _manual.contains(data.first)) {
+      if (data.first == CommandCodes.sendRawPacket) {
+        RadioPermit.current!.submitting();
+      }
       writes.add(Uint8List.fromList(data));
       return;
     }

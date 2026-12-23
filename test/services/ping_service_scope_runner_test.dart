@@ -1,3 +1,4 @@
+import 'package:mesh_mapper/services/meshcore/mapping_datagram.dart';
 import 'package:mesh_mapper/services/app_auth/tag_reservations.dart';
 import 'dart:async';
 import 'dart:typed_data';
@@ -121,13 +122,7 @@ class _FakeConnection implements MeshCoreConnection {
   int? get lastNoiseFloor => null;
 
   @override
-  int? get wardrivingChannelIndex => null;
-
-  @override
-  Uint8List? get wardrivingChannelKey => null;
-
-  @override
-  int? get wardrivingChannelHash => null;
+  MappingCodec get mappingCodec => MappingCodec.fixture;
 
   @override
   Stream<({Uint8List raw, double snr, int rssi})> get controlDataStream =>
@@ -137,8 +132,8 @@ class _FakeConnection implements MeshCoreConnection {
   Stream<Uint8List> get traceDataStream => const Stream.empty();
 
   @override
-  Future<void> sendPing(String message, {void Function()? onWire}) async {
-    onWire?.call();
+  Future<void> sendPing(MappingDatagram packet, {required int hopBytes}) async {
+    RadioPermit.current!.submitting();
     events.add('tx@$_ms');
   }
 
@@ -343,7 +338,7 @@ class _Scenario {
       deviceId: 'TEST',
     )
       ..getSessionId = (() => 'OTT-20260926-0001')
-      ..reserveTag = ((_, __) async => const IssuedTag(1, 'MM:2YVNPAr5OIw'))
+      ..reserveTag = ((_, __) async => const IssuedTag(1, '2YVNPAr5OIw'))
       ..onAutoPingScheduled = (ms, reason) {
         conn.events
             .add('sched$ms@${clock.now().difference(t0).inMilliseconds}');

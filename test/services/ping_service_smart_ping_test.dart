@@ -1,3 +1,4 @@
+import 'package:mesh_mapper/services/meshcore/mapping_datagram.dart';
 import 'package:mesh_mapper/services/app_auth/tag_reservations.dart';
 import 'dart:async';
 import 'dart:typed_data';
@@ -80,13 +81,7 @@ class _FakeConnection implements MeshCoreConnection {
   int? get lastNoiseFloor => null;
 
   @override
-  int? get wardrivingChannelIndex => null;
-
-  @override
-  Uint8List? get wardrivingChannelKey => null;
-
-  @override
-  int? get wardrivingChannelHash => null;
+  MappingCodec get mappingCodec => MappingCodec.fixture;
 
   @override
   Stream<({Uint8List raw, double snr, int rssi})> get controlDataStream =>
@@ -947,7 +942,7 @@ void main() {
           cooldownTimer: cooldown,
           connection: conn);
       ping.getSessionId = () => 'YOW-20261012-0001';
-      ping.reserveTag = (_, __) async => const IssuedTag(1, 'MM:2YVNPAr5OIw');
+      ping.reserveTag = (_, __) async => const IssuedTag(1, '2YVNPAr5OIw');
       final scheduled = <int>[];
       ping.onAutoPingScheduled = (intervalMs, _) => scheduled.add(intervalMs);
 
@@ -1024,7 +1019,7 @@ void main() {
         cooldownTimer: cooldown,
         connection: conn);
     ping.getSessionId = () => 'YOW-20261012-0001';
-    ping.reserveTag = (_, __) async => const IssuedTag(1, 'MM:2YVNPAr5OIw');
+    ping.reserveTag = (_, __) async => const IssuedTag(1, '2YVNPAr5OIw');
 
     // Discovery defers, then the TX leg defers and takes the slot.
     await ping.enableAutoPing(hybridMode: true);
@@ -1063,7 +1058,7 @@ void main() {
         cooldownTimer: cooldown,
         connection: conn);
     ping.getSessionId = () => 'YOW-20261012-0001';
-    ping.reserveTag = (_, __) async => const IssuedTag(1, 'MM:2YVNPAr5OIw');
+    ping.reserveTag = (_, __) async => const IssuedTag(1, '2YVNPAr5OIw');
 
     await ping.enableAutoPing(hybridMode: true);
     await tester.pump(const Duration(seconds: 24));

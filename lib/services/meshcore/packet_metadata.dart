@@ -71,17 +71,9 @@ class PacketMetadata {
   /// }
   /// ```
   factory PacketMetadata.fromLogRxData(Map<String, dynamic> data) {
-    // No "starting" line: the raw packet dump a few lines down marks the
-    // start of every parse and carries the bytes with it.
     final Uint8List raw = data['raw'] as Uint8List;
     final double snr = (data['lastSnr'] as num).toDouble();
     final int rssi = data['lastRssi'] as int;
-
-    // Dump raw packet for debugging
-    final rawHex = raw
-        .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
-        .join(' ');
-    debugLog('[RX PARSE] RAW Packet (${raw.length} bytes): $rawHex');
 
     if (raw.isEmpty) {
       throw const PacketTooShortException('empty packet');
@@ -177,6 +169,15 @@ class PacketMetadata {
     if (encryptedPayload.isEmpty) return null;
     return encryptedPayload[0];
   }
+
+  /// Only version-zero group data floods with a supported hop width.
+  bool get isMappingFlood =>
+      (header == 0x18 || header == 0x19) &&
+      pathHashSize >= 1 &&
+      pathHashSize <= 3 &&
+      pathHashCount > 0 &&
+      pathBytes.length <= 64 &&
+      pathBytes.length == pathHashCount * pathHashSize;
 
   /// Check if packet is GROUP_TEXT (channel message, header 0x15)
   bool get isGroupText {

@@ -244,6 +244,36 @@ _TargetedDeps _targetedDepsOf(AppStateProvider s) {
   );
 }
 
+// A direct admission keeps Discovery and Trace available even without a
+// flood slot. Offer silent recording alongside those actions in all layouts.
+List<Widget> _receiveOnlyAction(AppStateProvider state) {
+  if (!state.isConnected ||
+      state.offlineMode ||
+      state.txAllowed ||
+      !state.rxAllowed ||
+      state.autoPingEnabled ||
+      state.isTargetedModeRunning) {
+    return const [];
+  }
+  final idle = !state.isPendingDisable &&
+      !state.isAutoPingStarting &&
+      !state.isPingInProgress &&
+      !state.isPingSending &&
+      !state.isRepeaterAdminActive &&
+      !state.isScopeRequestActive;
+  return [
+    Expanded(
+      child: FilledButton.tonal(
+        style: FilledButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 6)),
+        onPressed: idle ? state.toggleReceiveOnly : null,
+        child: const FittedBox(fit: BoxFit.scaleDown, child: Text('Record RX')),
+      ),
+    ),
+    const SizedBox(width: 6),
+  ];
+}
+
 Widget listeningControls(AppStateProvider state) {
   final running = state.autoPingEnabled;
   final recording = state.recordingReceiveOnly;
@@ -340,7 +370,7 @@ class PingControls extends StatelessWidget {
         // TX is blocked when offline mode is active and connected
         final txBlockedByOffline = appState.offlineMode && appState.isConnected;
 
-        // TX not allowed when API says zone is at TX capacity
+        // Hide flood actions while the radio or regional policy prevents TX.
         final txNotAllowed = appState.isConnected && !appState.txAllowed;
 
         final prefs = appState.preferences;
@@ -372,6 +402,7 @@ class PingControls extends StatelessWidget {
             // Action buttons row
             Row(
               children: [
+                ..._receiveOnlyAction(appState),
                 if (!txNotAllowed && floodTrafficVisible) ...[
                   // Send Ping button
                   // State flow: "Send Ping" → "Sending..." → "Listening Xs" → "Cooldown Xs" → "Send Ping"
@@ -1195,7 +1226,7 @@ class _CompactPingControlsState extends State<CompactPingControls> {
         // TX is blocked when offline mode is active and connected
         final txBlockedByOffline = appState.offlineMode && appState.isConnected;
 
-        // TX not allowed when API says zone is at TX capacity
+        // Hide flood actions while the radio or regional policy prevents TX.
         final txNotAllowed = appState.isConnected && !appState.txAllowed;
 
         final prefs = appState.preferences;
@@ -1457,6 +1488,7 @@ class _CompactPingControlsState extends State<CompactPingControls> {
         // - Grey non-expanded buttons are icon-only
         return Row(
           children: [
+            ..._receiveOnlyAction(appState),
             if (!txNotAllowed && floodTrafficVisible) ...[
               // Send Ping - expanded buttons stay big even when grey (cooldown)
               if (sendPingExpanded)
@@ -1584,7 +1616,7 @@ class LandscapePingControls extends StatelessWidget {
         // TX is blocked when offline mode is active and connected
         final txBlockedByOffline = appState.offlineMode && appState.isConnected;
 
-        // TX not allowed when API says zone is at TX capacity
+        // Hide flood actions while the radio or regional policy prevents TX.
         final txNotAllowed = appState.isConnected && !appState.txAllowed;
 
         final prefs = appState.preferences;
@@ -1611,6 +1643,7 @@ class LandscapePingControls extends StatelessWidget {
             // Action buttons row (icon-only)
             Row(
               children: [
+                ..._receiveOnlyAction(appState),
                 if (!txNotAllowed && floodTrafficVisible) ...[
                   // TX Ping button
                   Expanded(
