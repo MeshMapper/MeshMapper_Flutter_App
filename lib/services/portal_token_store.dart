@@ -36,8 +36,9 @@ class PendingUpload {
       };
 
   static PendingUpload? fromJson(Object? value) {
-    if (value is! Map<String, dynamic> || value.containsKey('upload'))
+    if (value is! Map<String, dynamic> || value.containsKey('upload')) {
       return null;
+    }
     final alias = value['alias'];
     final thumbprint = value['thumbprint'];
     final source = value['source'];

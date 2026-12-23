@@ -95,6 +95,23 @@ class _FakeSecureStorage extends FlutterSecureStorage {
 
 void main() {
   group('PendingPkce', () {
+    test('damaged upload state cannot downgrade to a normal sign-in', () {
+      final now = DateTime.now();
+      final pending = PendingPkce(
+        verifier: 'v' * 43,
+        state: 's' * 22,
+        createdAt: now,
+        upload: PendingUpload(PendingPkce.upload(now), 'key', 'A' * 43, null),
+      );
+      final json = pending.toJson();
+      expect(PendingPkce.fromJson(json)?.upload?.binding, pending.upload!.binding);
+      json['upload']['state'] = 'invalid';
+      expect(PendingPkce.fromJson(json), isNull);
+      json['upload'] = pending.toJson();
+      expect(PendingPkce.fromJson(json), isNull);
+    });
+
+
     test('round-trips through JSON', () {
       final created = DateTime.fromMillisecondsSinceEpoch(1750000000000);
       final original = PendingPkce(
