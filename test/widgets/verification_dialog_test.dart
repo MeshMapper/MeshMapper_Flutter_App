@@ -43,7 +43,7 @@ void main() {
     await tester.pumpAndSettle();
     final draft = drafts.single;
     expect(draft.scheme, 'mailto');
-    expect(draft.path, 'admin@meshmapper.net');
+    expect(draft.path, 'support@meshmapper.net');
     expect(draft.queryParameters, {
       'subject': 'MeshMapper upload access review',
       'body': 'Please review the upload block on my copy of MeshMapper.',
@@ -81,11 +81,11 @@ void main() {
       expect(find.text('Go Offline'), findsNothing);
       await tester.tap(find.text('Request review by email'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('admin@meshmapper.net'), findsOneWidget);
+      expect(find.textContaining('support@meshmapper.net'), findsOneWidget);
       expect(copied, isNull);
       await tester.tap(find.byTooltip('Copy email address'));
       await tester.pumpAndSettle();
-      expect(copied, 'admin@meshmapper.net');
+      expect(copied, 'support@meshmapper.net');
       expect(find.byTooltip('Copied'), findsOneWidget);
       await tester.tap(find.text('Try again'));
       await tester.pumpAndSettle();

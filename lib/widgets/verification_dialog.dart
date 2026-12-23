@@ -362,7 +362,7 @@ class UploadReviewLink extends StatefulWidget {
 
 class _UploadReviewLinkState extends State<UploadReviewLink> {
   // Email review works without an upload grant and carries no identifiers.
-  static const _address = ServerConfig.adminEmail;
+  static const _address = ServerConfig.supportEmail;
   bool _showAddress = false;
   bool _copied = false;
 

@@ -33,7 +33,7 @@ class ServerConfig {
   static const String devDomain = 'dev.$liveDomain';
 
   /// Both sites use the same public mailbox for driver-initiated reviews.
-  static const String adminEmail = 'admin@$liveDomain';
+  static const String supportEmail = 'support@$liveDomain';
 
   /// Public documentation shared by both sites, opened only on request.
   static const String privacyPolicyUrl = 'https://wiki.$liveDomain/privacy/';
