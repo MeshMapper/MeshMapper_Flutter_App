@@ -11311,7 +11311,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           result['nearest_zone'] as Map<String, dynamic>?,
           isImperial: _preferences.isImperial);
     }
-    if (result['in_zone'] != true || result['grp_data_v1_supported'] != true) {
+    if (result['in_zone'] != true || !ApiService.supportsMapping(result)) {
       return _getErrorMessage('unsupported_mapping', null);
     }
     return null;

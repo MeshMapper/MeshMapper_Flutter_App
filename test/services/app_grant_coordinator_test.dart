@@ -3455,6 +3455,7 @@ void main() {
       () async {
     final radio = 'fe' * 32;
     var supported = false;
+    Object? dataType;
     var checks = 0;
     final bodies = <Map>[];
     final api = ApiService(
@@ -3465,7 +3466,8 @@ void main() {
             return reply({
               'success': true,
               'in_zone': true,
-              if (supported) 'grp_data_v1_supported': true
+              if (supported) 'grp_data_v1_supported': true,
+              if (dataType != null) 'grp_data_app_id': dataType,
             });
           }
           bodies.add(jsonDecode(request.body) as Map);
@@ -3492,6 +3494,13 @@ void main() {
     expect(bodies, isEmpty);
     expect(api.hasSession, false);
     supported = true;
+    for (final mismatch in [null, 0xFF4D, '464', 464.0]) {
+      dataType = mismatch;
+      await connect();
+      expect(bodies, isEmpty);
+      expect(api.mappingSupported, false);
+    }
+    dataType = 0x01D0;
     await connect();
     expect(bodies.single['ping_transport'], 'grp_data_v1');
     expect(bodies.single['rx_only'], true);
@@ -3513,7 +3522,7 @@ void main() {
     supported = false;
     ServerConfig.useLive();
     await connect();
-    expect(checks, 3);
+    expect(checks, 7);
     expect(bodies.length, 3);
   });
 
@@ -8485,7 +8494,8 @@ class _SyntheticApi extends _MappingApi {
     return {
       'success': true,
       'in_zone': true,
-      if (supported) 'grp_data_v1_supported': true
+      if (supported) 'grp_data_v1_supported': true,
+      if (supported) 'grp_data_app_id': 0x01D0,
     };
   }
 

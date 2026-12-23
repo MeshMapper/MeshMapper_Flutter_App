@@ -5,7 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:pointycastle/export.dart' show AESEngine, KeyParameter;
 
-import '../server_config.dart';
+import '../../utils/constants.dart';
 import 'protocol_constants.dart';
 
 /// An immutable, complete group payload shared by the raw send and echo tracker.
@@ -42,23 +42,20 @@ class MappingCodec {
   const MappingCodec._(this._id);
   final int _id;
 
-  // Set only after allocation. A build flag cannot enable a development
-  // ID in a release, profile build, or on the live server.
-  static const int? _allocatedId = null;
-  static MappingCodec? _production(int? id) =>
-      id != null && id >= 0x0100 && id < 0xff00 ? MappingCodec._(id) : null;
-  static final _assigned = _production(_allocatedId);
-  static const _development = MappingCodec._(0xff4d);
-  static MappingCodec? get active => kDebugMode &&
-          const bool.fromEnvironment('MESHMAPPER_GRP_DATA_DEV') &&
-          ServerConfig.isDev
-      ? _development
-      : _assigned;
+  // Provisional MeshCore type (PR #4166). Build.sh stamps both beta and Dev
+  // with an epoch. Never opt an unstamped release or stable version into TX.
+  static const appId = 0x01D0;
+  static const _beta = MappingCodec._(appId);
+  static const _version = String.fromEnvironment('APP_VERSION');
+  static final MappingCodec? active =
+      (_version.isEmpty ? kDebugMode : AppConstants.isDevelopmentBuild)
+          ? _beta
+          : null;
 
   @visibleForTesting
   static MappingCodec get fixture {
     if (!kDebugMode) throw UnsupportedError('Debug fixtures only');
-    return _development;
+    return _beta;
   }
 
   static final _key = Uint8List.fromList(sha256

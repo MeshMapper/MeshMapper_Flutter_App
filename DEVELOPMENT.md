@@ -3188,15 +3188,18 @@ broadcasts. The two-byte MAC is the start of HMAC-SHA256 over the
 AES-128-ECB ciphertext using the group key extended with 16 zero bytes.
 It validates framing. Only the server can attribute a ping to a drive.
 
-Development frames use test ID `0xFF4D` only on Dev in debug builds with
-`--dart-define=MESHMAPPER_GRP_DATA_DEV=true`. Production transmission stays
-disabled pending the permanent MeshCore allocation. Update both decoders
-and regenerate the scoped and unscoped vectors when the ID changes.
+Beta and Dev use provisional MeshCore type [0x01D0](https://github.com/meshcore-dev/MeshCore/pull/4166)
+(`D0 01` on air) on both sites. Both Subscribers can report the same frames.
+Each site validates its own sessions. Build.sh uses `APP-<epoch>` for both
+lanes. Unstamped debug builds can also test this format. Stable builds
+keep mapping TX disabled pending allocation. If the ID changes, update
+Server, Subscriber and app and regenerate scoped and unscoped vectors.
 Before a pilot, verify repeater echoes, legacy bystander queues, occupied
 channel tables and observer reports on real hardware. Keep client repeat
 disabled for mapping until a bench test rules out a second broadcast.
 
-A live connection needs `grp_data_v1_supported` from the current server.
+A live connection needs `grp_data_v1_supported: true` and integer
+`grp_data_app_id: 464` from the current server.
 Send `ping_transport: "grp_data_v1"` with online admission and `rx_only: true`
 for an ineligible companion. Mapping requires companion v1.16.0 (code 13)
 or later, verified repeat and path settings, a configured codec, a positive

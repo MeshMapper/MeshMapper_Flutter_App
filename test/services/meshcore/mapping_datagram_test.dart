@@ -6,6 +6,7 @@ import 'package:mesh_mapper/services/meshcore/mapping_datagram.dart';
 import 'package:mesh_mapper/services/meshcore/packet_metadata.dart';
 import 'package:mesh_mapper/services/meshcore/packet_validator.dart';
 import 'package:mesh_mapper/services/meshcore/tx_tracker.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 
 void main() {
   final codec = MappingCodec.fixture;
@@ -16,30 +17,37 @@ void main() {
       'YVNPAr5OIw',
       null,
       1,
-      '410119001a0a47733548c61b028a7570f73431d57d5b81ec3227cfb936eeb1ab47c1414bc25b63'
+      '410119001a7ac4f267b014a8b33839fcf68a7e6e4db5d7ec3227cfb936eeb1ab47c1414bc25b63'
     ),
     (
       'YVNPAr5OIw:45.42000,-75.69000',
       yow,
       2,
-      '41011840b70000401a215d819db0f141d00cf212ac3ed0151cd33cf0ef92da6f34d7d4570b0c65efd935173979b1c68c5f712a3c4fc583217aabf0'
+      '4101182db20000401a241b482cadb1534b18cb570d7fcbe630cf9cf0ef92da6f34d7d4570b0c65efd935173979b1c68c5f712a3c4fc583217aabf0'
     ),
     (
       '2YVNPAr5OIw',
       yow,
       3,
-      '410118ca7b0000801a0ae6843c4399b8db936ce165b7a022a83ec63103d3495afab900c42eea4543b8cc87'
+      '4101186ed20000801a38ee0629af6b6e1ffdc6686972d73fb4a1583103d3495afab900c42eea4543b8cc87'
     ),
     (
       '2YVNPAr5OIw:-90.00000,-180.00000',
       null,
       1,
-      '410119001a01692ec0df97d3d529b02b7147b776768e987855da4784b66910db74507c0e97b1b64579c13fe41f0e2ecd43423c4e1d3153'
+      '410119001af2373b67fcbc2f11f7019f6af2efd2091d147855da4784b66910db74507c0e97b1b64579c13fe41f0e2ecd43423c4e1d3153'
     ),
   ];
 
-  test('Live builds have no assigned ID yet', () {
-    expect(MappingCodec.active, isNull);
+  test('beta and Dev use the same data type, stable TX stays off', () {
+    addTearDown(ServerConfig.resetForTest);
+    const version = String.fromEnvironment('APP_VERSION');
+    final eligible = version.isEmpty || RegExp(r'^APP-[0-9]+$').hasMatch(version);
+    expect(MappingCodec.appId, 0x01D0);
+    for (final site in ServerEnvironment.values) {
+      ServerConfig.use(site);
+      expect(MappingCodec.active, eligible ? same(codec) : isNull);
+    }
   });
 
   for (final (body, key, width, hex) in cases) {
@@ -62,17 +70,17 @@ void main() {
     // Independently encrypted variants of the first reference payload.
     for (final hex in [
       // Different application ID
-      '1a7baec20420e4d8ffd36710c015e12ff4d127ec3227cfb936eeb1ab47c1414bc25b63',
+      '1a0a47733548c61b028a7570f73431d57d5b81ec3227cfb936eeb1ab47c1414bc25b63',
       // Length beyond plaintext
-      '1a951544e28306c8121afd9dad5ab689b64385ec3227cfb936eeb1ab47c1414bc25b63',
+      '1a61d1eb4996ed0dbb9707eeeb5c9220ada95cec3227cfb936eeb1ab47c1414bc25b63',
       // Unknown version
-      '1a7d85966ab2fb38c8f94421ce3839e734a43aec3227cfb936eeb1ab47c1414bc25b63',
+      '1aed2cd07e7f2a90745bfefa9cbfd88b4a68eeec3227cfb936eeb1ab47c1414bc25b63',
       // Noncanonical tag
-      '1ab93b733548c61b028a7570f73431d57d5b81321fe430add765f6d639d14a6d6d3876',
+      '1ae47bf267b014a8b33839fcf68a7e6e4db5d7321fe430add765f6d639d14a6d6d3876',
       // Nonzero padding
-      '1a8bf1733548c61b028a7570f73431d57d5b81f13f452caaea22d750d7b31474f2a4ad',
+      '1a6eb2f267b014a8b33839fcf68a7e6e4db5d7914311122e762413441941918dab0fab',
       // Extra zero block
-      '1ae2f7733548c61b028a7570f73431d57d5b81ec3227cfb936eeb1ab47c1414bc25b636f72f0d4e941862665e2f641c40ff22a',
+      '1a08fcf267b014a8b33839fcf68a7e6e4db5d7ec3227cfb936eeb1ab47c1414bc25b636f72f0d4e941862665e2f641c40ff22a',
     ]) {
       final group = Uint8List.fromList([
         for (int i = 0; i < hex.length; i += 2)

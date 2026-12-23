@@ -20,6 +20,7 @@ import 'app_auth/models.dart' show AuthScope, AuthStatus;
 import 'app_auth/signed_transport.dart';
 import 'api_queue_service.dart' show altitudeLabelSummary;
 import 'border_loader.dart' show BorderAnswer;
+import 'meshcore/mapping_datagram.dart';
 import 'meshcore/regional_carpeater_filter.dart';
 import 'network_state_service.dart';
 import 'server_config.dart';
@@ -193,6 +194,13 @@ class ApiService {
   String? _sessionId;
   bool _txAllowed = false;
   final bool Function()? mappingCapable;
+  // A forced beta update can change the provisional radio type. An older
+  // server advertising v1 alone cannot confirm the matching receiver.
+  static bool supportsMapping(Map<String, dynamic>? status) =>
+      status?['grp_data_v1_supported'] == true &&
+      status?['grp_data_app_id'] is int &&
+      status?['grp_data_app_id'] == MappingCodec.appId;
+
   int? _supportRevision;
   bool get mappingSupported => _supportRevision == ServerConfig.revision.value;
   bool get _mappingClient => installation != null || mappingCapable != null;
@@ -1256,8 +1264,7 @@ class ApiService {
           response.statusCode == 200 &&
           data?['success'] == true &&
           data?['in_zone'] == true) {
-        _supportRevision =
-            data?['grp_data_v1_supported'] == true ? revision : null;
+        _supportRevision = supportsMapping(data) ? revision : null;
         if (!mappingSupported && _mappingClient && hasSession) {
           withdrawMapping();
         }
