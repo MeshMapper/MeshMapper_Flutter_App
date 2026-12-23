@@ -92,7 +92,6 @@ class InstallationStatusPage extends StatefulWidget {
 }
 
 class _InstallationStatusPageState extends State<InstallationStatusPage> {
-  bool _openedLogin = false;
   bool _offeredConsent = false;
 
   @override
@@ -161,6 +160,8 @@ class _InstallationStatusPageState extends State<InstallationStatusPage> {
       _ when access.keyMissing =>
         'A new installation needs fresh verification or a new personal approval. '
             'Your saved drives stay on this phone.',
+      _ when access.busy && access.needsRecovery && access.personal =>
+        'Confirming upload access for this installation…',
       _ when access.awaitingConsent =>
         'Finish authorizing uploads in your browser or cancel this request.',
       _ when guided && showConsent && appState.isPortalLoggedIn =>
@@ -279,8 +280,18 @@ class _InstallationStatusPageState extends State<InstallationStatusPage> {
           () => access.beginConsent(purpose, confirmedReplacement: replace));
     }
 
-    // The dialog chose setup explicitly. Wait until the connection attempt
-    // unwinds, then open each step just once. Cancel leaves manual controls.
+    void startUploads() {
+      if (appState.isPortalLoggedIn) {
+        run(() => access.beginConsent(AuthPurpose.portalConsent));
+      } else if (access.canCombineSignIn) {
+        run(access.beginUploadSignIn);
+      } else {
+        startPortalSignIn(context, appState);
+      }
+    }
+
+    // The explicit setup choice opens one browser visit. Never launch a
+    // second one when the account changes or the user cancels.
     if (guided &&
         mayChange &&
         showConsent &&
@@ -288,31 +299,24 @@ class _InstallationStatusPageState extends State<InstallationStatusPage> {
         !access.keyMissing &&
         !access.awaitingConsent) {
       final signedIn = appState.isPortalLoggedIn;
-      if (signedIn || !_openedLogin) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!context.mounted ||
-              ModalRoute.isCurrentOf(context) != true ||
-              appState.grants != access ||
-              !access.canConsent ||
-              appState.isPortalLoggedIn != signedIn ||
-              _offeredConsent ||
-              appState.isConnected ||
-              appState.isConnecting ||
-              appState.verifying ||
-              appState.isSwitchingServer ||
-              appState.isAutoReconnecting ||
-              appState.isUploadingOfflineSession) {
-            return;
-          }
-          if (signedIn) {
-            _offeredConsent = true;
-            confirm(AuthPurpose.portalConsent);
-          } else if (!_openedLogin) {
-            _openedLogin = true;
-            startPortalSignIn(context, appState);
-          }
-        });
-      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!context.mounted ||
+            ModalRoute.isCurrentOf(context) != true ||
+            appState.grants != access ||
+            !access.canConsent ||
+            appState.isPortalLoggedIn != signedIn ||
+            _offeredConsent ||
+            appState.isConnected ||
+            appState.isConnecting ||
+            appState.verifying ||
+            appState.isSwitchingServer ||
+            appState.isAutoReconnecting ||
+            appState.isUploadingOfflineSession) {
+          return;
+        }
+        _offeredConsent = true;
+        startUploads();
+      });
     }
 
     final request = access.keyMissing || access.awaitingConsent
@@ -358,14 +362,16 @@ class _InstallationStatusPageState extends State<InstallationStatusPage> {
               })),
         if ((showConsent || canReturn) && !appState.isPortalLoggedIn)
           TextButton(
-              onPressed:
-                  mayChange ? () => startPortalSignIn(context, appState) : null,
+              onPressed: mayChange ? startUploads : null,
               child: Text(
                   guided ? 'Sign in with MeshMapper' : 'Sign in for uploads')),
         if (showConsent && appState.isPortalLoggedIn)
           TextButton(
-              onPressed:
-                  mayChange ? () => confirm(AuthPurpose.portalConsent) : null,
+              onPressed: mayChange
+                  ? (guided
+                      ? startUploads
+                      : () => confirm(AuthPurpose.portalConsent))
+                  : null,
               child: const Text('Request personal uploads')),
         if (canReturn && appState.isPortalLoggedIn)
           TextButton(

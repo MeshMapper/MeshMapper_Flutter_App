@@ -149,6 +149,27 @@ void main() {
               });
       }
       if (request.url.query == 'action=token') {
+        if (request.bodyFields.containsKey('upload_state')) {
+          final fields = request.bodyFields;
+          final digest = authDigest(ascii.encode(
+              'mm-upload-v1.${fields["upload_state"]}.${fields["upload_challenge"]}.${fields["upload_thumbprint"]}'));
+          expect(browser.last.queryParameters['upload_binding'], digest);
+          expect(browser.last.toString(),
+              isNot(contains(fields['upload_thumbprint']!)));
+          expect(fields['upload_challenge'],
+              isNot(browser.last.queryParameters['code_challenge']));
+          expect(request.headers.containsKey('authorization'), isFalse);
+          return reply({
+            'ok': true,
+            'token': b(23, 32),
+            'user': {'id': 1, 'username': 'first', 'display_name': 'Driver'},
+            'upload': {
+              'consent_id': b(5),
+              'proposed_request_id': approval,
+              'consent_code': b(14, 32),
+            }
+          });
+        }
         throw http.ClientException('connection interrupted');
       }
       if (request.url.query == 'action=logout') return reply({'ok': true});
@@ -5601,6 +5622,62 @@ void main() {
     }
   });
 
+  Future<Uri> startCombined() async {
+    await portal.logout();
+    attestRefusal = 'unavailable';
+    attestDetails = {'generationFailed': true, 'keystore': 16, 'retry': 1};
+    await expectLater(require(), failed);
+    await expectLater(coordinator.verifyAgain(), failed);
+    await coordinator.beginUploadSignIn();
+    final state = browser.single.queryParameters['state'];
+    return Uri.parse('${PortalApi.redirectUri}?code=combined&state=$state');
+  }
+
+  for (final pending in [false, true]) {
+    test('single visit after Android key failures (pending: $pending)', () async {
+      final uri = await startCombined();
+      final saved = tokens.pending!;
+      if (pending) {
+        // Recreate the service with only the persisted sign-in after process loss.
+        tokens.pending = PendingPkce.fromJson(jsonDecode(jsonEncode(saved.toJson())));
+        portal.dispose();
+        portal = PortalAccountService(
+            client: MockClient(serve), store: tokens, launcher: (url) async {
+          browser.add(url);
+          return true;
+        });
+        await restart();
+        await portal.init();
+        respond = (_) =>
+            reply({'reason': 'approval_pending', 'request_id': approval}, 202);
+      }
+      await portal.handleAuthCallback(uri);
+      await portal.handleAuthCallback(uri);
+      expect(portal.isSignedIn, isTrue);
+      expect(tokens.pending, isNull);
+      expect(browser, hasLength(1));
+      expect(starts, isEmpty);
+      expect(exchanges.single['purpose'], 'portal_consent');
+      expect(exchanges.single['consent_code'], b(14, 32));
+      expect(exchanges.single['code_verifier'], saved.upload!.pair.verifier);
+      expect(coordinator.hasMappingGrant, !pending);
+      expect(coordinator.status, pending ? AuthStatus.approvalPending : null);
+    });
+  }
+
+  test('combined callback cannot replace a subsequently verified installation',
+      () async {
+    final uri = await startCombined();
+    attestRefusal = null;
+    await coordinator.verifyAgain(fresh: true);
+    final key = store.state!.requestKeyAlias;
+    await portal.handleAuthCallback(uri);
+    expect(store.state!.requestKeyAlias, key);
+    expect(coordinator.personal, isFalse);
+    expect(coordinator.status, isNull);
+    expect(exchanges.single['purpose'], 'enroll');
+  });
+
   for (final signedIn in [false, true]) {
     testWidgets('guided key fallback opens only the chosen step (signed in: $signedIn)',
         (tester) async {
@@ -5634,33 +5711,32 @@ void main() {
           signedIn ? 'Request personal uploads' : 'Sign in with MeshMapper'));
       await tester.pumpAndSettle();
       expect(await choice, isNull);
-      expect(starts, isEmpty);
+      await tester.runAsync(() => pumpEventQueue());
+      await tester.pumpAndSettle();
+      expect(browser.single.origin, ServerConfig.portalUrl);
+      expect(find.text('Allow personal uploads?'), findsNothing);
       if (signedIn) {
-        expect(browser, isEmpty);
-        expect(find.text('Allow personal uploads?'), findsOneWidget);
-        await tester.tap(find.text('Cancel'));
-        await tester.pumpAndSettle();
-        expect(find.text('Allow personal uploads?'), findsNothing);
-        expect(starts, isEmpty);
-        expect(find.text('Request personal uploads'), findsOneWidget);
-      } else {
-        expect(browser.single.origin, ServerConfig.portalUrl);
-        expect(find.text('Allow personal uploads?'), findsNothing);
-        await tester.runAsync(() => signIn(1));
-        await tester.pumpAndSettle();
-        expect(find.text('Allow personal uploads?'), findsOneWidget);
-        expect(starts, isEmpty);
-        await tester.tap(find.text('Continue in browser'));
-        await tester.pumpAndSettle();
-        await tester.runAsync(() => pumpEventQueue());
-        await tester.pumpAndSettle();
         expect(starts, hasLength(1));
-        expect(find.text('Back to Connect'), findsNothing);
         await tester.runAsync(() => callback());
-        await tester.pumpAndSettle();
-        expect(find.text('Back to Connect'), findsOneWidget);
-        expect(app.isConnected, isFalse);
+      } else {
+        expect(starts, isEmpty);
+        expect(browser.single.queryParameters['upload_binding'], hasLength(43));
+        final state = browser.single.queryParameters['state'];
+        await tester.runAsync(() => portal.handleAuthCallback(Uri.parse(
+            '${PortalApi.redirectUri}?error=access_denied&state=$state')));
       }
+      await tester.pumpAndSettle();
+      expect(browser, hasLength(1));
+      expect(find.text('Allow personal uploads?'), findsNothing);
+      if (signedIn) {
+        expect(find.text('Back to Connect'), findsOneWidget);
+        expect(exchanges.last['purpose'], 'portal_consent');
+      } else {
+        expect(app.isPortalLoggedIn, isFalse);
+        expect(exchanges, isEmpty);
+        expect(find.text('Sign in with MeshMapper'), findsOneWidget);
+      }
+      expect(app.isConnected, isFalse);
       expect(find.text('Learn more'), findsOneWidget);
     });
   }

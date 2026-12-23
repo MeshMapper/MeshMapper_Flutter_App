@@ -54,10 +54,12 @@ class PortalApi {
 
   static Uri authorizeUrl({
     required String codeChallenge,
+    String? uploadBinding,
     required String state,
   }) =>
       Uri.parse('$baseUrl$authorizePath').replace(queryParameters: {
         'app_authorize': '1',
+        if (uploadBinding != null) 'upload_binding': uploadBinding,
         'code_challenge': codeChallenge,
         'code_challenge_method': 'S256',
         'redirect_uri': redirectUri,
@@ -380,6 +382,7 @@ class PortalAccountService {
   Future<void>? _signOutCleanup;
   Future<void> Function()? onUploadSignOut;
   Future<bool> Function(String state, String? code)? onUploadCallback;
+  Future<void> Function(PendingUpload, String, String, String)? onInitialUpload;
 
   /// Use a one-way binding to detect a logout even after a process restart.
   String? get uploadSession =>
@@ -622,13 +625,14 @@ class PortalAccountService {
       _launcher(Uri.parse('${PortalApi.baseUrl}${PortalApi.authorizePath}')
           .replace(queryParameters: {'upload_authorize': '1', 'nonce': nonce}));
 
-  Future<bool> beginSignIn() async {
+  Future<bool> beginSignIn({PendingUpload? upload}) async {
     _signInInterrupted = false;
     final generation = ++_loginGeneration;
     final revision = ServerConfig.revision.value;
     final pkce = PkcePair.generate();
     final pending = PendingPkce(
       verifier: pkce.verifier,
+      upload: upload,
       state: pkce.state,
       createdAt: DateTime.now(),
     );
@@ -641,6 +645,7 @@ class PortalAccountService {
 
     final url = PortalApi.authorizeUrl(
       codeChallenge: pkce.challenge,
+      uploadBinding: upload?.binding,
       state: pkce.state,
     );
     _log('opening the portal consent page (${url.host}${url.path})');
@@ -787,7 +792,8 @@ class PortalAccountService {
 
     _lastCode = code;
     try {
-      await _exchangeCode(code: code, verifier: pending.verifier);
+      await _exchangeCode(
+          code: code, verifier: pending.verifier, upload: pending.upload);
     } catch (e) {
       // handleAuthCallback is driven unawaited from the uriLinkStream listener,
       // so anything escaping here is an unhandled zone error: the attempt would
@@ -884,6 +890,7 @@ class PortalAccountService {
   Future<void> _exchangeCode({
     required String code,
     required String verifier,
+    required PendingUpload? upload,
   }) async {
     final revision = ServerConfig.revision.value;
     final generation = _loginGeneration;
@@ -893,6 +900,7 @@ class PortalAccountService {
       {
         'code': code,
         'code_verifier': verifier,
+        ...?upload?.fields,
         if (label != null && label.isNotEmpty) 'device_label': label,
       },
       authenticated: false,
@@ -948,6 +956,32 @@ class PortalAccountService {
     if (generation != _loginGeneration ||
         revision != ServerConfig.revision.value) {
       return;
+    }
+    // A plain login (including an older server) never starts enrollment.
+    // A signed enrollment can be pending or declined independently of login.
+    if ((upload, response.json['upload'])
+        case (
+          final PendingUpload request,
+          {
+            'consent_id': final String consent,
+            'proposed_request_id': final String proposal,
+            'consent_code': final String consentCode,
+          }
+        )) {
+      try {
+        authDecodeBase64Url(consent, length: 16);
+        authDecodeBase64Url(proposal, length: 16);
+        authDecodeBase64Url(consentCode, length: 32);
+        await onInitialUpload?.call(request, consent, proposal, consentCode);
+      } on FormatException {
+        _warn('invalid upload consent response');
+      } on GrantFailure {
+        // Installation Status shows the independent enrollment result.
+      }
+      if (generation != _loginGeneration ||
+          revision != ServerConfig.revision.value) {
+        return;
+      }
     }
     _log('signed in as ${account.username} (id=${account.id})');
     onAccountChanged?.call();
@@ -1388,6 +1422,11 @@ class PortalAccountService {
     if (pending != null) {
       yield pending.verifier;
       yield pending.state;
+      if (pending.upload case final upload?) {
+        yield upload.pair.verifier;
+        yield upload.pair.state;
+        yield upload.thumbprint;
+      }
     }
     final code = _lastCode;
     if (code != null) yield code;

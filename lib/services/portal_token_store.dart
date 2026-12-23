@@ -8,6 +8,57 @@ import '../utils/pkce.dart';
 import 'app_auth/models.dart';
 import 'server_config.dart';
 
+/// Only initial personal upload sign-in uses a second, independent PKCE pair.
+/// Keep it with the login verifier so the OS can reclaim the app during sign-in.
+class PendingUpload {
+  const PendingUpload(this.pair, this.alias, this.thumbprint, this.sourceAlias);
+
+  final PendingPkce pair;
+  final String alias;
+  final String thumbprint;
+  final String? sourceAlias;
+
+  String get _challenge => PkcePair.challengeFor(pair.verifier);
+  String get binding => authDigest(
+      ascii.encode('mm-upload-v1.${pair.state}.$_challenge.$thumbprint'));
+
+  Map<String, String> get fields => {
+        'upload_state': pair.state,
+        'upload_challenge': _challenge,
+        'upload_thumbprint': thumbprint,
+      };
+
+  Map<String, dynamic> toJson() => {
+        ...pair.toJson(),
+        'alias': alias,
+        'thumbprint': thumbprint,
+        'source': sourceAlias,
+      };
+
+  static PendingUpload? fromJson(Object? value) {
+    if (value is! Map<String, dynamic> || value.containsKey('upload'))
+      return null;
+    final alias = value['alias'];
+    final thumbprint = value['thumbprint'];
+    final source = value['source'];
+    if (alias is! String ||
+        thumbprint is! String ||
+        (source != null && source is! String)) {
+      return null;
+    }
+    final pair = PendingPkce.fromJson(value);
+    if (pair == null) return null;
+    try {
+      authDecodeBase64Url(thumbprint, length: 32);
+      authDecodeBase64Url(pair.state, length: 32);
+      authDecodeBase64Url(pair.verifier, length: 32);
+      return PendingUpload(pair, alias, thumbprint, source as String?);
+    } on FormatException {
+      return null;
+    }
+  }
+}
+
 /// The half-finished PKCE handshake for one sign-in attempt.
 ///
 /// WHY this is PERSISTED rather than held in memory: on iOS the app is
@@ -18,11 +69,13 @@ class PendingPkce {
   final String verifier;
   final String state;
   final DateTime createdAt;
+  final PendingUpload? upload;
 
   const PendingPkce({
     required this.verifier,
     required this.state,
     required this.createdAt,
+    this.upload,
   });
 
   /// Consent has its own state, verifier and ten-minute browser window.
@@ -45,6 +98,7 @@ class PendingPkce {
         'verifier': verifier,
         'state': state,
         'created_at': createdAt.millisecondsSinceEpoch,
+        if (upload != null) 'upload': upload!.toJson(),
       };
 
   /// Returns null for anything unusable — a partially written or corrupted
@@ -55,8 +109,11 @@ class PendingPkce {
     final createdAt = json['created_at'];
     if (verifier is! String || verifier.isEmpty) return null;
     if (state is! String || state.isEmpty) return null;
-    if (createdAt is! int) return null;
+    if (createdAt is! int || createdAt.abs() > 8640000000000000) return null;
+    final upload = PendingUpload.fromJson(json['upload']);
+    if (json.containsKey('upload') && upload == null) return null;
     return PendingPkce(
+      upload: upload,
       verifier: verifier,
       state: state,
       createdAt: DateTime.fromMillisecondsSinceEpoch(createdAt),

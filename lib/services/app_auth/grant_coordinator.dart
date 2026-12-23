@@ -68,6 +68,7 @@ class GrantCoordinator extends ChangeNotifier {
         _keys = keys {
     portal.onUploadSignOut = signOutUpload;
     portal.onUploadCallback = _callback;
+    portal.onInitialUpload = _initialUpload;
     final ref = _journal['portalFallback'];
     if (platform == AuthPlatform.android &&
         ref is String &&
@@ -769,6 +770,99 @@ class GrantCoordinator extends ChangeNotifier {
     return _run(epoch);
   }
 
+  /// Preserve the diagnostic through the browser visit. It does not affect eligibility.
+  InstallationState _personalBase(String alias) {
+    final fallback = switch (_hold) {
+      AuthStatus.deviceUnsupported => 'device_unsupported',
+      _ when _state == null && personalBuild => 'personal_build',
+      _ => _journal['portalFallback'],
+    };
+    return InstallationState(
+        requestKeyAlias: alias,
+        provider: AuthProvider.portal,
+        journal: {if (fallback != null) 'portalFallback': fallback});
+  }
+
+  bool get canCombineSignIn =>
+      current &&
+      _canApply &&
+      !_missing &&
+      !_uncertain &&
+      !enrolled &&
+      !hasApplication &&
+      !personal;
+
+  // Reopening the browser after a cancellation can reuse the unsubmitted
+  // plain key. An intervening automatic verification changes the source alias.
+  ({String? source, String alias})? _preparedUpload;
+
+  Future<void> beginUploadSignIn() => _exclusive((epoch) async {
+        _backoff();
+        if (!canCombineSignIn || portal.isSignedIn) throw invalidProof;
+        final source = _state?.requestKeyAlias;
+        final prepared = _preparedUpload;
+        final alias = prepared != null && prepared.source == source
+            ? prepared.alias
+            : _alias();
+        final key =
+            await _keys.createRequestKey(store.audience, null, alias: alias);
+        _check(epoch);
+        if (portal.isSignedIn) throw invalidProof;
+        _preparedUpload = (source: source, alias: alias);
+        final upload = PendingUpload(
+            PendingPkce.upload(_now()), alias, key.jwk.thumbprint, source);
+        if (!await portal.beginSignIn(upload: upload)) throw unavailable;
+      });
+
+  Future<void> _initialUpload(
+          PendingUpload upload, String consent, String proposal, String code) =>
+      _exclusive((epoch) async {
+        // A different verification may have completed while the browser
+        // was open. Leave its result and any pending operation untouched.
+        if (!canCombineSignIn || _state?.requestKeyAlias != upload.sourceAlias) {
+          return;
+        }
+        _backoff();
+        final session = portal.uploadSession;
+        if (session == null || !upload.pair.acceptsUpload(upload.pair.state, _now())) {
+          throw invalidProof;
+        }
+        final key = await _keys.readRequestKey(store.audience, upload.alias);
+        _check(epoch);
+        if (key.jwk.thumbprint != upload.thumbprint ||
+            portal.uploadSession != session) {
+          throw invalidProof;
+        }
+        _preparedUpload = null;
+        final base = _personalBase(upload.alias);
+        final op =
+            _operation(AuthPurpose.portalConsent, {'consent_id': consent});
+        await _saveConsent(epoch, base, op, upload.pair, session, proposal,
+            code: code);
+        _grant = null;
+        notifyListeners();
+        await _run(epoch);
+      });
+
+  Future<void> _saveConsent(int epoch, InstallationState base, AuthOperation op,
+      PendingPkce pair, String session, String? proposal,
+      {String? proposed, String? code}) async {
+    await _save(
+        epoch,
+        base.checkpoint(operation: op, proposed: proposed, journal: {
+          ..._confirmed(base),
+          'method': AuthProvider.portal.wire,
+          'pair': jsonEncode(pair.toJson()),
+          'pendingSession': session,
+          if (code != null) ...{'code': code, 'codeUntil': _seconds + 300},
+          if (portal.uploadAccount case final account?) ...{
+            'applicant': account.username,
+            'confirmedApplicantId': account.id,
+          },
+          if (proposal != null) 'proposal': proposal,
+        }));
+  }
+
   /// Only a user action can open a consent request. The management bearer
   /// and authorization code travel to different endpoints.
   Future<void> beginConsent(AuthPurpose purpose,
@@ -797,19 +891,7 @@ class GrantCoordinator extends ChangeNotifier {
           throw invalidProof;
         }
         final fresh = initial && !enrolled && !personal;
-        // Carry a diagnostic through the browser round trip, even after a
-        // restart. It is never part of eligibility or the signed operation.
-        final fallback = switch (_hold) {
-          AuthStatus.deviceUnsupported => 'device_unsupported',
-          _ when state == null && personalBuild => 'personal_build',
-          _ => _journal['portalFallback'],
-        };
-        final base = fresh
-            ? InstallationState(
-                requestKeyAlias: _alias(),
-                provider: AuthProvider.portal,
-                journal: {if (fallback != null) 'portalFallback': fallback})
-            : state!;
+        final base = fresh ? _personalBase(_alias()) : state!;
         if (fresh) await _save(epoch, base);
         final proposed = rotating ? _alias() : null;
         final alias = proposed ?? base.requestKeyAlias;
@@ -849,19 +931,8 @@ class GrantCoordinator extends ChangeNotifier {
           'consent_id': started.consentId,
           if (previous != null) 'old_key_thumbprint': previous.jwk.thumbprint,
         });
-        await _save(
-            epoch,
-            base.checkpoint(operation: op, proposed: proposed, journal: {
-              ..._confirmed(base),
-              'method': AuthProvider.portal.wire,
-              'pair': jsonEncode(pair.toJson()),
-              'pendingSession': session,
-              if (portal.uploadAccount case final account?) ...{
-                'applicant': account.username,
-                'confirmedApplicantId': account.id,
-              },
-              if (started.proposal != null) 'proposal': started.proposal!,
-            }));
+        await _saveConsent(epoch, base, op, pair, session, started.proposal,
+            proposed: proposed);
         if (!await portal.openUploadConsent(pair.state)) {
           await _cancel(epoch);
           throw unavailable;
@@ -1018,6 +1089,7 @@ class GrantCoordinator extends ChangeNotifier {
     _grant = null;
     if (portal.onUploadSignOut == signOutUpload) portal.onUploadSignOut = null;
     if (portal.onUploadCallback == _callback) portal.onUploadCallback = null;
+    if (portal.onInitialUpload == _initialUpload) portal.onInitialUpload = null;
     _client.close();
     super.dispose();
   }

@@ -1723,10 +1723,15 @@ is sent offers **Sign in with MeshMapper** or, for a signed-in account,
 **Settings > Installation Status**. **Learn more** opens the public wiki
 without sending any installation or account details.
 
-The guided route closes the original attempt. It opens sign-in if needed,
-then asks for confirmation once on return. Cancellation leaves the manual
-controls available. Approval offers a way back to Connect and never starts
-a connection automatically.
+The guided route closes the original attempt. For a new installation the
+driver signs in and confirms personal uploads in one browser visit. A signed-out
+phone prepares a separate upload PKCE pair and a plain request key. Only a
+digest binding the upload state, challenge and key thumbprint accompanies the
+usual portal sign-in URL. The token exchange returns one-time consent details
+after an explicit combined decision. The phone checks the originating installation
+and signs the usual enrollment request. A signed-in phone uses the existing
+upload consent page. Cancellation leaves the manual controls available.
+Approval offers a way back to Connect and never starts a connection automatically.
 
 The checkpoint survives a restart or an expired challenge. An intervening
 different native error clears the first failure. The local `androidKeyFailed`
