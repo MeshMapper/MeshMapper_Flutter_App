@@ -12,10 +12,12 @@ import 'models.dart';
 enum NativeKeyFailure { unavailable, unsupported, denied, locked, missing }
 
 class NativeKeyException implements Exception {
-  const NativeKeyException(this.failure, {this.retry});
+  const NativeKeyException(this.failure,
+      {this.retry, this.generationFailed = false});
 
   final NativeKeyFailure failure;
   final AndroidKeyRetry? retry;
+  final bool generationFailed;
 
   @override
   String toString() => 'NativeKeyException(${failure.name})';
@@ -262,6 +264,11 @@ class NativeKeys {
         // Only log the method we called and allowlisted diagnostics. Platform
         // exceptions and their messages can contain aliases or request data.
         final details = e.details;
+        final generationFailed = e.code == 'unavailable' &&
+            method == 'createRequestKey' &&
+            extra.containsKey('challenge') &&
+            details is Map &&
+            details['generationFailed'] == true;
         if (details case {
           'keystore': final int code,
           'retry': final int policy,
@@ -269,6 +276,7 @@ class NativeKeys {
           debugLog('[AUTH] $method keystore=$code retry=$policy');
           // Android KeyStoreException.RETRY_* (API 33+, reboot on 34+).
           throw NativeKeyException(failure,
+              generationFailed: generationFailed && policy == 1,
               retry: switch (policy) {
                 1 => AndroidKeyRetry.support,
                 3 => AndroidKeyRetry.connectivity,
@@ -282,6 +290,9 @@ class NativeKeys {
           _ => 'unknown',
         };
         debugLog('[AUTH] $method failure=$category');
+        if (generationFailed && category == 'provider') {
+          throw NativeKeyException(failure, generationFailed: true);
+        }
       }
       throw NativeKeyException(failure);
     } on TypeError {

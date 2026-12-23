@@ -388,6 +388,15 @@ class InstallationKeysTest {
         assertEquals(setOf(old), pairs.keys)
     }
 
+    @Test fun onlyChallengedGenerationMarksAProviderFailure() {
+        val provider = java.security.ProviderException("private")
+        val failure = AttestationGenerationFailure(provider)
+        assertEquals("unavailable", installationCode(failure))
+        assertEquals(mapOf("category" to "provider", "generationFailed" to true),
+            installationDiagnostics(failure))
+        assertEquals(mapOf("category" to "provider"), installationDiagnostics(provider))
+    }
+
     @Test fun nativeDiagnosticsNeverForwardTheExceptionOrItsMessage() {
         val failure = java.security.ProviderException("private", IOException("private"))
         assertEquals(mapOf("category" to "provider"), installationDiagnostics(failure))

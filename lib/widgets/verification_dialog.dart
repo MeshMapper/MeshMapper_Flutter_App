@@ -31,7 +31,8 @@ String verificationTitle(AuthStatus status,
       AuthStatus.signInRequired => 'Sign in required',
       AuthStatus.consentWithdrawn => 'Upload permission needed',
       AuthStatus.verificationUnsupported ||
-      AuthStatus.deviceUnsupported =>
+      AuthStatus.deviceUnsupported ||
+      AuthStatus.androidKeyFailed =>
         'Personal uploads',
       AuthStatus.buildBlocked || AuthStatus.updateRequired => 'Update required',
       AuthStatus.operationConflict => 'Upload conflict',
@@ -60,6 +61,9 @@ String verificationMessage(AuthStatus status,
         'Uploads from this radio are blocked. A MeshMapper admin can review the block.',
       AuthStatus.verificationUnsupported =>
         'This installation could not be verified. You can request personal uploads.',
+      AuthStatus.androidKeyFailed =>
+        'Android couldn’t create the installation key after two attempts. '
+            'Try verification again or request personal uploads through My MeshMapper.',
       AuthStatus.deviceUnsupported =>
         'This phone or app version cannot be verified automatically. '
             'Sign in to request personal uploads for this installation.',
@@ -85,6 +89,8 @@ String verificationMessage(AuthStatus status,
     };
 
 String _keyAdvice(AndroidKeyRetry retry) => switch (retry) {
+      AndroidKeyRetry.firstFailure =>
+        'Tap Retry verification. If Android can’t create the key again, you can request personal uploads.',
       AndroidKeyRetry.connectivity =>
         'Check your internet connection so Android can get verification keys, then try again.',
       AndroidKeyRetry.update =>
@@ -170,6 +176,7 @@ class _VerificationDialogState extends State<VerificationDialog> {
         {
           AuthStatus.verificationUnsupported,
           AuthStatus.deviceUnsupported,
+          AuthStatus.androidKeyFailed,
           AuthStatus.approvalPending,
           AuthStatus.signInRequired,
           AuthStatus.consentWithdrawn
@@ -190,6 +197,7 @@ class _VerificationDialogState extends State<VerificationDialog> {
     };
     final retry = widget.action != VerificationAction.recheck &&
         (outage ||
+            status == AuthStatus.androidKeyFailed ||
             (status == AuthStatus.installRevoked && !resumePersonal) ||
             status == AuthStatus.proofInvalid ||
             status == AuthStatus.updateRequired ||

@@ -20,6 +20,7 @@ import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
+import java.security.ProviderException
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
@@ -71,20 +72,30 @@ internal fun installationCode(error: Exception): String = when (error) {
     else -> "unavailable"
 }
 
+internal class AttestationGenerationFailure(cause: ProviderException) : ProviderException(cause)
+
 // ProviderException can wrap the actionable Keystore error. Only public
 // codes and fixed categories cross the channel, never messages or aliases.
 internal fun installationDiagnostics(error: Exception): Map<String, Any>? {
+    val causes = generateSequence<Throwable>(error) { it.cause }.take(8)
+    val generation = error is AttestationGenerationFailure &&
+        causes.none { it is UserNotAuthenticatedException || it is SecurityException }
     if (Build.VERSION.SDK_INT >= 33) {
-        val cause = generateSequence<Throwable>(error) { it.cause }.take(8)
-            .filterIsInstance<android.security.KeyStoreException>().firstOrNull()
+        val cause = causes.filterIsInstance<android.security.KeyStoreException>().firstOrNull()
         if (cause != null) {
             val retry = if (cause.isTransientFailure) cause.retryPolicy
                 else android.security.KeyStoreException.RETRY_NEVER
-            return mapOf("keystore" to cause.numericErrorCode, "retry" to retry)
+            val details = mapOf("keystore" to cause.numericErrorCode, "retry" to retry)
+            if (generation && !cause.isTransientFailure && !cause.requiresUserAuthentication() &&
+                cause.numericErrorCode != android.security.KeyStoreException.ERROR_PERMISSION_DENIED) {
+                return details + ("generationFailed" to true)
+            }
+            return details
         }
     }
+    if (generation) return mapOf("category" to "provider", "generationFailed" to true)
     return when (error) {
-        is java.security.ProviderException -> mapOf("category" to "provider")
+        is ProviderException -> mapOf("category" to "provider")
         is IOException -> mapOf("category" to "io")
         else -> null
     }
@@ -112,7 +123,12 @@ private class AndroidInstallationKeys : InstallationKeyStore {
         if (challenge != null) spec.setAttestationChallenge(challenge)
         KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, KEYSTORE).run {
             initialize(spec.build())
-            generateKeyPair()
+            try {
+                generateKeyPair()
+            } catch (error: ProviderException) {
+                if (challenge == null) throw error
+                throw AttestationGenerationFailure(error)
+            }
         }
     }
 

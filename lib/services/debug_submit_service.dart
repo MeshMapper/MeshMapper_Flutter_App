@@ -738,7 +738,9 @@ class DebugSubmitService {
       final message = switch (failure.status) {
         AuthStatus.verificationUnavailable || AuthStatus.rateLimited =>
           'We couldn’t verify upload access. Open $settings or try again later.',
-        AuthStatus.verificationUnsupported || AuthStatus.deviceUnsupported =>
+        AuthStatus.verificationUnsupported ||
+        AuthStatus.androidKeyFailed ||
+        AuthStatus.deviceUnsupported =>
           'To send feedback, request personal upload access in $settings.',
         _ => 'Check your upload access in $settings before sending feedback.',
       };

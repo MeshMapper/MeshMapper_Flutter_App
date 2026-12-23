@@ -286,6 +286,11 @@ class GrantCoordinator extends ChangeNotifier {
       _state?.pendingOperation == null &&
       (_hold == AuthStatus.verificationUnsupported ||
           _hold == AuthStatus.deviceUnsupported ||
+          _hold == AuthStatus.androidKeyFailed &&
+              platform == AuthPlatform.android &&
+              !enrolled &&
+              !personal &&
+              !hasApplication ||
           _hold == AuthStatus.consentWithdrawn ||
           personal &&
               !hasApplication &&
@@ -715,6 +720,8 @@ class GrantCoordinator extends ChangeNotifier {
               journal: {
                 'method': _verified.wire,
                 'signedBuild': build,
+                if (_journal['generationFailed'] == 1)
+                  'generationFailed': 1,
                 if (_verified == AuthProvider.apple)
                   'reserveApple': _alias(NativeKeyKind.apple),
               }));
@@ -1122,12 +1129,34 @@ class GrantCoordinator extends ChangeNotifier {
       rethrow;
     } on NativeKeyException catch (failure) {
       _check(epoch);
-      if (failure.failure == NativeKeyFailure.unsupported &&
-          op.purpose == AuthPurpose.enroll &&
+      final initial = op.purpose == AuthPurpose.enroll &&
           method != AuthProvider.portal &&
           !recovering &&
           !_uncertain &&
-          !enrolled) {
+          !enrolled &&
+          !hasApplication;
+      if (initial && method == AuthProvider.android && _hold == null) {
+        // Count only actual Android provider failures creating a challenged
+        // key. Never infer missing hardware or send a device_unsupported hint.
+        if (failure.generationFailed) {
+          if (_journal['generationFailed'] == 1) {
+            final pending = _state!;
+            await _save(epoch, pending.checkpoint(journal: {
+              ..._confirmed(pending),
+              'hold': AuthStatus.androidKeyFailed.name,
+            }));
+            debugLog('[AUTH] repeated Android key generation failure');
+            throw const GrantFailure(AuthStatus.androidKeyFailed);
+          }
+          await _patch(epoch, {'generationFailed': 1});
+          debugLog('[AUTH] first Android key generation failure');
+          throw const GrantFailure(AuthStatus.verificationUnavailable,
+              androidKeyRetry: AndroidKeyRetry.firstFailure);
+        } else if (_journal['generationFailed'] != null) {
+          await _patch(epoch, {'generationFailed': null});
+        }
+      }
+      if (initial && failure.failure == NativeKeyFailure.unsupported) {
         // The platform says this device or build cannot attest at all. That
         // is a fact, not a failed proof: nothing was sent and nothing was
         // refused. Drop the enrollment and keep the outcome, so the driver

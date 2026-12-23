@@ -1709,13 +1709,22 @@ grant authority before publishing Connected and enabling the heartbeat.
 
 `EnrollmentClient` exchanges challenges only with the selected main origin.
 A supported installation proves its key silently. Portal sign-in and linking
-have no effect on verified grants. Three things allow an initial personal
-application: an authenticated unsupported verdict, a personal build selected
-explicitly with `--dart-define=PERSONAL_CLIENT=true`, and the platform's own
-statement that this device or build cannot attest. A local verifier error or
-outage keeps the original verification method. A new application after
-withdrawal needs fresh consent. Never ship a verified distribution with that
-override.
+have no effect on verified grants. The driver can request personal uploads after
+an authenticated unsupported verdict, on a personal build selected with
+`--dart-define=PERSONAL_CLIENT=true`, when the platform reports that it cannot
+attest, or after the repeated Android generation failure described below.
+A new application after withdrawal needs fresh consent. Never ship a verified
+distribution with the personal build override.
+
+During first Android enrollment only, the app remembers one provider failure
+generating a challenged request key. A second failure before any enrollment
+is sent offers **Request personal uploads** alongside **Retry verification**.
+The checkpoint survives a restart or an expired challenge. An intervening
+different native error clears the first failure. The local `androidKeyFailed`
+status never claims the device lacks attestation and sends no fallback header.
+The driver must opt in, sign in, authorize in the browser and receive approval
+for a separate key. No failure grants access. A known transient Android error,
+an outage, a lock, a refused proof, a lost response or a rotation never counts.
 
 "Cannot attest" is the native peer's `unsupported` code and nothing else.
 iOS reports it when `DCAppAttestService.isSupported` is false or the build
@@ -1736,12 +1745,11 @@ never produces the code. `InstallationKeys.judge` decides this once per key,
 before the key is confirmed and before any caller has seen it, and removes
 the useless software key so a retry starts with a new one. A confirmed key,
 the key of an installation or of a request under review, and recording keys
-are never removed. `denied`, `locked`, `unavailable`, a missing peer, a failed
-or malformed attestation, a hardware key with a chain of the wrong length and
-every Keystore or App Attest error stay errors, `DCError.featureUnsupported`
-included, and never open the account path. At a first enrollment that sent
-nothing,
-`GrantCoordinator` drops the pending enrollment and keeps
+are never removed. A missing peer, malformed evidence, a generic
+`unavailable` error or an App Attest error, including
+`DCError.featureUnsupported`, never qualifies. When the peer reports
+`unsupported` on an unsent first enrollment, `GrantCoordinator` drops the
+pending enrollment and keeps
 `AuthStatus.deviceUnsupported` in the checkpoint. The prompt explains the
 limit and points to **Settings > Installation Status**, where the driver can sign in and ask
 for personal uploads, or use **Try again** to verify the usual way. The
@@ -1928,7 +1936,7 @@ If the challenge expires before the first Android enrollment envelope is
 saved, the next attempt reserves a fresh operation and alias in the same
 retry. A saved envelope still requires recovery, even after expiry.
 
-An unavailable Android key operation keeps the existing verification method.
+Android key errors never switch the verification method automatically.
 Installation Status and the verification dialog show device advice separately
 from network failures. Android 13 and later can supply public Keystore error
 and retry codes. Log only those numbers, fixed categories and the channel

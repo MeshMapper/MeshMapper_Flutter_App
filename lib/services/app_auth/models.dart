@@ -127,7 +127,7 @@ enum AuthPurpose {
 enum AuthPlatform { android, ios, other }
 
 /// Display advice only. No Keystore error changes eligibility for uploads.
-enum AndroidKeyRetry { later, connectivity, update, support }
+enum AndroidKeyRetry { later, connectivity, update, support, firstFailure }
 
 /// The exact flat operation that is hashed into the challenge controls.
 class AuthOperation {
@@ -395,6 +395,9 @@ enum AuthStatus {
   /// Decided on the phone and never sent by the server: the platform itself
   /// reports that this device or build cannot produce an attestation.
   deviceUnsupported(null, ''),
+
+  /// Two local failures creating a challenged key, before any enrollment.
+  androidKeyFailed(null, ''),
   unknown(null, '');
 
   const AuthStatus(this.httpStatus, this.reason);

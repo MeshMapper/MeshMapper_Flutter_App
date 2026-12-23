@@ -160,6 +160,7 @@ class InstallationState {
         'retryUpgrade' ||
         'codeUntil' =>
           field.value is int && (field.value as int) >= 0,
+        'generationFailed' => field.value == 1,
         'hold' => AuthStatus.values.any((status) => status.name == field.value),
         'portalFallback' => field.value is String &&
             RegExp(r'^(device_unsupported|personal_build|check\.[A-Za-z0-9_-]{43})$')

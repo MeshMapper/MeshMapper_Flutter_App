@@ -5479,6 +5479,86 @@ void main() {
     expect(exchanges, hasLength(1));
   });
 
+  test('repeated Android generation failures offer consent without a grant',
+      () async {
+    attestRefusal = 'unavailable';
+    attestDetails = {'generationFailed': true, 'category': 'provider'};
+    await expectLater(require(), failed);
+    expect(coordinator.canConsent, isFalse);
+    final alias = store.state!.requestKeyAlias;
+    time += 121;
+    await restart();
+    await expectLater(coordinator.verifyAgain(fresh: true), failed);
+    expect(coordinator.canConsent, isTrue);
+    expect(coordinator.hasMappingGrant, isFalse);
+    expect(exchanges, isEmpty);
+    expect(starts, isEmpty);
+    await restart();
+    expect(coordinator.canConsent, isTrue);
+    await coordinator.beginConsent(AuthPurpose.portalConsent);
+    expect(browser, hasLength(1));
+    expect(coordinator.hasMappingGrant, isFalse);
+    await callback();
+    final grant = await require();
+    expect(grant.provider, AuthProvider.portal);
+    expect(grant.keyAlias, isNot(alias));
+    expect(fallbackReports, [null]);
+    expect(exchanges.single['purpose'], 'portal_consent');
+  });
+
+  test('an Android generation failure during rotation never offers consent',
+      () async {
+    final old = await require();
+    build = 'two';
+    await restart();
+    attestRefusal = 'unavailable';
+    attestDetails = {'generationFailed': true, 'keystore': 16, 'retry': 1};
+    for (var i = 0; i < 3; i++) {
+      await expectLater(coordinator.verifyAgain(fresh: true), failed);
+      expect(coordinator.canConsent, isFalse);
+      expect(store.state!.installId, old.installId);
+    }
+  });
+
+  testWidgets('repeated Android generation failures keep both choices visible',
+      (tester) async {
+    final app = (await tester.runAsync(() async {
+      final app = await provider((_, __, ___, ____) async => fail('no drive'));
+      attestRefusal = 'unavailable';
+      attestDetails = {'generationFailed': true, 'keystore': 16, 'retry': 1};
+      await expectLater(require(), failed);
+      expect(
+          verificationMessage(coordinator.status!,
+              androidKeyRetry: coordinator.androidKeyRetry),
+          contains('Retry verification'));
+      await expectLater(coordinator.verifyAgain(), failed);
+      return app;
+    }))!;
+    await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+        value: app, child: const MaterialApp(home: InstallationStatusPage())));
+    expect(find.text('Request personal uploads'), findsOneWidget);
+    expect(find.text('Retry verification'), findsOneWidget);
+    expect(find.text('Connection interrupted'), findsNothing);
+    expect(starts, isEmpty);
+    attestRefusal = null;
+    await tester.runAsync(() => coordinator.verifyAgain(fresh: true));
+    await tester.pumpAndSettle();
+    expect(find.text('Last check passed'), findsOneWidget);
+    expect(find.text('Request personal uploads'), findsNothing);
+    expect(starts, isEmpty);
+  });
+
+  test('transient Android generation failures never offer consent', () async {
+    attestRefusal = 'unavailable';
+    for (final policy in [2, 3, 4]) {
+      attestDetails = {'keystore': 16, 'retry': policy};
+      for (var i = 0; i < 2; i++) {
+        await expectLater(coordinator.verifyAgain(), failed);
+        expect(coordinator.canConsent, isFalse);
+      }
+    }
+  });
+
   test('one retry replaces an expired unsent Android enrollment', () async {
     attestRefusal = 'unavailable';
     await expectLater(require(), failed);

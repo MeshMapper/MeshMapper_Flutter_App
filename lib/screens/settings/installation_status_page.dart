@@ -245,6 +245,7 @@ class InstallationStatusPage extends StatelessWidget {
                 status == AuthStatus.installRevoked && !personal ||
                 status == AuthStatus.updateRequired ||
                 status == AuthStatus.buildBlocked ||
+                status == AuthStatus.androidKeyFailed ||
                 status == AuthStatus.deviceUnsupported))
           TextButton(
               onPressed: (!paused ? mayChange : enabled)
@@ -255,6 +256,7 @@ class InstallationStatusPage extends StatelessWidget {
               child: Text(switch (status) {
                 _ when !paused => 'Check now',
                 AuthStatus.approvalPending => 'Check approval',
+                AuthStatus.androidKeyFailed ||
                 AuthStatus.verificationUnavailable ||
                 AuthStatus.rateLimited =>
                   'Retry verification',
