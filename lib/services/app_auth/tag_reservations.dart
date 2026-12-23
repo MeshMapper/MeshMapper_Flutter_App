@@ -63,7 +63,6 @@ class TagReservations {
       (_state['refill'] as Map?)?.cast<String, dynamic>();
   bool get available => _tags.isNotEmpty && pending == null;
   bool get low => _tags.length <= 8 && issued < 2047 && session != null;
-  static final _canonical = RegExp(r'^MM:2[A-Za-z0-9_-]{9}[AQgw]$');
 
   Future<void> _commit(Map value) async {
     try {
@@ -85,17 +84,18 @@ class TagReservations {
         data['issued_through'] is! int ||
         data['issued_through'] != end ||
         tags is! List ||
-        tags.length != end - previous ||
-        tags.toSet().length != tags.length ||
-        tags.any((v) => v is! String || !_canonical.hasMatch(v))) {
+        tags.length != end - previous) {
       throw const FormatException('Invalid radio tag block');
     }
-    return tags.cast<String>();
+    return compactIssuedTags(tags);
   }
 
   Future<void> admit(String owner, String id, Map data,
           {bool Function()? current}) =>
       _serial(() async {
+        // A failed or superseded upgrade must not leave a prior pool usable.
+        _state = const {};
+        _owner = null;
         final saved = await _load(owner);
         if (current?.call() == false) throw StateError('Superseded');
         final same = saved?['session'] == id;
@@ -104,7 +104,7 @@ class TagReservations {
         final reported = data['issued_through'];
         final int previous = prior['issued'] ?? 0;
         var used = prior['used'] as int? ?? 0;
-        var tags = (prior['tags'] as List? ?? []).cast<String>();
+        var tags = compactIssuedTags(prior['tags'] as List? ?? []);
         var op = prior['refill'] as Map?;
         if (validated is! int ||
             validated < 0 ||
@@ -119,8 +119,11 @@ class TagReservations {
             used < 0 ||
             used > 2047 ||
             tags.length != max(0, previous - used) ||
-            tags.any((t) => !_canonical.hasMatch(t)) ||
-            op != null && op['previous'] != previous) {
+            (previous != 2047 && previous % 64 != 0) ||
+            op != null &&
+                (op['previous'] != previous ||
+                    op.containsKey('tag_format') &&
+                        op['tag_format'] != 'compact')) {
           throw const FormatException('Invalid radio counter');
         }
         var limit = previous;
@@ -156,6 +159,11 @@ class TagReservations {
           'heard': prior['heard'],
           'pending': prior['pending']
         });
+        if (current?.call() == false) {
+          _state = const {};
+          _owner = null;
+          throw StateError('Superseded');
+        }
       });
 
   Future<IssuedTag?> consume(String sessionId, {CaptureTx? ping}) =>
@@ -207,7 +215,11 @@ class TagReservations {
         if (_operation == null) {
           await _commit({
             ..._state,
-            'refill': {'op_id': mappingOperationId(), 'previous': issued}
+            'refill': {
+              'op_id': mappingOperationId(),
+              'previous': issued,
+              'tag_format': 'compact'
+            }
           });
         }
         return Map<String, dynamic>.unmodifiable(_operation!);
@@ -217,6 +229,7 @@ class TagReservations {
         if (session != id ||
             _operation == null ||
             _operation!['op_id'] != op['op_id'] ||
+            _operation!['tag_format'] != op['tag_format'] ||
             op['previous'] != issued) {
           return;
         }

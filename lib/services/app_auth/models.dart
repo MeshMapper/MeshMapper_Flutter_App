@@ -470,6 +470,23 @@ class AppSessionReply {
   }
 }
 
+/// A v2 installation block has a marker plus the canonical seven-byte
+/// payload. Only old replies and persisted queues carry the text prefix.
+final _issuedToken = RegExp(r'^(?:MM:)?(2[A-Za-z0-9_-]{9}[AQgw])$');
+
+List<String> compactIssuedTags(List<dynamic> values) {
+  final seen = <String>{};
+  for (final value in values) {
+    final tag =
+        value is String ? _issuedToken.firstMatch(value)?.group(1) : null;
+    if (tag == null || !seen.add(tag)) {
+      throw const FormatException('Invalid or repeated radio tag');
+    }
+    authDecodeBase64Url(tag.substring(1), length: 7);
+  }
+  return List<String>.unmodifiable(seen);
+}
+
 class IssuedTags {
   IssuedTags._(this.firstCounter, this.issuedThrough, this.tags);
 
@@ -483,11 +500,7 @@ class IssuedTags {
     if (!json.containsKey('tags') && !json.containsKey('first_counter')) {
       return IssuedTags._(null, limit, const []);
     }
-    if (tags is! List ||
-        tags.length > 64 ||
-        tags.any((value) =>
-            value is! String ||
-            !RegExp(r'^MM:2[A-Za-z0-9_-]{10}$').hasMatch(value))) {
+    if (tags is! List || tags.length > 64) {
       throw const FormatException('Invalid issued tag block');
     }
     if (tags.isEmpty &&
@@ -500,7 +513,7 @@ class IssuedTags {
     if (tags.isEmpty || first + tags.length - 1 != limit) {
       throw const FormatException('Invalid issued tag counters');
     }
-    return IssuedTags._(first, limit, List<String>.unmodifiable(tags));
+    return IssuedTags._(first, limit, compactIssuedTags(tags));
   }
 }
 

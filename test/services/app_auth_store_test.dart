@@ -12,6 +12,7 @@ import 'package:http/testing.dart';
 import 'package:mesh_mapper/models/user_preferences.dart';
 import 'package:mesh_mapper/services/app_auth/auth_store.dart';
 import 'package:mesh_mapper/services/app_auth/models.dart';
+import 'package:mesh_mapper/services/app_auth/tag_reservations.dart';
 import 'package:mesh_mapper/services/app_auth/native_keys.dart';
 import 'package:mesh_mapper/services/app_auth/native_storage.dart';
 import 'package:mesh_mapper/services/custom_api_service.dart';
@@ -19,6 +20,8 @@ import 'package:mesh_mapper/services/portal_token_store.dart';
 import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/services/server_settings_store.dart';
 import 'package:mesh_mapper/services/server_switch_rules.dart';
+
+import 'drive_fixtures.dart' as drive;
 
 const _digest =
     'd3bfd873fdafcb5eaada198495b5f8af4c0e1fa0c0382fb4d2002933281abbbf';
@@ -94,6 +97,75 @@ void main() {
 
   setUp(ServerConfig.resetForTest);
   tearDown(ServerConfig.resetForTest);
+
+  group('radio tag upgrade', () {
+    test('issued v2 ranges reject malformed and duplicate aliases', () {
+      for (final tag in [
+        'MM:2ABCDEFGHw',
+        '2YVNPAr5OIw\n',
+        '2YVNPAr5OIx',
+        'MM:MM:2YVNPAr5OIw',
+        '2YVNPAr5OIw:1,2',
+        'MM:2YVNPAr5OIw'
+      ]) {
+        expect(
+            () => IssuedTags.fromJson({
+                  'first_counter': 1,
+                  'issued_through': 2,
+                  'tags': ['2YVNPAr5OIw', tag]
+                }),
+            throwsFormatException);
+      }
+    });
+
+    test(
+        'upgrade preserves pending capture and old refill bytes, normalizes unused pool',
+        () async {
+      final pending = drive.capture(IssuedTag(56, 'MM:${drive.token(56)}'));
+      final old = {'previous': 64, 'op_id': mappingOperationId()};
+      Map saved = {
+        'session': 'session',
+        'used': 56,
+        'issued': 64,
+        'tags': [for (var i = 57; i <= 64; i++) 'MM:${drive.token(i)}'],
+        'pending': pending,
+        'heard': 'AB(1)',
+        'refill': old
+      };
+      final pool = TagReservations(
+          load: (_) async => saved,
+          save: (_, value) async {
+            saved = value;
+          });
+      await pool.admit('owner', 'session', {'issued_through': 128});
+      expect(pool.pending, same(pending));
+      expect(pool.pendingHeard, 'AB(1)');
+      expect(saved['tags'].first, drive.token(57));
+      expect(await pool.refill('session'), old);
+      final dup = drive.block(65);
+      dup['tags'][0] = 'MM:${drive.token(57)}';
+      await expectLater(
+          pool.accept('session', old, dup), throwsFormatException);
+      expect(pool.issued, 64);
+      final legacy = drive.block(65);
+      legacy['tags'] = [for (final tag in legacy['tags']) 'MM:$tag'];
+      await pool.accept('session', old, legacy);
+      expect(saved['tags'].last, drive.token(128));
+      await pool.finish('session', 56, (_, item) async {
+        expect(item.wireTag, pending.wireTag);
+      });
+      expect((await pool.consume('session', ping: drive.capture))!.bare,
+          drive.token(57));
+      await pool.finish('session', 57, null);
+      await pool.admit(
+          'owner', 'session', {'resume_counter': 122, 'issued_through': 128});
+      expect((await pool.refill('session'))!['tag_format'], 'compact');
+      saved['tags'][1] = 'MM:${saved['tags'][0]}';
+      await expectLater(pool.admit('owner', 'session', {'issued_through': 128}),
+          throwsFormatException);
+      expect(pool.available, isFalse);
+    });
+  });
 
   group('server choice upgrade', () {
     late Directory directory;
@@ -508,11 +580,11 @@ void main() {
 
     final issued = IssuedTags.fromJson({
       'first_counter': 2047,
-      'tags': ['MM:2ABCDEFGHIJ'],
+      'tags': ['MM:2YVNPAr5OIw'],
       'issued_through': 2047,
     });
     expect(issued.firstCounter, 2047);
-    expect(issued.tags.single, 'MM:2ABCDEFGHIJ');
+    expect(issued.tags.single, '2YVNPAr5OIw');
     expect(
         IssuedTags.fromJson({
           'first_counter': null,
@@ -523,7 +595,7 @@ void main() {
     expect(
         () => IssuedTags.fromJson({
               'first_counter': 2047,
-              'tags': ['MM:2ABCDEFGHIJ'],
+              'tags': ['MM:2YVNPAr5OIw'],
               'issued_through': 2046,
             }),
         throwsFormatException);

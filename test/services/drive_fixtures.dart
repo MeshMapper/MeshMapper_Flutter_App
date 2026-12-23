@@ -1,7 +1,7 @@
 import 'package:mesh_mapper/services/app_auth/tag_reservations.dart';
 import 'package:mesh_mapper/models/api_queue_item.dart';
 
-String token(int n) => "MM:2${n.toString().padLeft(9, '0')}A";
+String token(int n) => "2${n.toString().padLeft(9, '0')}A";
 Map<String, dynamic> block(int first) => {
       'first_counter': first,
       'issued_through': (first + 63).clamp(0, 2047),
