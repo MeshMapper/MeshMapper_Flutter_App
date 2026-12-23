@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mesh_mapper/providers/app_state_provider.dart' show AutoMode;
 import 'package:mesh_mapper/services/api_queue_service.dart';
 import 'package:mesh_mapper/services/api_service.dart';
 
@@ -22,7 +23,7 @@ void main() {
       timestamp: 1757400000,
       externalAntenna: false,
     );
-    mode = 'passive';
+    mode = AutoMode.passive.wireName;
     await queue.enqueueDiscDrop(
       latitude: 45.0,
       longitude: -75.0,
@@ -42,7 +43,7 @@ void main() {
     );
 
     final json = await queue.extractAllAsJson();
-    expect(json.map((j) => j['auto_mode']), ['active', 'passive', 'trace']);
+    expect(json.map((j) => j['auto_mode']), ['active', 'discovery', 'trace']);
   });
 
   test('RX is stamped when buffered, not when flushed', () async {

@@ -144,7 +144,7 @@ enum AutoMode {
   /// Active Mode: Sends pings on movement, listens for RX responses
   active,
 
-  /// Passive mode includes periodic discovery transmissions.
+  /// Discovery retains the stored mode name and the watch command used by older builds.
   passive,
 
   /// Hybrid Mode: Alternates Discovery + Active pings each interval
@@ -168,14 +168,31 @@ enum AutoMode {
 
   /// The mode word on the wire: the `auto_mode` value the server reads on
   /// every session call and every queued item. Trace is `trace`, never the
-  /// enum name. The server's enum is `active`, `hybrid`, `passive`, `trace`,
+  /// enum name. The server's enum is `active`, `hybrid`, `discovery`, `trace`,
   /// `none`; `none` is the provider's word for "no mode running", not a mode.
   String get wireName => switch (this) {
         AutoMode.active => 'active',
-        AutoMode.passive => 'passive',
+        AutoMode.passive => 'discovery',
         AutoMode.hybrid => 'hybrid',
         AutoMode.targeted => 'trace',
       };
+}
+
+/// Restore a running mode after a zone transfer using the session's grant.
+/// A full zone falls back to Discovery. Trace remains selectable afterwards.
+AutoMode resolveZoneRestoreMode(
+  AutoMode desired, {
+  required bool txAllowed,
+  required bool discoveryAllowed,
+  required bool enforceHybrid,
+  required bool preferredHybrid,
+}) {
+  if (!txAllowed) return discoveryAllowed ? AutoMode.passive : desired;
+  if (enforceHybrid && desired == AutoMode.active) return AutoMode.hybrid;
+  if (!enforceHybrid && !preferredHybrid && desired == AutoMode.hybrid) {
+    return AutoMode.active;
+  }
+  return desired;
 }
 
 enum ListeningAction { capacity, installation, reconnect }
@@ -9770,11 +9787,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// leave Active or Hybrid transmitting into refusals. This is the one case
   /// a handoff changes what is on screen: the mode is switched the way the
   /// visible transfer's restore resolves it (`_resolveAutoModeForZone`,
-  /// Passive when the member allows RX), with a line in the error log that
+  /// Discovery when the member allows RX), with a line in the error log that
   /// says why. Runs once the handoff has settled, so the TX hold is released
   /// and the recovery slot is free for the session check a start makes.
   Future<void> _remapAutoModeAfterHandoff(String newZoneCode) async {
-    if (listeningOnly ||
+    if (!_canResumeDiscovery ||
         _apiService.txAllowed ||
         !_autoPingEnabled ||
         _pingService == null) {
@@ -10686,11 +10703,13 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     } else {
       // Ignore re-taps while a start is already in flight (prevents the
       // double-tap / concurrent-heartbeat storm during the session check)
+      bool canStartNow() =>
+          restore || !listeningOnly || (isPassive && _canResumeDiscovery);
       if (_autoPingStarting ||
           _isPingSending ||
           mode.needsFloodSlot &&
               (offlineMode || !floodTrafficEnabled || !txAllowed) ||
-          listeningOnly && !restore) {
+          !canStartNow()) {
         return false;
       }
       final service = _pingService;
@@ -10705,7 +10724,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           !_isDisposed &&
           !_isAutoReconnecting &&
           (offline || _hasUploadAccess && _apiService.driveCurrent) &&
-          (!listeningOnly || restore);
+          canStartNow();
 
       if (_repeaterAdminSession != null) {
         debugLog('[${mode.name.toUpperCase()} MODE] Start blocked by an open '
@@ -14435,28 +14454,17 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     await _abandonZoneGracePeriod();
   }
 
-  /// Resolve the desired auto-ping mode against the current zone's permissions.
-  /// Maps invalid modes to the best valid alternative for the new zone.
-  AutoMode _resolveAutoModeForZone(AutoMode desired) {
-    final txOk = _apiService.txAllowed;
-    final rxOk = _apiService.rxAllowed;
-    final hybrid = _apiService.enforceHybrid;
+  bool get _canResumeDiscovery =>
+      !recordingReceiveOnly &&
+      (!listeningOnly || _apiService.canResumeDiscovery);
 
-    if (!desired.needsFloodSlot) return desired;
-    if (!txOk && rxOk && !listeningOnly) return AutoMode.passive;
-
-    // TX allowed but zone enforces hybrid → map active to hybrid
-    if (txOk && hybrid && desired == AutoMode.active) return AutoMode.hybrid;
-
-    // TX allowed, zone doesn't enforce hybrid → map hybrid back to active
-    // (unless user explicitly chose hybrid via _userOriginalHybridMode)
-    if (txOk && !hybrid && desired == AutoMode.hybrid) {
-      if (_userOriginalHybridMode != true) return AutoMode.active;
-    }
-
-    // Targeted/trace mode is transport-level, not channel TX — keep as-is
-    return desired;
-  }
+  AutoMode _resolveAutoModeForZone(AutoMode desired) => resolveZoneRestoreMode(
+        desired,
+        txAllowed: _apiService.txAllowed,
+        discoveryAllowed: _apiService.rxAllowed && _canResumeDiscovery,
+        enforceHybrid: _apiService.enforceHybrid,
+        preferredHybrid: _userOriginalHybridMode == true,
+      );
 
   // ============================================
   // Zone-to-Zone Transfer

@@ -210,8 +210,8 @@ class ExternalCommandReason {
         ExternalCommandReasonCode.selectPowerLevelUnknownDevice =>
           'Select power level (unknown device)',
         ExternalCommandReasonCode.offlineMode => 'Offline Mode',
-        ExternalCommandReasonCode.passiveOnly => 'Auto flood unavailable',
-        ExternalCommandReasonCode.zoneAtCapacity => 'No auto slots',
+        ExternalCommandReasonCode.passiveOnly => 'Flood unavailable',
+        ExternalCommandReasonCode.zoneAtCapacity => 'No TX slot',
         ExternalCommandReasonCode.floodTrafficOff => 'Flood Traffic Off',
         ExternalCommandReasonCode.coolingDown => 'Cooling down',
         ExternalCommandReasonCode.waitFiveSeconds =>

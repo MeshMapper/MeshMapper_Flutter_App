@@ -7,6 +7,41 @@ import 'package:mesh_mapper/providers/app_state_provider.dart';
 /// a reconnect loop walked the estimate down to zero.
 
 void main() {
+  group('v1.4.2 mode restore after a zone change', () {
+    AutoMode restore(
+      AutoMode desired, {
+      bool tx = false,
+      bool direct = true,
+      bool enforced = false,
+      bool preferred = false,
+    }) =>
+        resolveZoneRestoreMode(
+          desired,
+          txAllowed: tx,
+          discoveryAllowed: direct,
+          enforceHybrid: enforced,
+          preferredHybrid: preferred,
+        );
+
+    test('without TX, fall back to Discovery only with a direct grant', () {
+      for (final mode in AutoMode.values) {
+        expect(restore(mode), AutoMode.passive);
+        expect(restore(mode, direct: false), mode);
+      }
+    });
+
+    test('with TX, respect the hybrid policy and the original preference', () {
+      expect(
+          restore(AutoMode.active, tx: true, enforced: true), AutoMode.hybrid);
+      expect(restore(AutoMode.hybrid, tx: true), AutoMode.active);
+      expect(
+          restore(AutoMode.hybrid, tx: true, preferred: true), AutoMode.hybrid);
+      for (final mode in [AutoMode.passive, AutoMode.targeted]) {
+        expect(restore(mode, tx: true, enforced: true), mode);
+      }
+    });
+  });
+
   const tx = {'success': true, 'tx_allowed': true};
   test('disconnect and reconnect leave the cached capacity intact', () {
     final estimate = ZoneSlotEstimate();

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:mesh_mapper/providers/app_state_provider.dart' show AutoMode;
 import 'package:mesh_mapper/services/api_service.dart';
 import 'package:mesh_mapper/utils/constants.dart';
 
@@ -72,6 +73,9 @@ void main() {
     await connect(t.api);
     await t.api.sendHeartbeat();
     expect(lastBody(t.bodies)['auto_mode'], 'active');
+    mode = AutoMode.passive.wireName;
+    await t.api.sendHeartbeat();
+    expect(lastBody(t.bodies)['auto_mode'], 'discovery');
     mode = 'none';
     await t.api.sendHeartbeat();
     expect(lastBody(t.bodies)['auto_mode'], 'none');
@@ -79,13 +83,13 @@ void main() {
 
   test('the release carries it, connect does not', () async {
     final t = build();
-    t.api.currentAutoMode = () => 'passive';
+    t.api.currentAutoMode = () => AutoMode.passive.wireName;
     await connect(t.api);
     expect(t.bodies.single.containsKey('auto_mode'), isFalse,
         reason: 'connect has no session yet');
     await t.api.requestAuth(reason: 'disconnect', publicKey: 'AB');
     expect(lastBody(t.bodies)['reason'], 'disconnect');
-    expect(lastBody(t.bodies)['auto_mode'], 'passive');
+    expect(lastBody(t.bodies)['auto_mode'], 'discovery');
   });
 
   test('the release of an explicit (offline upload) session id carries nothing',

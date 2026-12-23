@@ -753,14 +753,23 @@ class ApiService {
     return mode == 'active' || mode == 'hybrid';
   }
 
+  bool get _driveBlocked =>
+      _admitting ||
+      _configurationPending ||
+      _terminal ||
+      !driveCurrent ||
+      !_deadline.canTransmit(_elapsed(), _sessionId!);
+
+  // At a group boundary the old mode may still be Hybrid or Active. Its
+  // missing slot must hold that mode without blocking the switch to Discovery.
+  bool get canResumeDiscovery =>
+      installation != null && _directAllowed && !_driveBlocked;
+
   bool get listeningOnly =>
       installation != null &&
-      (_admitting ||
-          _configurationPending ||
-          _terminal ||
-          !driveCurrent ||
-          (!_txAllowed && (!_directAllowed || _floodModeRunning)) ||
-          !_deadline.canTransmit(_elapsed(), _sessionId!));
+      (_driveBlocked ||
+          (!_txAllowed && (!_directAllowed || _floodModeRunning)));
+
   bool get tagsAvailable =>
       _txAllowed &&
       _tagsOffered &&
@@ -2039,7 +2048,7 @@ class ApiService {
   }
 
   /// Check if session is still valid by sending a heartbeat
-  /// Use this before starting any wardrive action (Send Ping, Active Mode, Passive Mode)
+  /// Use this before starting any wardrive action (Send Ping, Active Mode, Discovery Mode)
   /// Returns (isValid, errorReason, errorMessage)
   Future<({bool isValid, String? reason, String? message})> checkSessionValid({
     double? lat,
@@ -2585,7 +2594,7 @@ class ApiService {
       onSessionIdChanged;
 
   /// The auto mode running right now, as the server's enum (`active`,
-  /// `hybrid`, `passive`, `trace`, `none`). Wired by the provider to
+  /// `hybrid`, `discovery`, `trace`, `none`). Wired by the provider to
   /// `wireAutoMode`. Read at the moment of each batch post, heartbeat and
   /// release so the server can credit the seconds since the previous call to
   /// the mode that call reported. Null means the field is not sent (older

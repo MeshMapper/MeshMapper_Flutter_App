@@ -284,15 +284,12 @@ void main() {
           'Flood unavailable');
     });
 
-    test('a full zone still shows manual sends and their cooldown', () {
-      expect(portraitSendPingLabel(facts(txNotAllowed: true)), 'Send Ping');
+    test('no session slot blocks manual sends as well as automatic floods', () {
+      expect(portraitSendPingLabel(facts(txNotAllowed: true)),
+          'Flood unavailable');
       expect(
           portraitSendPingLabel(facts(txNotAllowed: true, isPingSending: true)),
-          'Sending...');
-      expect(
-          portraitSendPingLabel(
-              facts(txNotAllowed: true, manualCooldownActive: true)),
-          'Cooldown 9s');
+          'Flood unavailable');
     });
 
     test('an auto TX mode greys it to the resting word', () {
@@ -325,11 +322,11 @@ void main() {
           portraitActiveModeLabel(facts(hybridEnabled: true)), 'Hybrid Mode');
     });
 
-    test('offline and full-zone both read as Auto flood unavailable', () {
+    test('offline and full-zone both read as Flood unavailable', () {
       expect(portraitActiveModeLabel(facts(txBlockedByOffline: true)),
-          'Auto flood unavailable');
+          'Flood unavailable');
       expect(portraitActiveModeLabel(facts(txNotAllowed: true)),
-          'Auto flood unavailable');
+          'Flood unavailable');
     });
 
     test('stopping, with and without a window to wait out', () {

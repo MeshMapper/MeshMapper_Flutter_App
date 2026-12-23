@@ -8,13 +8,16 @@ void main() {
   test('each mode has its wire word', () {
     expect(AutoMode.active.wireName, 'active');
     expect(AutoMode.hybrid.wireName, 'hybrid');
-    expect(AutoMode.passive.wireName, 'passive');
+    expect(AutoMode.passive.name, 'passive',
+        reason: 'stored mode and watch commands');
+    expect(AutoMode.passive.displayName, 'Discovery');
+    expect(AutoMode.passive.wireName, 'discovery');
     expect(AutoMode.targeted.wireName, 'trace');
   });
 
   test('the wire words are the server enum and nothing else', () {
     final words = AutoMode.values.map((m) => m.wireName).toSet();
-    expect(words, {'active', 'hybrid', 'passive', 'trace'});
+    expect(words, {'active', 'hybrid', 'discovery', 'trace'});
     expect(words.contains('targeted'), isFalse);
   });
 }

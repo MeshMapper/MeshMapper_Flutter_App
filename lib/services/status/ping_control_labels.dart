@@ -216,7 +216,7 @@ StatusDeadline? _manualCooldown(SessionStatus s) =>
 /// windows directly rather than the manual lane's held activity, so they still
 /// appear while the session is stopping, when that lane is held by the stop.
 String portraitSendPingLabel(SessionStatus s, PingRenderFacts f) {
-  if (f.txBlockedByOffline) return 'Flood unavailable';
+  if (f.txBlockedByOffline || f.txNotAllowed) return 'Flood unavailable';
   // An auto TX mode greys Send Ping to its resting word; the window on it then
   // belongs to that mode, not to a manual tap.
   if (f.isTxModeRunning) return 'Send Ping';
@@ -236,7 +236,7 @@ String portraitSendPingLabel(SessionStatus s, PingRenderFacts f) {
 
 /// Active / Hybrid, portrait.
 String portraitActiveModeLabel(SessionStatus s, PingRenderFacts f) {
-  if (f.txBlockedByOffline || f.txNotAllowed) return 'Auto flood unavailable';
+  if (f.txBlockedByOffline || f.txNotAllowed) return 'Flood unavailable';
   final mode = f.hybridEnabled ? 'Hybrid Mode' : 'Active Mode';
   // This button is the stop indicator for its OWN mode, and it counts down
   // whichever window is still closing (the auto echo first, then a discovery

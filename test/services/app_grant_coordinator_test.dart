@@ -3401,12 +3401,19 @@ void main() {
     api.currentAutoMode = () => 'hybrid';
     expect(api.listeningOnly, true,
         reason: 'a running flood mode lost its slot');
+    expect(api.canResumeDiscovery, true,
+        reason: 'a group handoff can switch the blocked mode to Discovery');
+    expect(api.permit(radio).allowed(), false);
+    api.currentAutoMode = () => 'discovery';
+    expect(api.listeningOnly, false);
+    expect(api.permit(radio, action: RadioAction.direct).allowed(), true);
     api.currentAutoMode = () => 'trace';
     expect(api.listeningOnly, false);
     final trace = api.permit(radio, action: RadioAction.direct);
     expect(trace.allowed(), true);
     ms = 300000;
     expect(trace.allowed(), false);
+    expect(api.canResumeDiscovery, false, reason: 'expired drive');
     expect(api.listeningOnly, true);
   });
 

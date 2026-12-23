@@ -22,7 +22,7 @@ void main() {
       expect(item.toApiJson()['auto_mode'], 'active');
     });
 
-    test('RX carries the stamp', () {
+    test('an older saved RX keeps its original stamp for replay', () {
       final item = ApiQueueItem.fromRx(
         latitude: 45.0,
         longitude: -75.0,
@@ -57,10 +57,10 @@ void main() {
         longitude: -75.0,
         timestamp: _ts,
         externalAntenna: false,
-        autoMode: 'passive',
+        autoMode: 'discovery',
       );
       expect(item.toApiJson()['repeater_id'], 'None');
-      expect(item.toApiJson()['auto_mode'], 'passive');
+      expect(item.toApiJson()['auto_mode'], 'discovery');
     });
 
     test('TRACE carries the stamp', () {

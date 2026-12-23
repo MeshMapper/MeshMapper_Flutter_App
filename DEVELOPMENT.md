@@ -732,7 +732,7 @@ Discovery pings use the MeshCore control data protocol to directly query nearby 
 Four auto-ping modes are available after connecting:
 
 - **Active Mode**: Sends TX pings at user-configured interval (15s, 30s, or 60s). Each ping broadcasts a group channel message containing GPS location and radio power to `#wardriving`, then listens 5s for repeater echoes via `TxTracker`.
-- **Discovery Mode**: Sends direct discovery requests every 30s. Responses are tracked via `DiscTracker`. The stored mode, API value and watch command remain `passive`.
+- **Discovery Mode**: Sends direct discovery requests every 30s. Responses are tracked via `DiscTracker`. The app sends `auto_mode=discovery`. The local mode and watch command remain `passive`. The server accepts both spellings, including older saved uploads.
 - **Hybrid Mode**: Alternates between discovery and TX pings at the user-configured interval. Discovery, TX, Discovery, TX...
 - **Trace Mode**: Sends zero-hop trace path (CMD_SEND_TRACE_PATH, 0x24) to a specific repeater by ID at user-configured interval. Listens 7s for trace response (PUSH_CODE_TRACE_DATA, 0x89) via `TraceTracker`. Only successful traces are posted to API; failures are logged locally and shown as red markers on noise floor graph.
 
@@ -969,7 +969,7 @@ untouched. On by default with a 14 day window.
 - **Credit**: a deferred ping never posts a coverage row, so smart pinging used to cost the
   user a leaderboard point on every mapped road. The app now reports three things it already
   knows and keeps no tally or score. (1) The running auto mode,
-  as `auto_mode` (`active`, `hybrid`, `passive`, `trace`, `none`) on the batch post, the
+  as `auto_mode` (`active`, `hybrid`, `discovery`, `trace`, `none`) on the batch post, the
   heartbeat and the `/auth` release, read at the moment of each call through
   `ApiService.currentAutoMode`, wired to `AppStateProvider.wireAutoMode` (a pure read of the
   enabled flag and `AutoMode.wireName`; `none` when nothing is running, and NOT gated on the

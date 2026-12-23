@@ -76,7 +76,7 @@ class ApiQueueItem extends HiveObject {
   final double? altitude;
 
   /// The auto mode running when this item was queued, as the server's enum:
-  /// `active`, `hybrid`, `passive`, `trace`, or `none` for a manual ping or
+  /// `active`, `hybrid`, `discovery`, `trace`, or `none` for a manual ping or
   /// an RX row heard while connected with no mode running. Null only when the
   /// queue has no mode getter wired, which the server reads as unknown. An
   /// analytics stamp: the server copies it to the coverage row.

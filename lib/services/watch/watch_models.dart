@@ -383,7 +383,7 @@ WatchRequestedStartModeResolution resolveWatchRequestedStartMode({
     return (mode: null, refusal: 'Not connected');
   }
   if (mode == WatchStartMode.hybrid && !txAllowed) {
-    return (mode: null, refusal: 'Auto flood unavailable');
+    return (mode: null, refusal: 'Flood unavailable');
   }
   return (mode: mode, refusal: null);
 }
