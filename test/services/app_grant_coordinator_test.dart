@@ -5765,7 +5765,7 @@ void main() {
       await tester.runAsync(() => pumpEventQueue());
       await tester.pumpAndSettle();
       expect(browser.single.origin, ServerConfig.portalUrl);
-      expect(find.text('Allow personal uploads?'), findsNothing);
+      expect(find.text('Request personal uploads?'), findsNothing);
       if (signedIn) {
         expect(starts, hasLength(1));
         await tester.runAsync(() => callback());
@@ -5778,7 +5778,7 @@ void main() {
       }
       await tester.pumpAndSettle();
       expect(browser, hasLength(1));
-      expect(find.text('Allow personal uploads?'), findsNothing);
+      expect(find.text('Request personal uploads?'), findsNothing);
       if (signedIn) {
         expect(find.text('Back to Connect'), findsOneWidget);
         expect(find.text('Personal uploads approved'), findsOneWidget);
@@ -8626,7 +8626,9 @@ void main() {
     await tester.ensureVisible(request);
     await tester.tap(request);
     await tester.pumpAndSettle();
-    expect(find.text('Allow personal uploads?'), findsOneWidget);
+    expect(find.text('Request personal uploads?'), findsOneWidget);
+    expect(find.textContaining('Signed in as @first'), findsOneWidget);
+    expect(find.textContaining('You can remove access at any time'), findsOneWidget);
     expect(find.text('Continue in browser'), findsOneWidget);
     // Nothing is asked of the server until the driver confirms.
     expect(starts, isEmpty);

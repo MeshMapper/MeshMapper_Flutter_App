@@ -48,8 +48,7 @@ String verificationTitle(AuthStatus status,
 String verificationMessage(AuthStatus status,
         {bool clockOff = false, AndroidKeyRetry? androidKeyRetry}) =>
     switch (status) {
-      AuthStatus.approvalPending =>
-        'Your upload request is waiting for review.',
+      AuthStatus.approvalPending => 'Your request is waiting for review.',
       AuthStatus.signInRequired =>
         'Sign in again with the same account to keep your approval.',
       AuthStatus.consentWithdrawn =>

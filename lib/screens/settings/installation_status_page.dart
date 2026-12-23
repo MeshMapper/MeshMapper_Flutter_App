@@ -235,8 +235,9 @@ class _InstallationStatusPageState extends State<InstallationStatusPage> {
               ? 'Resume personal uploads?'
               : rotating
                   ? 'Replace this installation key?'
-                  : 'Allow personal uploads?';
+                  : 'Request personal uploads?';
       final account = user == null ? 'your signed-in account' : '@$user';
+      final signedIn = user == null ? '' : 'Signed in as @$user\n\n';
       final explanation = replace
           ? '$account will replace ${name == null ? "the previous upload account" : "@$name"}. '
               'Returning to the previous account will require a new approval. '
@@ -246,9 +247,10 @@ class _InstallationStatusPageState extends State<InstallationStatusPage> {
               : rotating
                   ? 'This phone will stop using its current key. '
                       'Confirm the same account in your browser to keep your upload approval.'
-                  : 'You are asking to submit your own drives using $account. '
-                      'This privately associates your account with this installation. '
-                      'You can withdraw permission in the portal under Connected apps.';
+                  : '$signedIn'
+                      'Allow this phone to upload your drives using your MeshMapper account.\n\n'
+                      'Your account will be privately linked to this installation. '
+                      'You can remove access at any time in the MeshMapper Portal.';
       final confirmed = await showDialog<bool>(
           context: context,
           builder: (dialog) => AlertDialog(

@@ -13,6 +13,12 @@ void main() {
   const blocked =
       GrantFailure(AuthStatus.installRevoked, requestId: 'private-request-id');
 
+  test('pending uploads describe review without implying approval', () {
+    expect(verificationTitle(AuthStatus.approvalPending), 'Awaiting approval');
+    expect(verificationMessage(AuthStatus.approvalPending),
+        'Your request is waiting for review.');
+  });
+
   testWidgets('first key failure prioritizes retry and opens help in place',
       (tester) async {
     final key = GlobalKey<NavigatorState>();
