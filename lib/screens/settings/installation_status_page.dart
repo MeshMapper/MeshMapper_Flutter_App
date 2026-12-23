@@ -81,11 +81,12 @@ Future<StartChoice?> showInstallationVerification(
 
 class InstallationStatusPage extends StatefulWidget {
   const InstallationStatusPage(
-      {super.key, this.setup, this.fromConnect = false});
+      {super.key, this.setup, this.fromConnect = false, this.restored = false});
 
   static const title = 'Installation Status';
   final GrantCoordinator? setup;
   final bool fromConnect;
+  final bool restored;
 
   @override
   State<InstallationStatusPage> createState() => _InstallationStatusPageState();
@@ -284,9 +285,10 @@ class _InstallationStatusPageState extends State<InstallationStatusPage> {
 
     void startUploads() {
       if (appState.isPortalLoggedIn) {
-        run(() => access.beginConsent(AuthPurpose.portalConsent));
+        run(() => access.beginConsent(AuthPurpose.portalConsent,
+            fromConnect: widget.fromConnect));
       } else if (access.canCombineSignIn) {
-        run(access.beginUploadSignIn);
+        run(() => access.beginUploadSignIn(fromConnect: widget.fromConnect));
       } else {
         startPortalSignIn(context, appState);
       }
@@ -295,6 +297,7 @@ class _InstallationStatusPageState extends State<InstallationStatusPage> {
     // The explicit setup choice opens one browser visit. Never launch a
     // second one when the account changes or the user cancels.
     if (guided &&
+        !widget.restored &&
         mayChange &&
         showConsent &&
         !_offeredConsent &&

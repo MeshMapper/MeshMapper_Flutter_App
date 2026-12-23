@@ -21,6 +21,7 @@ import 'home_screen.dart';
 import 'log_screen.dart';
 import 'connection_screen.dart';
 import 'settings_screen.dart';
+import 'settings/installation_status_page.dart';
 import 'settings/wardriving_settings_page.dart';
 import 'graph_screen.dart';
 import 'onboarding/onboarding_prompt_gate.dart';
@@ -409,6 +410,8 @@ class _MainScaffoldState extends State<MainScaffold> {
       'timeout' ||
       'network' =>
         'Could not reach MyMeshMapper. Check your connection',
+      'upload_request_invalid' =>
+        'Couldn’t confirm this request. Sign in again to start a new one.',
       'code_invalid' => 'That sign-in link was already used. Please try again',
       _ => 'Sign-in did not finish. Please try again',
     };
@@ -468,6 +471,34 @@ class _MainScaffoldState extends State<MainScaffold> {
     );
     final onboardingPresentationReserved =
         _onboardingGuidePresenter.coordinator.isReserved;
+
+    // Android or iOS can reclaim the app while the portal is open.
+    // Restore the result over the originating tab, without starting a
+    // second browser visit or resuming a radio connection.
+    final access = appState.grants;
+    if (access != null &&
+        access.hasUploadReturn &&
+        _startupPromptsSettled &&
+        !onboardingModalLaneReserved &&
+        !onboardingPresentationReserved &&
+        !_onboardingGuideOpen &&
+        ModalRoute.isCurrentOf(context) == true) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            appState.grants != access ||
+            ModalRoute.isCurrentOf(context) != true) {
+          return;
+        }
+        final fromConnect = access.takeUploadReturn();
+        if (fromConnect == null) return;
+        _selectTab(fromConnect ? 3 : 4);
+        Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (_) => InstallationStatusPage(
+                setup: fromConnect ? access : null,
+                fromConnect: fromConnect,
+                restored: true)));
+      });
+    }
 
     // Listen for map navigation requests from log screen
     if (appState.requestMapTabSwitch && _selectedIndex != 0) {

@@ -383,6 +383,7 @@ class PortalAccountService {
   Future<void> Function()? onUploadSignOut;
   Future<bool> Function(String state, String? code)? onUploadCallback;
   Future<void> Function(PendingUpload, String, String, String)? onInitialUpload;
+  void Function(PendingUpload)? onRejectedUpload;
 
   /// Use a one-way binding to detect a logout even after a process restart.
   String? get uploadSession =>
@@ -914,7 +915,12 @@ class PortalAccountService {
     if (!response.ok) {
       _warn('token exchange failed (status=${response.status}, '
           'error=${response.error ?? 'none'})');
-      onSignInComplete?.call(false, response.error ?? 'network');
+      if (upload != null && response.status == 400 && response.error == 'code_invalid') {
+        onRejectedUpload?.call(upload);
+        onSignInComplete?.call(false, 'upload_request_invalid');
+      } else {
+        onSignInComplete?.call(false, response.error ?? 'network');
+      }
       return;
     }
 

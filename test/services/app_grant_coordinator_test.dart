@@ -114,6 +114,7 @@ void main() {
   late String approval;
   http.Response? challengeReply;
   http.Response? consentReply;
+  bool rejectUploadCode = false;
   bool appleOffline = false;
   bool interruptFinal = false;
   // What the platform peer answers when asked for attestation: a refusal
@@ -159,6 +160,7 @@ void main() {
           expect(fields['upload_challenge'],
               isNot(browser.last.queryParameters['code_challenge']));
           expect(request.headers.containsKey('authorization'), isFalse);
+          if (rejectUploadCode) return reply({'error': 'code_invalid'}, 400);
           return reply({
             'ok': true,
             'token': b(23, 32),
@@ -310,6 +312,7 @@ void main() {
     methods.clear();
     challengeReply = null;
     consentReply = null;
+    rejectUploadCode = false;
     appleOffline = false;
     interruptFinal = false;
     attestRefusal = null;
@@ -5628,16 +5631,16 @@ void main() {
     attestDetails = {'generationFailed': true, 'keystore': 16, 'retry': 1};
     await expectLater(require(), failed);
     await expectLater(coordinator.verifyAgain(), failed);
-    await coordinator.beginUploadSignIn();
+    await coordinator.beginUploadSignIn(fromConnect: true);
     final state = browser.single.queryParameters['state'];
     return Uri.parse('${PortalApi.redirectUri}?code=combined&state=$state');
   }
 
-  for (final pending in [false, true]) {
-    test('single visit after Android key failures (pending: $pending)', () async {
+  for (final (cold, pending) in [(false, false), (true, true), (true, false)]) {
+    test('single visit after Android key failures (cold: $cold, pending: $pending)', () async {
       final uri = await startCombined();
       final saved = tokens.pending!;
-      if (pending) {
+      if (cold) {
         // Recreate the service with only the persisted sign-in after process loss.
         tokens.pending = PendingPkce.fromJson(jsonDecode(jsonEncode(saved.toJson())));
         portal.dispose();
@@ -5648,11 +5651,15 @@ void main() {
         });
         await restart();
         await portal.init();
+      }
+      if (pending) {
         respond = (_) =>
             reply({'reason': 'approval_pending', 'request_id': approval}, 202);
       }
       await portal.handleAuthCallback(uri);
       await portal.handleAuthCallback(uri);
+      expect(coordinator.takeUploadReturn(), cold ? true : null);
+      expect(coordinator.takeUploadReturn(), isNull);
       expect(portal.isSignedIn, isTrue);
       expect(tokens.pending, isNull);
       expect(browser, hasLength(1));
@@ -5664,6 +5671,50 @@ void main() {
       expect(coordinator.status, pending ? AuthStatus.approvalPending : null);
     });
   }
+
+  test('a rejected upload exchange needs a new key and explicit sign-in',
+      () async {
+    final uri = await startCombined();
+    final first = tokens.pending!.upload!;
+    rejectUploadCode = true;
+    await portal.handleAuthCallback(uri);
+    expect(browser, hasLength(1));
+    expect(portal.isSignedIn, isFalse);
+    expect(coordinator.hasMappingGrant, isFalse);
+    expect(coordinator.takeUploadReturn(), isNull);
+
+    rejectUploadCode = false;
+    await coordinator.beginUploadSignIn(fromConnect: true);
+    final second = tokens.pending!.upload!;
+    expect(second.alias, isNot(first.alias));
+    expect(second.thumbprint, isNot(first.thumbprint));
+    expect(browser, hasLength(2));
+    final state = browser.last.queryParameters['state'];
+    await portal.handleAuthCallback(
+        Uri.parse('${PortalApi.redirectUri}?code=second&state=$state'));
+    expect(coordinator.hasMappingGrant, isTrue);
+    expect(coordinator.takeUploadReturn(), isNull);
+  });
+
+  test('restored signed-in consent returns to Settings just once', () async {
+    await unsupported();
+    await coordinator.beginConsent(AuthPurpose.portalConsent);
+    await restart();
+    await callback();
+    expect(coordinator.hasMappingGrant, isTrue);
+    expect(coordinator.takeUploadReturn(), isFalse);
+    expect(coordinator.takeUploadReturn(), isNull);
+    expect(browser, hasLength(1));
+  });
+
+  test('restored consent cancellation does not reopen a setup screen', () async {
+    await unsupported();
+    await coordinator.beginConsent(AuthPurpose.portalConsent, fromConnect: true);
+    await restart();
+    await callback(cancel: true);
+    expect(coordinator.takeUploadReturn(), isNull);
+    expect(browser, hasLength(1));
+  });
 
   test('combined callback cannot replace a subsequently verified installation',
       () async {

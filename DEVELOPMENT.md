@@ -1732,7 +1732,12 @@ usual portal sign-in URL. The token exchange returns one-time consent details
 after an explicit combined decision. The phone checks the originating installation
 and signs the usual enrollment request. A signed-in phone uses the existing
 upload consent page. Cancellation leaves the manual controls available.
-Approval offers a way back to Connect and never starts a connection automatically.
+The phone keeps the originating tab with the pending consent. When the OS
+reclaims the app during the browser visit, a validated return opens the result
+once over Connect or Settings. It never automatically reopens the browser or
+starts a connection. If the combined exchange returns `code_invalid`, discard
+the prepared key reference so the next explicit sign-in proposes a fresh key.
+Never replace a registered key as part of this retry.
 
 The checkpoint survives a restart or an expired challenge. An intervening
 different native error clears the first failure. The local `androidKeyFailed`

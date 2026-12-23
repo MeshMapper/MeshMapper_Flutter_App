@@ -69,6 +69,8 @@ class GrantCoordinator extends ChangeNotifier {
     portal.onUploadSignOut = signOutUpload;
     portal.onUploadCallback = _callback;
     portal.onInitialUpload = _initialUpload;
+    portal.onRejectedUpload = _rejectedUpload;
+    _restoredConsent = awaitingConsent;
     final ref = _journal['portalFallback'];
     if (platform == AuthPlatform.android &&
         ref is String &&
@@ -796,7 +798,22 @@ class GrantCoordinator extends ChangeNotifier {
   // plain key. An intervening automatic verification changes the source alias.
   ({String? source, String alias})? _preparedUpload;
 
-  Future<void> beginUploadSignIn() => _exclusive((epoch) async {
+  late bool _restoredConsent;
+  bool? _uploadReturn;
+
+  // Only a validated browser return can request a result page. A running
+  // app already has one on its navigation stack.
+  bool get hasUploadReturn => current && !busy && _uploadReturn != null;
+
+  bool? takeUploadReturn() {
+    if (!hasUploadReturn) return null;
+    final fromConnect = _uploadReturn;
+    _uploadReturn = null;
+    return fromConnect;
+  }
+
+  Future<void> beginUploadSignIn({bool fromConnect = false}) =>
+      _exclusive((epoch) async {
         _backoff();
         if (!canCombineSignIn || portal.isSignedIn) throw invalidProof;
         final source = _state?.requestKeyAlias;
@@ -810,9 +827,17 @@ class GrantCoordinator extends ChangeNotifier {
         if (portal.isSignedIn) throw invalidProof;
         _preparedUpload = (source: source, alias: alias);
         final upload = PendingUpload(
-            PendingPkce.upload(_now()), alias, key.jwk.thumbprint, source);
+            PendingPkce.upload(_now(), fromConnect: fromConnect),
+            alias, key.jwk.thumbprint, source);
         if (!await portal.beginSignIn(upload: upload)) throw unavailable;
       });
+
+  void _rejectedUpload(PendingUpload upload) {
+    // An invalid code can also mean the proposed key is already registered.
+    // Never retry that key or replace an enrolled key. The driver must start
+    // a fresh browser request.
+    if (_preparedUpload?.alias == upload.alias) _preparedUpload = null;
+  }
 
   Future<void> _initialUpload(
           PendingUpload upload, String consent, String proposal, String code) =>
@@ -833,12 +858,14 @@ class GrantCoordinator extends ChangeNotifier {
             portal.uploadSession != session) {
           throw invalidProof;
         }
+        final restored = _preparedUpload == null;
         _preparedUpload = null;
         final base = _personalBase(upload.alias);
         final op =
             _operation(AuthPurpose.portalConsent, {'consent_id': consent});
         await _saveConsent(epoch, base, op, upload.pair, session, proposal,
             code: code);
+        if (restored) _uploadReturn = upload.pair.fromConnect;
         _grant = null;
         notifyListeners();
         await _run(epoch);
@@ -866,7 +893,7 @@ class GrantCoordinator extends ChangeNotifier {
   /// Only a user action can open a consent request. The management bearer
   /// and authorization code travel to different endpoints.
   Future<void> beginConsent(AuthPurpose purpose,
-          {bool confirmedReplacement = false}) =>
+          {bool confirmedReplacement = false, bool fromConnect = false}) =>
       _exclusive((epoch) async {
         _backoff();
         final session = portal.uploadSession;
@@ -911,7 +938,7 @@ class GrantCoordinator extends ChangeNotifier {
                 ? 'request_id'
                 : 'approval_id'): (base.approvalId ?? base.requestId)!,
         };
-        final pair = PendingPkce.upload(_now());
+        final pair = PendingPkce.upload(_now(), fromConnect: fromConnect);
         if (portal.uploadSession != session) throw unavailable;
         final started = await portal.startUploadConsent({
           'purpose': purpose.wire,
@@ -933,6 +960,7 @@ class GrantCoordinator extends ChangeNotifier {
         });
         await _saveConsent(epoch, base, op, pair, session, started.proposal,
             proposed: proposed);
+        _restoredConsent = false;
         if (!await portal.openUploadConsent(pair.state)) {
           await _cancel(epoch);
           throw unavailable;
@@ -961,12 +989,14 @@ class GrantCoordinator extends ChangeNotifier {
       }
       _grant = null;
       await _patch(epoch, {'code': code, 'codeUntil': _seconds + 300});
+      if (_restoredConsent) _uploadReturn = pair.fromConnect;
       await _run(epoch);
       return true;
     });
   }
 
   Future<void> signOutUpload() async {
+    _uploadReturn = null;
     if (!personal && !_personalExchange) return;
     _epoch++;
     _grant = null;
@@ -1090,6 +1120,7 @@ class GrantCoordinator extends ChangeNotifier {
     if (portal.onUploadSignOut == signOutUpload) portal.onUploadSignOut = null;
     if (portal.onUploadCallback == _callback) portal.onUploadCallback = null;
     if (portal.onInitialUpload == _initialUpload) portal.onInitialUpload = null;
+    if (portal.onRejectedUpload == _rejectedUpload) portal.onRejectedUpload = null;
     _client.close();
     super.dispose();
   }

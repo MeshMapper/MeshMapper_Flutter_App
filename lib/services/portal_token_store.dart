@@ -71,17 +71,22 @@ class PendingPkce {
   final String state;
   final DateTime createdAt;
   final PendingUpload? upload;
+  // Local navigation only. Never include this in the portal request.
+  final bool fromConnect;
 
   const PendingPkce({
     required this.verifier,
     required this.state,
     required this.createdAt,
     this.upload,
+    this.fromConnect = false,
   });
 
   /// Consent has its own state, verifier and ten-minute browser window.
   /// The installation transaction persists this pair alongside the key.
-  factory PendingPkce.upload(DateTime now) => PendingPkce(
+  factory PendingPkce.upload(DateTime now, {bool fromConnect = false}) =>
+      PendingPkce(
+        fromConnect: fromConnect,
         verifier: PkcePair.generate().verifier,
         state: PkcePair.generate().verifier,
         createdAt: now,
@@ -100,6 +105,7 @@ class PendingPkce {
         'state': state,
         'created_at': createdAt.millisecondsSinceEpoch,
         if (upload != null) 'upload': upload!.toJson(),
+        if (fromConnect) 'from_connect': true,
       };
 
   /// Returns null for anything unusable — a partially written or corrupted
@@ -115,6 +121,7 @@ class PendingPkce {
     if (json.containsKey('upload') && upload == null) return null;
     return PendingPkce(
       upload: upload,
+      fromConnect: json['from_connect'] == true,
       verifier: verifier,
       state: state,
       createdAt: DateTime.fromMillisecondsSinceEpoch(createdAt),
