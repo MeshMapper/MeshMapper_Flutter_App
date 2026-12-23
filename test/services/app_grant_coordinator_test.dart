@@ -1049,7 +1049,7 @@ void main() {
           return http.Response(
               jsonEncode({
                 'success': true,
-                'grp_data_tx': true,
+                'grp_data_app_id': 0x01D0,
                 'tx_allowed': true,
                 'expires_at': now + 300,
                 if (route == 'auth') ...{
@@ -1126,7 +1126,7 @@ void main() {
       return http.Response(
           jsonEncode({
             'success': true,
-            'grp_data_tx': true,
+            'grp_data_app_id': 0x01D0,
             'tx_allowed': true,
             'expires_at': now + 300,
             'rejected': rejected,
@@ -1195,7 +1195,7 @@ void main() {
           return http.Response(
               jsonEncode({
                 'success': true,
-                'grp_data_tx': true,
+                'grp_data_app_id': 0x01D0,
                 'tx_allowed': true,
                 'expires_at': time + 300,
                 'rejected': 0,
@@ -1296,7 +1296,7 @@ void main() {
           return http.Response(
               jsonEncode({
                 'success': true,
-                'grp_data_tx': true,
+                'grp_data_app_id': 0x01D0,
                 'tx_allowed': true,
                 'expires_at': time + 300,
                 'rejected': 0,
@@ -1392,7 +1392,7 @@ void main() {
       if (leg == 'auth') {
         return reply({
           'success': true,
-          'grp_data_tx': true,
+          'grp_data_app_id': 0x01D0,
           'tx_allowed': true,
           'rx_allowed': true,
           'expires_at': time + 300,
@@ -1452,7 +1452,7 @@ void main() {
       return reply({
         'success': true,
         'expires_at': time + 300,
-        'grp_data_tx': true,
+        'grp_data_app_id': 0x01D0,
         'tx_allowed': true,
         'rejected': 0
       });
@@ -1487,7 +1487,7 @@ void main() {
             'success': true,
             'rejected': 0,
             'expires_at': time + 300,
-            'grp_data_tx': true,
+            'grp_data_app_id': 0x01D0,
             'tx_allowed': true
           });
         });
@@ -1518,7 +1518,7 @@ void main() {
               'success': true,
               'rejected': 0,
               'expires_at': time + 300,
-              'grp_data_tx': true,
+              'grp_data_app_id': 0x01D0,
               'tx_allowed': true
             });
           });
@@ -1566,7 +1566,7 @@ void main() {
         'success': true,
         'rejected': 0,
         'expires_at': time + 300,
-        'grp_data_tx': true,
+        'grp_data_app_id': 0x01D0,
         'tx_allowed': true
       });
     });
@@ -1638,7 +1638,7 @@ void main() {
         'rejected': rejected,
         if (rejected > 0) 'rejected_reason': 'wire_tag_mismatch',
         'expires_at': time + 300,
-        'grp_data_tx': true,
+        'grp_data_app_id': 0x01D0,
         'tx_allowed': true
       };
 
@@ -2112,7 +2112,7 @@ void main() {
       if (body['session_id'] != first) return recorded;
       return reply({
         ...jsonDecode(recorded.body) as Map,
-        'grp_data_tx': true,
+        'grp_data_app_id': 0x01D0,
         'tx_allowed': true,
         'expires_at': time + 9000,
         ...block(1985)
@@ -2914,7 +2914,7 @@ void main() {
           return reply({
             'success': true,
             'expires_at': time + 300,
-            'grp_data_tx': true,
+            'grp_data_app_id': 0x01D0,
             'tx_allowed': true,
             'rejected': 0
           });
@@ -3272,7 +3272,7 @@ void main() {
           jsonEncode({
             'success': true,
             if (leg == 'wardrive') 'rejected': 0,
-            'grp_data_tx': true,
+            'grp_data_app_id': 0x01D0,
             'tx_allowed': true,
             'expires_at': time + 300,
             if (leg == 'auth') ...{
@@ -3366,7 +3366,7 @@ void main() {
             'zone': {'code': 'ZZZ'},
             'rx_allowed': true,
             'direct_allowed': true,
-            'grp_data_tx': true,
+            'grp_data_app_id': 0x01D0,
             'tx_allowed': flood,
             // An obsolete exemption must never authorize a send.
             'manual_allowed': true,
@@ -3451,32 +3451,104 @@ void main() {
     expect(api.listeningOnly, true);
   });
 
-  test('live admission requires in-zone support on this server revision',
+  test('a fresh server ID replaces the radio format without changing Flood',
+      () async {
+    const id = 'ZZZ-20261217-0004';
+    final radio = 'ef' * 32;
+    var ms = 0;
+    Object? appId = 0x01D0;
+    var replay = false;
+    final api = _MappingApi(
+        installation: MappingAuthorization(() => coordinator,
+            send: (_, leg, body, __) async {
+          final now = time + ms ~/ 1000;
+          return http.Response(
+              jsonEncode({
+                'success': true,
+                'session_id': id,
+                'zone': {'code': 'ZZZ'},
+                'rx_allowed': true,
+                'direct_allowed': true,
+                'tx_allowed': true,
+                if (appId != null) 'grp_data_app_id': appId,
+                if (replay) 'replayed': true,
+                'expires_at': now + 300,
+                if (leg == 'auth') ...block(1),
+              }),
+              200,
+              headers: {
+                'date': HttpDate.format(DateTime.fromMillisecondsSinceEpoch(
+                    now * 1000,
+                    isUtc: true))
+              });
+        }),
+        elapsed: () => ms,
+        reservations:
+            TagReservations(load: (_) async => null, save: (_, __) async {}));
+    addTearDown(api.dispose);
+    addTearDown(ServerConfig.resetForTest);
+    Future<void> admit() async {
+      ms += 1000;
+      await api.requestAuth(
+          reason: 'connect', publicKey: radio, lat: 0, lon: 0);
+    }
+
+    Future<void> refresh() async {
+      ms += 1000;
+      await api.sendHeartbeat(lat: 0, lon: 0);
+    }
+
+    await admit();
+    expect(api.mappingCodec?.appId, 0x01D0);
+    final pending = api.permit(radio);
+    final direct = api.permit(radio, action: RadioAction.direct);
+    expect(pending.allowed(), true);
+    appId = 0x0123;
+    replay = true;
+    await refresh();
+    expect(pending.allowed(), true);
+    expect(api.mappingCodec?.appId, 0x01D0);
+    replay = false;
+    await refresh();
+    expect(pending.allowed(), false);
+    expect(direct.allowed(), true);
+    expect(api.mappingCodec?.appId, 0x0123);
+    expect(api.permit(radio).allowed(), true);
+    appId = 0xff4d;
+    await refresh();
+    expect(api.mappingCodec, isNull);
+    expect(api.permit(radio).allowed(), false);
+    appId = null;
+    await admit();
+    expect(api.txAllowed, false);
+    appId = 0x0200;
+    await admit();
+    expect(api.mappingCodec?.appId, 0x0200);
+    final last = api.permit(radio);
+    expect(last.allowed(), true);
+    expect(ServerConfig.isDev, true);
+    ServerConfig.useLive();
+    expect(last.allowed(), false);
+    expect(api.receiveCodec, isNull);
+    expect(api.mappingCodec, isNull);
+    ServerConfig.useDev();
+    expect(api.mappingCodec, isNull);
+  });
+
+  test('live admission needs no mapping preflight or extra permission flag',
       () async {
     final radio = 'fe' * 32;
-    var supported = false;
-    Object? dataType;
-    var checks = 0;
     final bodies = <Map>[];
     final api = ApiService(
         mappingCapable: () => false,
         client: MockClient((request) async {
-          if (request.url.path.endsWith('/status')) {
-            checks++;
-            return reply({
-              'success': true,
-              'in_zone': true,
-              if (supported) 'grp_data_v1_supported': true,
-              if (dataType != null) 'grp_data_app_id': dataType,
-            });
-          }
           bodies.add(jsonDecode(request.body) as Map);
           return reply({
             'success': true,
             'session_id': 'ZZZ-20261217-0003',
+            'grp_data_app_id': 0x01D0,
             'tx_allowed': false,
             'rx_allowed': true,
-            'grp_data_tx': false
           });
         }));
     addTearDown(api.dispose);
@@ -3491,22 +3563,14 @@ void main() {
     }
 
     await connect();
-    expect(bodies, isEmpty);
-    expect(api.hasSession, false);
-    supported = true;
-    for (final mismatch in [null, 0xFF4D, '464', 464.0]) {
-      dataType = mismatch;
-      await connect();
-      expect(bodies, isEmpty);
-      expect(api.mappingSupported, false);
-    }
-    dataType = 0x01D0;
-    await connect();
     expect(bodies.single['ping_transport'], 'grp_data_v1');
     expect(bodies.single['rx_only'], true);
     expect(bodies.single.containsKey('tag_format'), false);
     expect(api.txAllowed, false);
+    expect(api.receiveCodec?.appId, 0x01D0);
     await api.requestAuth(reason: 'disconnect', publicKey: radio);
+    expect(api.mappingCodec, isNull);
+    expect(api.receiveCodec?.appId, 0x01D0);
     await api.requestAuth(
         reason: 'register',
         contactUri: 'fixture',
@@ -3519,21 +3583,17 @@ void main() {
       expect(body.keys, isNot(contains('rx_only')));
       expect(body.keys, isNot(contains('tag_format')));
     }
-    supported = false;
-    ServerConfig.useLive();
-    await connect();
-    expect(checks, 7);
     expect(bodies.length, 3);
   });
 
   test(
-      'rollout withdrawal latches until fresh admission while direct RX survives',
+      'a TX denial invalidates grants until admission while direct RX survives',
       () async {
     final radio = 'fe' * 32;
     var capable = false;
     var ms = 0;
     var replay = false;
-    bool? rollout = false;
+    bool? slot = false;
     var sent = 0;
     Map? record;
     final api = _MappingApi(
@@ -3553,9 +3613,9 @@ void main() {
                 'zone': {'code': 'ZZZ'},
                 'rx_allowed': true,
                 'direct_allowed': true,
-                if (rollout != null) 'grp_data_tx': rollout,
                 if (replay) 'replayed': true,
-                'tx_allowed': true,
+                'grp_data_app_id': 0x01D0,
+                if (slot != null) 'tx_allowed': slot,
                 'expires_at': now + 300,
                 if (leg == 'auth' && capable) ...block(1),
               }),
@@ -3591,7 +3651,7 @@ void main() {
     await api.fallbackRefill();
     expect(sent, 1);
     capable = true;
-    rollout = true;
+    slot = true;
     await admit();
     final held = api.permit(radio);
     expect(held.allowed(), true);
@@ -3599,12 +3659,12 @@ void main() {
     await refresh();
     expect(api.permit(radio).until, held.until);
     replay = false;
-    rollout = null;
+    slot = false;
     await refresh();
     expect(held.allowed(), false);
     expect(api.rxAllowed, true);
     expect(api.permit(radio, action: RadioAction.direct).allowed(), true);
-    rollout = true;
+    slot = true;
     await refresh();
     expect(api.permit(radio).allowed(), false);
     expect(await api.reserveTag(api.sessionId!, capture), isNull);
@@ -3614,7 +3674,7 @@ void main() {
       expect((await api.reserveTag(api.sessionId!, capture))?.counter, i);
       await api.reservations.finish(api.sessionId!, i, null);
     }
-    rollout = false;
+    slot = null;
     await api.fallbackRefill();
     expect(api.permit(radio).allowed(), false);
     expect(api.rxAllowed, true);
@@ -3638,7 +3698,7 @@ void main() {
       return http.Response(
           jsonEncode({
             'success': true,
-            'grp_data_tx': allowed,
+            'grp_data_app_id': 0x01D0,
             'tx_allowed': allowed,
             'expires_at': now + 300,
             if (admission) ...{
@@ -3699,7 +3759,7 @@ void main() {
     refillReply.complete(response(4, allowed: false));
     await refill;
     expect(held.allowed(), false);
-    expect(api.mappingHeld, true);
+    expect(api.txAllowed, false);
     expect(api.permit(radio, action: RadioAction.direct).allowed(), true);
 
     // The denial must not roll back the last applied sequence. A delayed
@@ -3720,7 +3780,7 @@ void main() {
     http.Response accepted(bool tx, int now) => http.Response(
             jsonEncode({
               'success': true,
-              'grp_data_tx': true,
+              'grp_data_app_id': 0x01D0,
               'tx_allowed': tx,
               'rx_allowed': true,
               'expires_at': now + 300,
@@ -3784,7 +3844,7 @@ void main() {
       return http.Response(
           jsonEncode({
             'success': true,
-            'grp_data_tx': true,
+            'grp_data_app_id': 0x01D0,
             'tx_allowed': true,
             'rx_allowed': true,
             'expires_at': now + 300,
@@ -3842,7 +3902,7 @@ void main() {
       return http.Response(
           jsonEncode({
             'success': true,
-            'grp_data_tx': true,
+            'grp_data_app_id': 0x01D0,
             'tx_allowed': true,
             'rx_allowed': true,
             'expires_at': now + 300,
@@ -3946,7 +4006,7 @@ void main() {
                       'success': true,
                       'session_id': 'ZZZ-20261217-0001',
                       'rx_allowed': true,
-                      'grp_data_tx': true,
+                      'grp_data_app_id': 0x01D0,
                       'tx_allowed': false,
                       'expires_at': time + 300,
                       'zone': {'code': 'ZZZ'}
@@ -3992,7 +4052,7 @@ void main() {
               'success': true,
               'session_id': 'ZZZ-20261217-000${++sessions}',
               'rx_allowed': true,
-              'grp_data_tx': true,
+              'grp_data_app_id': 0x01D0,
               'tx_allowed': false,
               'expires_at': time + 300,
               'zone': {'code': 'ZZZ'}
@@ -4007,7 +4067,7 @@ void main() {
           return reply({
             'success': true,
             'expires_at': time + 300,
-            'grp_data_tx': true,
+            'grp_data_app_id': 0x01D0,
             'tx_allowed': false,
             'rejected': 0
           });
@@ -4126,7 +4186,7 @@ void main() {
               'success': true,
               'session_id': 'ZZZ-20261217-0001',
               'rx_allowed': true,
-              'grp_data_tx': true,
+              'grp_data_app_id': 0x01D0,
               'tx_allowed': false,
               'expires_at': time + 300,
               'zone': {'code': 'ZZZ'}
@@ -4175,7 +4235,7 @@ void main() {
         send: (grant, leg, body, op) async {
       final data = <String, dynamic>{
         'success': true,
-        'grp_data_tx': true,
+        'grp_data_app_id': 0x01D0,
         'tx_allowed': allowed,
         'expires_at': server + 300
       };
@@ -4269,7 +4329,7 @@ void main() {
         send: (grant, route, payload, op) async {
       final data = <String, dynamic>{
         'success': true,
-        'grp_data_tx': true,
+        'grp_data_app_id': 0x01D0,
         'tx_allowed': true,
         'expires_at': time + 300,
       };
@@ -4326,7 +4386,7 @@ void main() {
           'success': true,
           'session_id': 'ZZZ-20261217-0001',
           'expires_at': time + 300,
-          'grp_data_tx': true,
+          'grp_data_app_id': 0x01D0,
           'tx_allowed': true,
           'rx_allowed': true,
           'zone': {'code': 'ZZZ'},
@@ -5202,7 +5262,7 @@ void main() {
             'success': true,
             'session_id': 'ZZZ-20261217-0001',
             'zone': {'code': 'ZZZ'},
-            'grp_data_tx': true,
+            'grp_data_app_id': 0x01D0,
             'tx_allowed': true,
             'rx_allowed': true,
             'expires_at': time + 300,
@@ -5742,7 +5802,7 @@ void main() {
           'session_id': 'ZZZ-20261217-0001',
           'zone': {'code': 'ZZZ'},
           'rx_allowed': true,
-          'grp_data_tx': true,
+          'grp_data_app_id': 0x01D0,
           'tx_allowed': true,
           'expires_at': time + 300
         });
@@ -5780,7 +5840,7 @@ void main() {
     expect(api.driveCurrent, false);
     expect(posts, 1);
   });
-  testWidgets('a rollout hold permits silent recording alongside Discovery',
+  testWidgets('a radio restriction permits silent recording alongside Discovery',
       (tester) async {
     final app = (await tester.runAsync(() async {
       final app = await provider(
@@ -5789,10 +5849,10 @@ void main() {
                     'success': true,
                     'session_id': 'ZZZ-20261217-0002',
                     'zone': {'code': 'ZZZ'},
-                    'reason': 'rollout_hold',
+                    'reason': 'rx_only',
                     'rx_allowed': true,
                     'direct_allowed': true,
-                    'grp_data_tx': false,
+                    'grp_data_app_id': 0x01D0,
                     'tx_allowed': false,
                     'expires_at': time + 300
                   }),
@@ -5845,7 +5905,7 @@ void main() {
                     'session_id': 'ZZZ-20261217-0001',
                     'zone': {'code': 'ZZZ'},
                     'rx_allowed': true,
-                    'grp_data_tx': true,
+                    'grp_data_app_id': 0x01D0,
                     'tx_allowed': true,
                     'expires_at': time + 300
                   })));
@@ -5867,7 +5927,7 @@ void main() {
             'zone': {'code': 'ZZZ'},
             'reason': 'zone_full',
             'rx_allowed': true,
-            'grp_data_tx': true,
+            'grp_data_app_id': 0x01D0,
             'tx_allowed': false,
             'expires_at': time + 300
           });
@@ -5937,7 +5997,7 @@ void main() {
               'session_id': 'ZZZ-20261217-0001',
               'zone': {'code': 'ZZZ'},
               'rx_allowed': true,
-              'grp_data_tx': true,
+              'grp_data_app_id': 0x01D0,
               'tx_allowed': false,
               'expires_at': time + 300
             }),
@@ -6025,7 +6085,7 @@ void main() {
           'success': true,
           'session_id': 'ZZZ-20261217-0001',
           'zone': {'code': 'ZZZ'},
-          'grp_data_tx': true,
+          'grp_data_app_id': 0x01D0,
           'tx_allowed': true,
           'rx_allowed': true,
           'expires_at': time + 300,
@@ -6067,7 +6127,7 @@ void main() {
         'success': true,
         'session_id': 'ZZZ-20261217-0001',
         'zone': {'code': 'ZZZ'},
-        'grp_data_tx': true,
+        'grp_data_app_id': 0x01D0,
         'tx_allowed': true,
         'rx_allowed': true,
         'expires_at': time + 300,
@@ -6220,7 +6280,7 @@ void main() {
         return reply({
           'success': true,
           'expires_at': time + 300,
-          'grp_data_tx': true,
+          'grp_data_app_id': 0x01D0,
           'tx_allowed': true,
           'rejected': 0
         });
@@ -6231,7 +6291,7 @@ void main() {
         'session_id':
             'ZZZ-20261217-000${calls.where((call) => call == 'auth').length}',
         'zone': {'code': 'ZZZ'},
-        'grp_data_tx': true,
+        'grp_data_app_id': 0x01D0,
         'tx_allowed': true,
         'rx_allowed': true,
         'expires_at': time + 300,
@@ -6305,7 +6365,7 @@ void main() {
           'success': true,
           'session_id': 'ZZZ-20261217-0001',
           'zone': {'code': 'ZZZ'},
-          'grp_data_tx': true,
+          'grp_data_app_id': 0x01D0,
           'tx_allowed': true,
           'rx_allowed': true,
           'expires_at': time + 300
@@ -6320,20 +6380,6 @@ void main() {
     expect(app.isConnected, false);
   });
 
-  test('an unsupported server keeps the radio available for offline recording',
-      () async {
-    final app =
-        await provider((_, __, ___, ____) async => fail('no live drive'));
-    api.supported = false;
-    expect(await app.authorizeConnection(ServerConfig.revision.value), true);
-    final result = await app.createAuthCallback()();
-    expect(result?['reason'], 'record_offline');
-    expect(app.offlineMode, true);
-    expect(app.acceptConnectionStep(ConnectionStep.connected), true);
-    expect(api.sessionId, isNull);
-    expect(api.zoneChecks, 1);
-  });
-
   test('Go Online applies regional scope and width before allowing TX',
       () async {
     final connection = _RegionalConnection();
@@ -6344,7 +6390,7 @@ void main() {
                   'session_id': 'ZZZ-20261217-0003',
                   'zone': {'code': 'ZZZ'},
                   'rx_allowed': true,
-                  'grp_data_tx': true,
+                  'grp_data_app_id': 0x01D0,
                   'tx_allowed': true,
                   'expires_at': time + 300,
                   'scopes': ['#YOW', '#OTHER'],
@@ -6370,16 +6416,16 @@ void main() {
     expect(app.offlineMode, false);
   });
 
-  test('Go Online checks support before closing an offline recording',
+  test('Go Online checks the zone before closing an offline recording',
       () async {
     final app = await provider(
         (_, __, ___, ____) async => fail('no live drive'),
         connected: true,
         recording: true);
-    api.supported = false;
+    api.inZone = false;
     final result = await app.retryOnlineMode();
     expect(result.success, false);
-    expect(result.error, contains('support'));
+    expect(result.error, isNotEmpty);
     expect(api.zoneChecks, 1);
     expect(app.offlineMode, true);
     expect(api.sessionId, isNull);
@@ -6522,7 +6568,7 @@ void main() {
             'session_id': 'offline-20261217-0001',
             'offline_mode': true,
             'rx_allowed': true,
-            'grp_data_tx': true,
+            'grp_data_app_id': 0x01D0,
             'tx_allowed': false,
             'expires_at': time + 300
           });
@@ -6567,7 +6613,7 @@ void main() {
           'session_id': 'offline-20261217-0001',
           'offline_mode': true,
           'rx_allowed': true,
-          'grp_data_tx': true,
+          'grp_data_app_id': 0x01D0,
           'tx_allowed': false,
           'expires_at': time + 300
         });
@@ -6636,7 +6682,7 @@ void main() {
             'session_id':
                 replaced ? 'offline-20261217-0002' : 'offline-20260617-0001',
             'rx_allowed': true,
-            'grp_data_tx': true,
+            'grp_data_app_id': 0x01D0,
             'tx_allowed': false,
             'expires_at': time + 300
           });
@@ -6823,7 +6869,7 @@ void main() {
           'success': true,
           'offline_mode': true,
           'session_id': 'offline-20261217-0001',
-          'grp_data_tx': true,
+          'grp_data_app_id': 0x01D0,
           'tx_allowed': false,
           'rx_allowed': true,
           'expires_at': time + 300
@@ -6886,7 +6932,7 @@ void main() {
         return reply({
           'success': true,
           'offline_mode': true,
-          'grp_data_tx': true,
+          'grp_data_app_id': 0x01D0,
           'tx_allowed': false,
           'rx_allowed': true,
           'expires_at': time + 300,
@@ -7111,7 +7157,7 @@ void main() {
           'success': true,
           'offline_mode': true,
           'session_id': 'offline-20261217-0001',
-          'grp_data_tx': true,
+          'grp_data_app_id': 0x01D0,
           'tx_allowed': false,
           'rx_allowed': true,
           'expires_at': time + 300
@@ -7186,7 +7232,7 @@ void main() {
           'success': true,
           'offline_mode': true,
           'session_id': 'offline-20261217-000$admissions',
-          'grp_data_tx': true,
+          'grp_data_app_id': 0x01D0,
           'tx_allowed': false,
           'rx_allowed': true,
           'expires_at': time + 300
@@ -7476,7 +7522,7 @@ void main() {
                   'success': true,
                   'offline_mode': true,
                   'session_id': 'offline-20261217-0001',
-                  'grp_data_tx': true,
+                  'grp_data_app_id': 0x01D0,
                   'tx_allowed': false,
                   'rx_allowed': true,
                   'expires_at': time + 300
@@ -7582,7 +7628,7 @@ void main() {
           'offline_mode': true,
           'session_id': 'ZZZ-20261217-0001',
           'rx_allowed': true,
-          'grp_data_tx': true,
+          'grp_data_app_id': 0x01D0,
           'tx_allowed': false,
           'expires_at': time + 300
         }));
@@ -7710,7 +7756,7 @@ void main() {
           'session_id':
               payload['offline_mode'] == true ? 'saved' : 'ZZZ-20261217-0001',
           'zone': {'code': 'ZZZ'},
-          'grp_data_tx': true,
+          'grp_data_app_id': 0x01D0,
           'tx_allowed': true,
           'rx_allowed': true,
           'expires_at': time + 300
@@ -7854,7 +7900,7 @@ void main() {
         'success': true,
         'session_id': 'ZZZ-20261217-0001',
         'zone': {'code': 'ZZZ'},
-        'grp_data_tx': true,
+        'grp_data_app_id': 0x01D0,
         'tx_allowed': true,
         'rx_allowed': true,
         'expires_at': time + 300
@@ -8537,15 +8583,10 @@ class _MappingApi extends ApiService {
       super.client,
       bool Function()? capable})
       : super(mappingCapable: capable ?? (() => true));
-
-  @override
-  bool get mappingSupported => true;
 }
 
 class _SyntheticApi extends _MappingApi {
-  bool supported = true;
-  @override
-  bool get mappingSupported => supported;
+  bool inZone = true;
   int zoneOutages = 0;
   int zoneChecks = 0;
 
@@ -8560,9 +8601,7 @@ class _SyntheticApi extends _MappingApi {
     if (zoneChecks <= zoneOutages) return null;
     return {
       'success': true,
-      'in_zone': true,
-      if (supported) 'grp_data_v1_supported': true,
-      if (supported) 'grp_data_app_id': 0x01D0,
+      'in_zone': inZone,
     };
   }
 
@@ -8655,7 +8694,7 @@ class _BatchPeer {
         'rejected': rejected,
         if (rejected > 0) 'rejected_reason': 'wire_tag_mismatch',
         'expires_at': expires,
-        'grp_data_tx': true,
+        'grp_data_app_id': 0x01D0,
         'tx_allowed': tx,
       };
 

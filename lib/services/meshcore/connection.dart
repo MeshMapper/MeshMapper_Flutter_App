@@ -563,6 +563,7 @@ class MeshCoreConnection {
   Completer<Uint8List>? _defaultScope;
   bool _scopeTimedOut = false;
   void Function()? onMappingUnsupported;
+  MappingCodec? Function()? serverCodec;
 
   @visibleForTesting
   MappingCodec? fixtureCodec;
@@ -818,8 +819,10 @@ class MeshCoreConnection {
 
   String? get mappingHold {
     final info = deviceInfo;
-    if (info == null || info.protocolVersion < 13 || _rawUnsupported) {
-      return 'Passive only. Update your companion to v1.16.0 or later to send mapping pings.';
+    if (info == null ||
+        info.protocolVersion < ProtocolConstants.minimumCompanionCode ||
+        _rawUnsupported) {
+      return 'This companion cannot send raw mapping packets. You can still listen.';
     }
     if (info.clientRepeat == true) {
       return 'Mapping pings are unavailable while client repeat is enabled.';
@@ -834,7 +837,7 @@ class MeshCoreConnection {
   }
 
   MappingCodec? get mappingCodec =>
-      mappingHold == null ? fixtureCodec ?? MappingCodec.active : null;
+      mappingHold == null ? fixtureCodec ?? serverCodec?.call() : null;
 
   void _updateStep(ConnectionStep step) {
     _currentStep = step;
@@ -872,8 +875,15 @@ class MeshCoreConnection {
 
       // Step 3: Device Query
       _updateStep(ConnectionStep.deviceQuery);
-      _deviceInfo = await deviceQuery(
+      final info = await deviceQuery(
           ProtocolConstants.supportedCompanionProtocolVersion);
+      if (info.protocolVersion < ProtocolConstants.minimumCompanionCode) {
+        throw Exception('Update your radio firmware to connect. MeshMapper '
+            'requires companion protocol code ${ProtocolConstants.minimumCompanionCode} '
+            'or later (MeshCore v1.16.0 or equivalent). '
+            'Your radio reports code ${info.protocolVersion}.');
+      }
+      _deviceInfo = info;
 
       // Step 3b: Get Self Info (contains public key)
       // This is critical for geo-auth API authentication

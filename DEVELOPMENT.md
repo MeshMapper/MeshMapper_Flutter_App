@@ -3197,25 +3197,21 @@ broadcasts. The two-byte MAC is the start of HMAC-SHA256 over the
 AES-128-ECB ciphertext using the group key extended with 16 zero bytes.
 It validates framing. Only the server can attribute a ping to a drive.
 
-All builds use provisional MeshCore type [0x01D0](https://github.com/meshcore-dev/MeshCore/pull/4166)
-(`D0 01` on air) on both sites. Both Subscribers can report the same frames.
-Each site validates its own sessions and controls TX through its rollout
-allowlist and live grants. The app applies the same checks to stable, beta
-and Dev builds. If the ID changes, update Server, Subscriber and app and
-regenerate scoped and unscoped vectors.
-Before a pilot, verify repeater echoes, legacy bystander queues, occupied
-channel tables and observer reports on real hardware. Keep client repeat
-disabled for mapping until a bench test rules out a second broadcast.
+The current Server supplies integer `grp_data_app_id` (provisionally
+[0x01D0](https://github.com/meshcore-dev/MeshCore/pull/4166), `D0 01` on air).
+A live admission selects the codec. Fresh signed heartbeat and batch replies
+can change it. Pending floods cannot use an old codec after rotation or a
+server change. A missing or reserved ID on admission prevents data TX.
+Both Subscribers can report the same frames. Each site validates its own
+sessions and applies its existing slot and Flood settings.
 
-A live connection needs `grp_data_v1_supported: true` and integer
-`grp_data_app_id: 464` from the current server.
-Send `ping_transport: "grp_data_v1"` with online admission and `rx_only: true`
-for an ineligible companion. Mapping requires companion v1.16.0 (code 13)
-or later, verified repeat and path settings, a configured codec, a positive
-`grp_data_tx` and a normal flood grant. Older companions can listen.
-Discovery and direct requests retain their own permission checks.
-A rollout withdrawal invalidates outstanding permits. Only fresh admission
-can resume mapping. Refill and replay responses never extend the drive
+Connection requires firmware code 13 or later in byte 1 of the device info
+reply. The release string is display-only. Send `ping_transport: "grp_data_v1"`
+with online admission and `rx_only: true` for a connected companion with
+client repeat on, unverified settings or unsupported raw commands.
+Mapping requires `tx_allowed: true`, Flood enabled and a valid wiretag.
+Discovery and direct requests retain their own permissions. Only admission
+can acquire a slot. Refill and replay responses never extend the drive
 deadline. Never fall back to sending group text.
 
 Command 65 with priority 1 carries a complete version-zero flood. Header

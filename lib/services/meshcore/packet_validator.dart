@@ -26,9 +26,11 @@ class PacketValidator {
   final bool disableRssiFilter;
 
   final MappingCodec? _codec;
+  final MappingCodec? Function()? serverCodec;
   PacketValidator(
       {required this.allowedChannels,
       this.disableRssiFilter = false,
+      this.serverCodec,
       MappingCodec? codec})
       : _codec = codec;
 
@@ -60,8 +62,8 @@ class PacketValidator {
 
       // VALIDATION 2: Check packet type
       if (metadata.isMappingFlood) {
-        return (_codec ?? MappingCodec.active)
-                .accepts(metadata.encryptedPayload)
+        final codec = _codec ?? serverCodec?.call();
+        return codec != null && codec.accepts(metadata.encryptedPayload)
             ? ValidationResult.success()
             : ValidationResult.failed('invalid mapping datagram');
       }

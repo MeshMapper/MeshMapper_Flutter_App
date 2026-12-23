@@ -2952,7 +2952,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   String get mappingHoldMessage =>
       _meshCoreConnection?.mappingHold ??
       (_apiService.mappingHeld
-          ? 'Mapping pings are paused for this region. You can still receive traffic.'
+          ? 'Mapping pings are unavailable. You can still receive traffic.'
           : 'This session has no TX slot. Manual pings, Active and Hybrid are unavailable. Discovery and Trace still work.');
   bool get rxAllowed => _apiService.rxAllowed;
   bool get hasApiSession => _apiService.hasSession;
@@ -4655,7 +4655,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // Initialize services
     _apiService = ApiService(
       mappingCapable: () =>
-          !kIsWeb && _meshCoreConnection?.mappingCodec != null,
+          !kIsWeb &&
+          _meshCoreConnection != null &&
+          _meshCoreConnection!.mappingHold == null,
       installation: kIsWeb
           ? null
           : MappingAuthorization(() => grants,
@@ -5634,8 +5636,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         action: VerificationAction.connect,
         interactive: !_isAutoReconnecting,
       );
-      if (result?['reason'] == 'unsupported_mapping' ||
-          result?['reason'] == 'network_error' ||
+      if (result?['reason'] == 'network_error' ||
           result?['reason'] == 'upload_paused' ||
           result?['reason'] == 'record_offline') {
         return result;
@@ -5732,8 +5733,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         action: VerificationAction.connect,
         interactive: !_isAutoReconnecting,
       );
-      if (registerResult?['reason'] == 'unsupported_mapping' ||
-          registerResult?['reason'] == 'network_error' ||
+      if (registerResult?['reason'] == 'network_error' ||
           registerResult?['reason'] == 'upload_paused' ||
           registerResult?['reason'] == 'record_offline') {
         return registerResult;
@@ -6835,6 +6835,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         );
       }
       final newValidator = PacketValidator(
+        serverCodec: () => _apiService.receiveCodec,
         allowedChannels: allowedChannels,
         disableRssiFilter: _preferences.disableRssiFilter,
       );
@@ -6941,6 +6942,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     await _configurePathHashMode();
 
     final mappingConnection = _meshCoreConnection!;
+    mappingConnection.serverCodec = () => _apiService.mappingCodec;
     mappingConnection.onMappingUnsupported = () {
       if (identical(mappingConnection, _meshCoreConnection)) {
         _apiService.withdrawMapping();
@@ -7913,6 +7915,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         '[APP] PacketValidator configured with ${allowedChannels.length} channels: '
         '${allowedChannelsData.values.map((c) => c.channelName).join(', ')}');
     final validator = PacketValidator(
+      serverCodec: () => _apiService.receiveCodec,
       allowedChannels: allowedChannels,
       disableRssiFilter: _preferences.disableRssiFilter,
     );
@@ -9694,6 +9697,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         );
       }
       handler.updateValidator(PacketValidator(
+        serverCodec: () => _apiService.receiveCodec,
         allowedChannels: allowed,
         disableRssiFilter: _preferences.disableRssiFilter,
       ));
@@ -11311,8 +11315,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           result['nearest_zone'] as Map<String, dynamic>?,
           isImperial: _preferences.isImperial);
     }
-    if (result['in_zone'] != true || !ApiService.supportsMapping(result)) {
-      return _getErrorMessage('unsupported_mapping', null);
+    if (result['in_zone'] != true) {
+      return _getErrorMessage('outside_zone', null);
     }
     return null;
   }
@@ -11465,11 +11469,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       );
       if (result?['reason'] == 'upload_paused') {
         return (success: false, error: null);
-      }
-
-      if (result?['reason'] == 'unsupported_mapping') {
-        _modeSwitchError = _getErrorMessage('unsupported_mapping', null);
-        return (success: false, error: _modeSwitchError);
       }
 
       // Check for maintenance mode
@@ -12722,6 +12721,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (_unifiedRxHandler != null) {
       final oldValidator = _unifiedRxHandler!.validator;
       final newValidator = PacketValidator(
+        serverCodec: () => _apiService.receiveCodec,
         allowedChannels: oldValidator.allowedChannels,
         disableRssiFilter: disableRssiFilter,
       );
@@ -13052,21 +13052,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           await auth.verifyAgain();
           if (!active() || epoch != auth.authorityEpoch) return paused;
         }
-        final result = await send();
-        if (action == VerificationAction.connect &&
-            result?['reason'] == 'unsupported_mapping' &&
-            active()) {
-          // The server cannot offer authenticated passive admission. Keep
-          // the radio and offline capture, without trying legacy auth.
-          _apiService.disableHeartbeat();
-          _apiService.pauseTransmissions();
-          _meshCoreConnection?.onRequestAuth = null;
-          _setOfflineModeSimple(true);
-          logError(_getErrorMessage('unsupported_mapping', null),
-              severity: ErrorSeverity.warning, autoSwitch: false);
-          return {'success': false, 'reason': 'record_offline'};
-        }
-        return result;
+        return await send();
       } on GrantFailure catch (failure) {
         if (!active() ||
             !interactive ||
@@ -13492,8 +13478,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         return 'Not in any wardriving zone. Move closer to a zone and try again.';
       case 'zone_disabled':
         return 'This zone is currently disabled. Try again later.';
-      case 'unsupported_mapping':
-        return 'This server has not confirmed support for mapping datagrams. You can still record offline.';
       case 'zone_full':
         return 'No TX slot for this session. Discovery and Trace are available.';
       case 'gps_stale':
@@ -14267,8 +14251,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           '${authResult['flood_disabled']}');
     }
 
-    // A rollout or radio hold consumes no slot and says nothing about capacity.
-    if (authResult['grp_data_tx'] != true) {
+    // Radio and tag availability say nothing about regional capacity.
+    if (authResult['reason'] == 'rx_only' ||
+        authResult['reason'] == 'tags_unavailable') {
       _slotEstimate.admit(_currentZone!, authResult);
       notifyListeners();
       return;
@@ -14800,6 +14785,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           );
         }
         final newValidator = PacketValidator(
+          serverCodec: () => _apiService.receiveCodec,
           allowedChannels: allowedChannels,
           disableRssiFilter: _preferences.disableRssiFilter,
         );

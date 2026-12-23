@@ -7,6 +7,10 @@ class ProtocolConstants {
   /// Supported companion protocol version
   static const int supportedCompanionProtocolVersion = 4;
 
+  /// FIRMWARE_VER_CODE in the device info reply. Independent of the app
+  /// target version sent in deviceQuery and the vendor's release string.
+  static const int minimumCompanionCode = 13;
+
   /// Serial frame types
   static const int serialFrameTypeIncoming = 0x3e; // ">"
   static const int serialFrameTypeOutgoing = 0x3c; // "<"

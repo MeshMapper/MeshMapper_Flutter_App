@@ -67,6 +67,7 @@ class CustomApiService {
     'tag_format',
     'ping_transport',
     'grp_data_tx',
+    'grp_data_app_id',
     'rx_only',
     'chunk',
     'scope_token',

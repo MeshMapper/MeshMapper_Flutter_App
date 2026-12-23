@@ -41,14 +41,18 @@ class MappingCodec {
   const MappingCodec._(this._id);
   final int _id;
 
-  // Provisional MeshCore type (PR #4166). The server controls TX rollout.
-  static const appId = 0x01D0;
-  static const active = MappingCodec._(appId);
+  /// IDs below 0x0100 are internal and 0xFF00 onward is for test traffic.
+  static MappingCodec? fromServer(Object? value) =>
+      value is int && value >= 0x0100 && value < 0xff00
+          ? MappingCodec._(value)
+          : null;
+
+  int get appId => _id;
 
   @visibleForTesting
   static MappingCodec get fixture {
     if (!kDebugMode) throw UnsupportedError('Debug fixtures only');
-    return active;
+    return const MappingCodec._(0x01D0);
   }
 
   static final _key = Uint8List.fromList(sha256

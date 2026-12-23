@@ -387,7 +387,7 @@ Widget buildConnectPage(BuildContext context) {
         icon: Icons.check_circle_outline,
         title: '3. Wait for Connected',
         text:
-            'MeshMapper checks your location. Sending mapping pings requires companion v1.16.0 or later and uses no radio channel slots.',
+            'MeshMapper checks your location. Connecting requires companion protocol code 13 or later (MeshCore v1.16.0 or equivalent). Mapping pings use no radio channel slots.',
         color: accent,
       ),
       _VisualPanel(

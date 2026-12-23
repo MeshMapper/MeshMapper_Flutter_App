@@ -194,34 +194,40 @@ class ApiService {
   String? _sessionId;
   bool _txAllowed = false;
   final bool Function()? mappingCapable;
-  // A forced beta update can change the provisional radio type. An older
-  // server advertising v1 alone cannot confirm the matching receiver.
-  static bool supportsMapping(Map<String, dynamic>? status) =>
-      status?['grp_data_v1_supported'] == true &&
-      status?['grp_data_app_id'] is int &&
-      status?['grp_data_app_id'] == MappingCodec.appId;
-
-  int? _supportRevision;
-  bool get mappingSupported => _supportRevision == ServerConfig.revision.value;
   bool get _mappingClient => installation != null || mappingCapable != null;
   bool get _radioEligible => mappingCapable?.call() == true;
 
-  // A withdrawal latches until a fresh admission. A successful observation
-  // upload (or a replayed receipt) alone cannot reacquire a flood slot.
-  bool _rollout = false;
+  // A session belongs to the server that granted it, even after a switch back.
+  int? _sessionRevision;
+  bool get _sameServer =>
+      _sessionRevision == null || _sessionRevision == ServerConfig.revision.value;
+  // Keep the last known ID for passive reception on this site when a
+  // driver goes offline. Only the session that obtained it may transmit.
+  MappingCodec? _mappingCodec;
+  int? _codecRevision;
+  MappingCodec? get receiveCodec =>
+      _codecRevision == ServerConfig.revision.value ? _mappingCodec : null;
+  MappingCodec? get mappingCodec =>
+      _sessionRevision != null && _sameServer ? receiveCodec : null;
   bool get mappingHeld =>
-      _mappingClient && (!mappingSupported || !_rollout || !_radioEligible);
+      _mappingClient && (!_radioEligible || mappingCodec == null);
+
+  void _applyMappingId(Map data) {
+    final id = data['grp_data_app_id'];
+    if (id is int && id == receiveCodec?.appId) return;
+    _codecRevision = _sessionRevision;
+    _mappingCodec = MappingCodec.fromServer(id);
+  }
+
   void Function()? onMappingWithdrawn;
 
   void withdrawMapping() {
-    if (!_rollout && !_txAllowed) return;
-    final wasEnabled = _txAllowed;
+    if (!_txAllowed) return;
     _permitEpoch++;
-    _rollout = false;
     _txAllowed = false;
     _capacityTimer?.cancel();
     _fallbackTimer?.cancel();
-    if (wasEnabled) onMappingWithdrawn?.call();
+    onMappingWithdrawn?.call();
     onTransmitChanged?.call();
   }
 
@@ -856,10 +862,13 @@ class ApiService {
       {RadioAction action = RadioAction.autoFlood}) {
     final epoch = _driveEpoch;
     final permitEpoch = _permitEpoch;
+    final codec = mappingCodec;
     final until = _deadline.until;
     if (listeningOnly) return RadioPermit(() => false);
     return RadioPermit(
         () =>
+            _sameServer &&
+            (action == RadioAction.direct || identical(codec, mappingCodec)) &&
             epoch == _driveEpoch &&
             permitEpoch == _permitEpoch &&
             !listeningOnly &&
@@ -889,10 +898,6 @@ class ApiService {
       {bool admission = false}) {
     final id = _sessionId!;
     final expiry = data['expires_at'];
-    final eligible = data['grp_data_tx'] == true && _radioEligible;
-    if (!eligible || (admission && data['replayed'] == true)) {
-      withdrawMapping();
-    }
     if (data['replayed'] == true) {
       if (admission || data['tx_allowed'] != true) {
         pauseTransmissions();
@@ -900,8 +905,6 @@ class ApiService {
       }
       return;
     }
-    if (admission) _rollout = eligible;
-    final allowed = data['tx_allowed'] == true && !mappingHeld;
     if (expiry is! int || data['tx_allowed'] is! bool) {
       pauseTransmissions();
       _scheduleCapacityCheck();
@@ -916,6 +919,14 @@ class ApiService {
     // A same-second confirmation may use the remaining deadline but never extend it.
     final sameDeadline =
         _sessionExpiresAt == expiry && _deadline.canTransmit(_elapsed(), id);
+    if (!admission &&
+        (accepted || sameDeadline) &&
+        data.containsKey('grp_data_app_id')) {
+      _applyMappingId(data);
+    }
+    // Activity can renew an existing slot. Only admission can acquire one.
+    final allowed =
+        data['tx_allowed'] == true && !mappingHeld && (admission || _txAllowed);
     if (accepted || sameDeadline && _directAllowed && (admission || !allowed)) {
       if (!allowed && _txAllowed) _permitEpoch++;
       _txAllowed = allowed;
@@ -1024,7 +1035,7 @@ class ApiService {
     final id = _sessionId!;
     final epoch = _driveEpoch;
     final seq = ++_request;
-    if (!mappingSupported) throw unavailable;
+    if (!_sameServer) throw unavailable;
     final standalone = payload['action'] == 'refill';
     bool current() =>
         epoch == _driveEpoch &&
@@ -1165,13 +1176,13 @@ class ApiService {
     // Dispatch order need not match the server's decision order. A late
     // refill can release the slot after an overtaking batch was approved.
     // current() has fenced out older admissions and other drive owners.
-    if (data['grp_data_tx'] != true) {
+    if (data['tx_allowed'] != true) {
       _applied = max(_applied, seq);
       withdrawMapping();
     }
     if (refill != null &&
         seq >= _applied &&
-        !mappingHeld &&
+        txAllowed &&
         data['tx_allowed'] == true &&
         data['tags'] != null) {
       await reservations.accept(id, refill, data);
@@ -1181,16 +1192,9 @@ class ApiService {
       if (!standalone) {
         _applied = seq;
         _publishActivity(data, response, sent);
-      } else if (data['tx_allowed'] != true && _txAllowed) {
-        _applied = seq;
-        if (_directAllowed) {
-          _txAllowed = false;
-          _permitEpoch++;
-        } else {
-          pauseTransmissions();
-        }
+      } else if (data['tx_allowed'] != true) {
+        if (!_directAllowed) pauseTransmissions();
         _scheduleCapacityCheck();
-        onTransmitChanged?.call();
       }
     }
     return response;
@@ -1213,7 +1217,6 @@ class ApiService {
     required String appVersion,
     String? radioFreq,
   }) async {
-    final revision = ServerConfig.revision.value;
     final stopwatch = Stopwatch()..start();
     try {
       final timestamp = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -1260,15 +1263,6 @@ class ApiService {
             '${response.body.length > 200 ? response.body.substring(0, 200) : response.body}');
       }
 
-      if (revision == ServerConfig.revision.value &&
-          response.statusCode == 200 &&
-          data?['success'] == true &&
-          data?['in_zone'] == true) {
-        _supportRevision = supportsMapping(data) ? revision : null;
-        if (!mappingSupported && _mappingClient && hasSession) {
-          withdrawMapping();
-        }
-      }
       _logApiCall(
         endpoint: '/wardrive-api.php/status',
         method: 'POST',
@@ -1437,11 +1431,14 @@ class ApiService {
         !skipSessionStore &&
         !offlineMode &&
         sessionId == null;
+    final revision = ServerConfig.revision.value;
     final admitting = live && reason != 'disconnect';
     final epoch = live ? ++_driveEpoch : _driveEpoch;
     if (admitting) _admitting = true;
     bool current() =>
-        (!live || epoch == _driveEpoch) && shouldStoreSession?.call() != false;
+        revision == ServerConfig.revision.value &&
+        (!live || epoch == _driveEpoch) &&
+        shouldStoreSession?.call() != false;
     final radio = publicKey?.toLowerCase();
     final stopwatch = Stopwatch()..start();
     if (live) _sessionCalls++;
@@ -1478,28 +1475,6 @@ class ApiService {
         }
 
         if (_mappingClient && !offlineMode && !skipSessionStore) {
-          final revision = ServerConfig.revision.value;
-          if (!mappingSupported &&
-              accuracyMeters != null &&
-              accuracyMeters >= 0 &&
-              accuracyMeters <= 50) {
-            await checkZoneStatus(
-                lat: lat,
-                lon: lon,
-                accuracyMeters: accuracyMeters,
-                appVersion: appVersion ?? AppConstants.appVersion,
-                radioFreq: radioFreq);
-          }
-          if (!current() ||
-              revision != ServerConfig.revision.value ||
-              !mappingSupported) {
-            return {
-              'success': false,
-              'reason': 'unsupported_mapping',
-              'message':
-                  'This server has not confirmed support for mapping datagrams. Offline recording is available.'
-            };
-          }
           payload['ping_transport'] = 'grp_data_v1';
           if (!_radioEligible) payload['rx_only'] = true;
           if (installation != null) payload['tag_format'] = 'compact';
@@ -1677,6 +1652,8 @@ class ApiService {
           }
           if (!current()) throw unavailable;
           _sessionId = newSessionId;
+          _sessionRevision = revision;
+          if (_mappingClient && data['replayed'] != true) _applyMappingId(data);
           if (previousSessionId != _sessionId) _wardriveBlockedUntil = null;
           _rxAllowed = data['rx_allowed'] == true;
           if (admitting) {
@@ -1686,7 +1663,6 @@ class ApiService {
             _admitting = false;
             _publishActivity(data, response, sent, admission: true);
           } else {
-            _rollout = data['grp_data_tx'] == true;
             _txAllowed = data['tx_allowed'] == true && !mappingHeld;
             _sessionExpiresAt = data['expires_at'] as int?;
             _pingCounter = data['resume_counter'] as int? ?? 0;
@@ -2571,6 +2547,7 @@ class ApiService {
   /// read the release-to-mint gap as "Flood unavailable" with no session.
   void _clearSession({bool keepPolicy = false}) {
     _sessionId = null;
+    _sessionRevision = null;
     _directAllowed = false;
     _configurationPending = false;
     _terminal = false;
@@ -2588,7 +2565,6 @@ class ApiService {
     _pingCounter = 0;
     _sessionExpiresAt = null;
     if (!keepPolicy) {
-      _rollout = false;
       _txAllowed = false;
       _rxAllowed = false;
       _channels = [];
@@ -2625,6 +2601,8 @@ class ApiService {
   void resetForServerChange() {
     installation?.reset();
     _clearSession();
+    _codecRevision = null;
+    _mappingCodec = null;
     _repeaterReadHolds.clear();
     _regionalCarpeaters = const [];
     _lastCarpeaterError = null;

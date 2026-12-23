@@ -6,7 +6,6 @@ import 'package:mesh_mapper/services/meshcore/mapping_datagram.dart';
 import 'package:mesh_mapper/services/meshcore/packet_metadata.dart';
 import 'package:mesh_mapper/services/meshcore/packet_validator.dart';
 import 'package:mesh_mapper/services/meshcore/tx_tracker.dart';
-import 'package:mesh_mapper/services/server_config.dart';
 
 void main() {
   final codec = MappingCodec.fixture;
@@ -39,17 +38,16 @@ void main() {
     ),
   ];
 
-  test('every build uses the same mapping codec on both servers', () {
-    addTearDown(ServerConfig.resetForTest);
-    expect(MappingCodec.appId, 0x01D0);
-    for (final site in ServerEnvironment.values) {
-      ServerConfig.use(site);
-      final frame = MappingCodec.active
-          .encode(cases.first.$1, timestamp)
-          .command(hopBytes: 1, scopeKey: null);
-      expect(frame.map((b) => b.toRadixString(16).padLeft(2, '0')).join(),
-          cases.first.$4);
+  test('server IDs select the radio format and exclude reserved ranges', () {
+    for (final invalid in [null, '464', true, 464.0, -1, 255, 0xff00, 65536]) {
+      expect(MappingCodec.fromServer(invalid), isNull);
     }
+    final current = MappingCodec.fromServer(0x01d0)!;
+    final next = MappingCodec.fromServer(0x0200)!;
+    final group = current.encode(cases.first.$1, timestamp).group;
+    expect(codec.accepts(group), true);
+    expect(next.accepts(group), false);
+    expect(current.accepts(next.encode(cases.first.$1, timestamp).group), false);
   });
 
   for (final (body, key, width, hex) in cases) {
@@ -117,7 +115,8 @@ void main() {
     final payload = codec.encode(tag, timestamp).group;
     final tracker = TxTracker()..startTracking(payload: payload);
     addTearDown(tracker.dispose);
-    final validator = PacketValidator(allowedChannels: {}, codec: codec);
+    MappingCodec? active = codec;
+    final validator = PacketValidator(allowedChannels: {}, serverCodec: () => active);
     PacketMetadata packet(List<int> path, {Uint8List? group, double snr = 4}) =>
         PacketMetadata.fromRawPacket(
             raw: Uint8List.fromList([...path, ...group ?? payload]),
@@ -138,6 +137,12 @@ void main() {
         packet([0x19, 1, 10], group: codec.encode(tag, timestamp + 1).group);
     expect((await validator.validate(other)).valid, true);
     expect((await validator.validate(other)).plaintext, isNull);
+    active = MappingCodec.fromServer(0x0234);
+    expect((await validator.validate(other)).valid, false);
+    final changed = packet([0x19, 1, 10], group: active!.encode(tag, timestamp).group);
+    expect((await validator.validate(changed)).valid, true);
+    active = null;
+    expect((await validator.validate(changed)).valid, false);
     expect(await tracker.handlePacket(other), TxEchoResult.notEcho);
     final heard = packet([0x19, 1, 10]);
     expect(await tracker.handlePacket(heard), TxEchoResult.directEcho);

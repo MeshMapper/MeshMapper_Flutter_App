@@ -15,7 +15,7 @@ class CatalogProtocolTransport extends FakeCompanionTransport {
   final Future<void> Function()? beforeSelfInfo;
   final bool failSelfInfo;
   CatalogProtocolTransport(
-      {this.version = 10,
+      {this.version = 13,
       this.repeat = false,
       this.manufacturer = 'Tracker',
       this.radioName = 'Radio B',
