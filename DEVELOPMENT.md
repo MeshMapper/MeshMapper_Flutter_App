@@ -1381,8 +1381,8 @@ Off by default until a region turns it on.
 
 In every automatic mode, `UnifiedRxHandler` passes adverts to the provider before
 TX echo processing can yield or normal RX logging can drop a zero-hop packet.
-The normal RX path continues unchanged. Every live session and offline
-recording collects repeater adverts during automatic mapping or Record RX.
+The normal RX path continues unchanged. Automatic mapping collects repeater
+adverts in both live and offline sessions.
 Collection pauses during handoff, recovery, reconnect, mode changes and airborne
 lockout. The current GPS fix must pass `validatePositionForPing`.
 
@@ -2318,10 +2318,10 @@ unreadable Date are refused as before.
 - At five minutes without accepted activity, or on loss of permission for the running mode, show
   **Listening only**. Keep the companion, receive processing, existing echo
   windows, requested mode and unsent observations. Do not start mapping radio
-  commands. At initial receive-only admission a driver can choose **Record RX**
-  and **Stop**. This runs the receive logger without scheduling discovery or
-  a ping. It stays receive-only if capacity later returns. Intentional Offline
-  Mode still permits Discovery and Trace.
+  commands. A current RX grant without a flood slot still permits Discovery
+  and Trace, as does intentional Offline Mode. When flood actions are hidden,
+  Discovery fills the action row unless it shares the compact row with Trace.
+  Both modes also record incoming traffic.
 - Refresh status on wake. Recheck capacity while driving or use Retry while
   idle. A temporarily unavailable admission keeps the queue. After 30 minutes
   from the same activity require admission before submitting further data.

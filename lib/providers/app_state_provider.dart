@@ -2840,53 +2840,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   bool get canPing => isConnected && hasGpsLock;
 
   // API session permissions (from geo-auth)
-  bool _recordingReceiveOnly = false;
-  bool get recordingReceiveOnly => _recordingReceiveOnly;
   bool get listeningOnly =>
-      isConnected &&
-      !offlineMode &&
-      (_recordingReceiveOnly || _apiService.listeningOnly);
-
-  @visibleForTesting
-  set rxLoggerForAuthorizationTests(RxLogger logger) => _rxLogger = logger;
-
-  /// Explicit RX recording has no ping scheduler, scope request or discovery.
-  /// Capacity returning cannot silently convert it to a transmitting mode.
-  Future<bool> toggleReceiveOnly() async {
-    if (_recordingReceiveOnly) {
-      _recordingReceiveOnly = false;
-      _autoPingStopping = true;
-      try {
-        await _rxLogger?.stopWardriving(trigger: 'user_stop');
-      } finally {
-        _autoPingStopping = false;
-        if (!_headless && isConnected) _startIdleDisconnectTimer();
-        notifyListeners();
-      }
-      return true;
-    }
-    if ((!listeningOnly && (!isConnected || offlineMode || txAllowed)) ||
-        !_apiService.driveCurrent ||
-        !rxAllowed ||
-        _rxLogger == null ||
-        isPingInProgress ||
-        isPendingDisable ||
-        _autoPingEnabled ||
-        _autoPingStarting ||
-        _isSwitchingMode ||
-        _isZoneTransferInProgress ||
-        _isInZoneGracePeriod ||
-        _userRequestedDisconnect ||
-        !_hasUploadAccess) {
-      return false;
-    }
-    _cancelIdleDisconnectTimer();
-    _cancelPendingAutoPingRestore();
-    _recordingReceiveOnly = true;
-    _rxLogger!.startWardriving();
-    notifyListeners();
-    return true;
-  }
+      isConnected && !offlineMode && _apiService.listeningOnly;
 
   RadioPermit _radioPermit(RadioAction action) {
     final service = _pingService;
@@ -2909,7 +2864,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         !_isSwitchingMode &&
         !_isConnecting &&
         !isPendingDisable &&
-        !_recordingReceiveOnly &&
         (action == RadioAction.direct ||
             txAllowed &&
                 floodTrafficEnabled &&
@@ -3628,14 +3582,13 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // bit answers whether at least that start is currently possible; the
     // command handler applies the same rule again to the mode actually asked
     // for. An active session uses the bit for Stop instead.
-    final canStartOrStop = _autoPingEnabled || recordingReceiveOnly
-        ? isConnected
-        : passiveStart.allowed;
+    final canStartOrStop =
+        _autoPingEnabled ? isConnected : passiveStart.allowed;
 
     return WatchControls(
       canStartStop: canStartOrStop,
       canManualPing: manualPing.allowed,
-      isSessionActive: _autoPingEnabled || recordingReceiveOnly,
+      isSessionActive: _autoPingEnabled,
       // Slot ownership must not follow the live manual-ping gate: cooldowns
       // and receive windows would otherwise replace Ping with Stop beneath a
       // thumb. TX sessions cannot manually ping for their entire lifetime, so
@@ -3656,9 +3609,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       // The button already renders its cooldown deadline. The handler still
       // returns this refusal to a stale tap, but duplicating it as a status
       // line would spend wrist space without adding an explanation.
-      blockedReason: !_autoPingEnabled &&
-              !recordingReceiveOnly &&
-              !passiveStart.allowed
+      blockedReason: !_autoPingEnabled && !passiveStart.allowed
           ? passiveStart.reason?.compactText
           : (manualPing.reason?.code == ExternalCommandReasonCode.coolingDown
               ? null
@@ -3877,9 +3828,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     final transition = resolveExternalSessionTransition(
       command: command,
-      isSessionActive: _autoPingEnabled ||
-          recordingReceiveOnly &&
-              command.kind == ExternalSessionCommandKind.stopSession,
+      isSessionActive: _autoPingEnabled,
       isSessionStarting: _autoPingStarting,
       isSessionStopping: isPendingDisable,
       currentMode: _autoMode.name,
@@ -3974,9 +3923,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           );
 
         case ExternalSessionCommandKind.stopSession:
-          final stopped = recordingReceiveOnly
-              ? await toggleReceiveOnly()
-              : await toggleAutoPing(_autoMode);
+          final stopped = await toggleAutoPing(_autoMode);
           if (!stopped) {
             return const ExternalCommandCompletion(
               success: false,
@@ -4430,7 +4377,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     final shared = _resolveLiveActivityPhase();
     final watchPhase = resolveWatchSurfacePhase(
       sharedPhase: shared.phase,
-      isSessionActive: _autoPingEnabled || recordingReceiveOnly,
+      isSessionActive: _autoPingEnabled,
       isSessionStarting: _autoPingStarting,
       isGlanceSessionActive: _liveActivitySessionActive,
     );
@@ -4543,7 +4490,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         minDistanceMetres: PingService.currentMinDistance,
         operation: _liveActivityOperation,
         isSessionStarting: _autoPingStarting,
-        isSessionActive: _autoPingEnabled || recordingReceiveOnly,
+        isSessionActive: _autoPingEnabled,
         modeTitle: _liveActivityModeTitle,
       );
 
@@ -4582,7 +4529,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         sharedCooldown: _deadlineOf(_cooldownTimer),
         operation: _liveActivityOperation,
         isSessionStarting: _autoPingStarting,
-        isSessionActive: _autoPingEnabled || recordingReceiveOnly,
+        isSessionActive: _autoPingEnabled,
       );
 
   /// Flatten a running countdown to an absolute deadline plus its live remaining
@@ -4670,7 +4617,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     );
     _apiQueueService = ApiQueueService(apiService: _apiService);
     _apiQueueService.stopTerminalWriters = () async {
-      _recordingReceiveOnly = false;
       try {
         await _rxLogger?.stopWardriving(trigger: 'stationary');
       } finally {
@@ -4789,7 +4735,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // lets it lapse instead of minting one that would never see a ping. The
     // next Start or manual ping re-mints it through its own session check.
     _apiService.isSessionIdle = () => sessionIsIdle(
-          autoPingEnabled: _autoPingEnabled || recordingReceiveOnly,
+          autoPingEnabled: _autoPingEnabled,
           autoPingStarting: _autoPingStarting,
           pendingDisable: isPendingDisable,
           pingSending: _isPingSending,
@@ -7915,8 +7861,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     final handler = _unifiedRxHandler!;
     handler.onAdvert = (metadata) {
-      if ((!recordingReceiveOnly &&
-              (!_autoPingEnabled || _pingService?.autoPingEnabled != true)) ||
+      if (!_autoPingEnabled ||
+          _pingService?.autoPingEnabled != true ||
           !isConnected ||
           isPendingDisable ||
           _disconnectCleanupDepth > 0 ||
@@ -8245,7 +8191,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     await _stopAndSettlePings();
-    _recordingReceiveOnly = false;
     // End noise floor session on BLE disconnect
     await _endNoiseFloorSession();
 
@@ -8471,7 +8416,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _abandonAutoReconnect(alert: false);
       return;
     }
-    _recordingReceiveOnly = false;
     await _rxLogger?.stopWardriving(trigger: 'reconnect');
 
     // KEEP the foreground service running. On Android it is the only thing
@@ -8679,7 +8623,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   void _startIdleDisconnectTimer() {
     _idleDisconnectTimer?.cancel();
     _idleDisconnectTimer = Timer(_idleDisconnectTimeout, () {
-      if (!isConnected || _autoPingEnabled || recordingReceiveOnly) return;
+      if (!isConnected || _autoPingEnabled) return;
       debugLog('[IDLE] 15-minute idle timeout reached — disconnecting');
       logError('Disconnected: 15 minutes of inactivity',
           severity: ErrorSeverity.warning);
@@ -8748,7 +8692,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           return;
         }
 
-        if (!_autoPingEnabled && !recordingReceiveOnly) {
+        if (!_autoPingEnabled) {
           _cooldownTimer.stop();
           _pingService!.clearCooldown();
           toggleAutoPing(previousMode, restore: true);
@@ -9081,7 +9025,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _stopZoneRefreshTimer();
 
       // Stop auto-ping if running (before releasing session)
-      _recordingReceiveOnly = false;
       await _stopAndSettlePings();
       if (_autoPingEnabled) {
         _autoPingEnabled = false;
@@ -11619,7 +11562,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// Gracefully stop auto-ping mode if running, waiting for RX window to complete
   /// This prevents data loss by letting the TX echo tracking finish naturally
   Future<void> _stopAutoPingGracefully({bool keepHeartbeat = false}) async {
-    if (_recordingReceiveOnly) await toggleReceiveOnly();
     if (!_autoPingEnabled || _pingService == null) return;
 
     debugLog('[APP] Gracefully stopping auto-ping mode for mode switch');
@@ -13592,7 +13534,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           // below flushes them too, but only after this snapshot has been
           // taken and right before it clears the queue, so without this the
           // best observation for every currently audible repeater is lost.
-          _recordingReceiveOnly = false;
           await _rxLogger?.stopWardriving(trigger: 'session_expiry');
 
           final int count;
@@ -14313,7 +14254,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _apiService.disableHeartbeat();
 
     // Stop RX logger (no session context for RX data)
-    _recordingReceiveOnly = false;
     _rxLogger?.stopWardriving(trigger: 'zone_grace');
 
     // Stop zone refresh timer (replaced by 5s grace polling)
@@ -14453,7 +14393,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
               '[ZONE GRACE] Skipping auto-ping restore (stale or disconnected state)');
           return;
         }
-        if (!_autoPingEnabled && !recordingReceiveOnly) {
+        if (!_autoPingEnabled) {
           _cooldownTimer.stop();
           _pingService!.clearCooldown();
           final resolvedMode = _resolveAutoModeForZone(previousMode);
@@ -14494,8 +14434,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   bool get _canResumeDiscovery =>
-      !recordingReceiveOnly &&
-      (!listeningOnly || _apiService.canResumeDiscovery);
+      !listeningOnly || _apiService.canResumeDiscovery;
 
   AutoMode _resolveAutoModeForZone(AutoMode desired) => resolveZoneRestoreMode(
         desired,
@@ -14569,7 +14508,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _apiService.disableHeartbeat();
 
       // 4. Stop RX logger (no valid session context during transfer)
-      _recordingReceiveOnly = false;
       await _rxLogger?.stopWardriving(trigger: 'zone_transfer');
 
       // 5. Stop zone refresh timer (we're handling the zone change now)
@@ -14880,7 +14818,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
                 '[ZONE] Skipping auto-ping restore (stale or disconnected state)');
             return;
           }
-          if (!_autoPingEnabled && !recordingReceiveOnly) {
+          if (!_autoPingEnabled) {
             _cooldownTimer.stop();
             _pingService!.clearCooldown();
             final resolvedMode = _resolveAutoModeForZone(previousMode);

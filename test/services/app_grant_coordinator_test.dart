@@ -6077,59 +6077,90 @@ void main() {
     expect(api.driveCurrent, false);
     expect(posts, 1);
   });
-  testWidgets('a radio restriction permits silent recording alongside Discovery',
-      (tester) async {
-    final app = (await tester.runAsync(() async {
-      final app = await provider(
-          (_, __, ___, ____) async => http.Response(
-                  jsonEncode({
-                    'success': true,
-                    'session_id': 'ZZZ-20261217-0002',
-                    'zone': {'code': 'ZZZ'},
-                    'reason': 'rx_only',
-                    'rx_allowed': true,
-                    'grp_data_app_id': 0x01D0,
-                    'tx_allowed': false,
-                    'expires_at': time + 300
-                  }),
-                  200,
-                  headers: {
-                    'date': HttpDate.format(DateTime.fromMillisecondsSinceEpoch(
-                        time * 1000,
-                        isUtc: true))
-                  }),
-          connected: true);
-      expect(await app.authorizeConnection(ServerConfig.revision.value), true);
-      await api.requestAuth(
-          reason: 'connect', publicKey: 'ab' * 32, lat: 0, lon: 0);
-      return app;
-    }))!;
-    final logger = RxLogger(
-        onRxEntry: (_) async {},
-        getGpsLocation: () =>
-            (lat: 0.0, lon: 0.0, altitude: const FixAltitude.unknown()));
-    app.rxLoggerForAuthorizationTests = logger;
-    expect(app.listeningOnly, false);
-    for (final controls in [
-      const PingControls(),
-      const CompactPingControls(),
-      const LandscapePingControls()
-    ]) {
-      await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
-          value: app, child: MaterialApp(home: Scaffold(body: controls))));
-      await tester.tap(find.text('Record RX'));
-      await tester.pump();
-      expect(app.listeningOnly, true);
-      expect(logger.isWardriving, true);
-      await tester.tap(find.text('Stop'));
-      await tester.pump();
+  for (final reason in [
+    'rx_only',
+    'zone_full',
+    'flood_disabled',
+    'user_disabled',
+    'offline',
+    'full_access'
+  ]) {
+    testWidgets('Discovery occupies the available controls for $reason',
+        (tester) async {
+      final slot = reason != 'rx_only' && reason != 'zone_full';
+      final app = (await tester.runAsync(() async {
+        final app = await provider(
+            (_, __, ___, ____) async => http.Response(
+                    jsonEncode({
+                      'success': true,
+                      'session_id': 'ZZZ-20261217-0002',
+                      'zone': {'code': 'ZZZ'},
+                      if (!slot) 'reason': reason,
+                      'rx_allowed': true,
+                      'grp_data_app_id': 0x01D0,
+                      'tx_allowed': slot,
+                      'flood_disabled': reason == 'flood_disabled',
+                      if (slot) ...block(1),
+                      'expires_at': time + 300
+                    }),
+                    200,
+                    headers: {
+                      'date': HttpDate.format(
+                          DateTime.fromMillisecondsSinceEpoch(time * 1000,
+                              isUtc: true))
+                    }),
+            connected: true);
+        expect(
+            await app.authorizeConnection(ServerConfig.revision.value), true);
+        await api.requestAuth(
+            reason: 'connect', publicKey: 'ab' * 32, lat: 0, lon: 0);
+        await Hive.openBox('user_preferences');
+        app.updatePreferences(app.preferences.copyWith(
+            externalAntennaSet: true,
+            autoPowerSet: true,
+            offlineMode: reason == 'offline',
+            floodTrafficEnabled: reason != 'user_disabled'));
+        return app;
+      }))!;
       expect(app.listeningOnly, false);
-      expect(logger.isWardriving, false);
-    }
-  });
+      expect(app.sessionStartAvailability(AutoMode.passive).allowed, true);
+      for (final controls in [
+        const PingControls(),
+        const LandscapePingControls(),
+        const CompactPingControls()
+      ]) {
+        await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+            value: app,
+            child: MaterialApp(
+                home: Scaffold(body: SizedBox(width: 340, child: controls)))));
+        expect(find.text('Record RX'), findsNothing);
+        final discovery = find.ancestor(
+            of: find.byIcon(Icons.radar), matching: find.byType(InkWell));
+        expect(tester.widget<InkWell>(discovery).onTap, isNotNull);
+        final actions = find.byWidgetPredicate((w) =>
+            w is PingActionButton ||
+            w is LandscapePingIconButton ||
+            w is CompactPingActionButton);
+        if (reason == 'full_access') {
+          expect(actions, findsNWidgets(3));
+          expect(tester.getSize(discovery).width, lessThan(340));
+        } else {
+          expect(actions, findsOneWidget);
+          expect(tester.getSize(discovery).width, 340);
+          if (controls is CompactPingControls) {
+            expect(find.text('Discovery Mode'), findsOneWidget);
+          }
+        }
+      }
+      app.setTargetRepeaterId('ab');
+      await tester.pump();
+      expect(find.byIcon(Icons.route), findsOneWidget);
+      expect(find.byIcon(Icons.radar), findsOneWidget);
+    });
+  }
 
   for (final cause in ['full', 'second installation']) {
-    testWidgets('receive-only admission $cause permits RX recording and Stop',
+    testWidgets('missing drive deadline offers only Retry for $cause',
         (tester) async {
       var posts = 0;
       final app = (await tester.runAsync(() async {
@@ -6176,53 +6207,15 @@ void main() {
         expect(api.driveOwner, isNot(firstOwner));
         return app;
       }))!;
-      var observations = 0;
-      final logger = RxLogger(
-          onRxEntry: (_) async {
-            observations++;
-          },
-          getGpsLocation: () =>
-              (lat: 0.0, lon: 0.0, altitude: const FixAltitude.unknown()));
-      app.rxLoggerForAuthorizationTests = logger;
-      await tester.pumpWidget(MaterialApp(
-          home: Scaffold(
-              body: ListenableBuilder(
-                  listenable: app,
-                  builder: (_, __) => listeningControls(app)))));
+      expect(app.listeningOnly, true);
+      await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+          value: app,
+          child: const MaterialApp(home: Scaffold(body: PingControls()))));
+      expect(find.text('Listening only'), findsOneWidget);
       expect(find.text('Retry'), findsOneWidget);
-      await tester.tap(find.text('Record RX'));
-      await tester.pump();
-      expect(app.recordingReceiveOnly, true);
-      expect(
-          await logger.handlePacket(syntheticPacket(), _AcceptPacket()), true);
-      expect(find.text('Recording RX'), findsOneWidget);
-      expect(app.autoPingEnabled, false);
-      expect(find.text('Retry'), findsNothing);
-      if (cause == 'full') {
-        await tester.tap(find.text('Stop'));
-      } else {
-        for (final source in ExternalCommandSource.values) {
-          final command = ExternalSessionCommand(
-              id: 'stop',
-              source: source,
-              kind: ExternalSessionCommandKind.stopSession,
-              issuedAt: DateTime.now());
-          final admission = app.admitExternalSessionCommand(command);
-          expect(admission.shouldExecute, true);
-          if (source == ExternalCommandSource.values.last) {
-            expect(
-                (await app.executeExternalSessionCommand(command, admission))
-                    .success,
-                true);
-          }
-        }
-      }
-      await tester.pump();
-      expect(app.recordingReceiveOnly, false);
-      expect(logger.isWardriving, false);
-      expect(observations, 1);
+      expect(find.text('Record RX'), findsNothing);
+      expect(find.byIcon(Icons.radar), findsNothing);
       expect(posts, 1);
-      expect(find.text('Record RX'), findsOneWidget);
     });
   }
   test('watch and Siri refuse manual and Passive starts while listening only',

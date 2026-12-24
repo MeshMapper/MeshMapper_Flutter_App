@@ -137,8 +137,6 @@ class ScopesBadge extends StatelessWidget {
 typedef _ControlsDeps = ({
   bool listeningOnly,
   ListeningAction listeningAction,
-  bool recordingReceiveOnly,
-  bool rxAllowed,
   PingValidation pingValidation,
   PingValidation manualValidation,
   PingValidation autoValidation,
@@ -168,8 +166,6 @@ _ControlsDeps _controlsDepsOf(AppStateProvider s) {
   return (
     listeningOnly: s.listeningOnly,
     listeningAction: s.listeningAction,
-    recordingReceiveOnly: s.recordingReceiveOnly,
-    rxAllowed: s.rxAllowed,
     pingValidation: s.pingValidation,
     manualValidation: s.manualPingValidation,
     autoValidation: s.autoModeValidation,
@@ -244,39 +240,12 @@ _TargetedDeps _targetedDepsOf(AppStateProvider s) {
   );
 }
 
-// A live RX session keeps Discovery and Trace available even without a
-// flood slot. Offer silent recording alongside those actions in all layouts.
-List<Widget> _receiveOnlyAction(AppStateProvider state) {
-  if (!state.isConnected ||
-      state.offlineMode ||
-      state.txAllowed ||
-      !state.rxAllowed ||
-      state.autoPingEnabled ||
-      state.isTargetedModeRunning) {
-    return const [];
-  }
-  final idle = !state.isPendingDisable &&
-      !state.isAutoPingStarting &&
-      !state.isPingInProgress &&
-      !state.isPingSending &&
-      !state.isRepeaterAdminActive &&
-      !state.isScopeRequestActive;
-  return [
-    Expanded(
-      child: FilledButton.tonal(
-        style: FilledButton.styleFrom(
-            padding: const EdgeInsets.symmetric(horizontal: 6)),
-        onPressed: idle ? state.toggleReceiveOnly : null,
-        child: const FittedBox(fit: BoxFit.scaleDown, child: Text('Record RX')),
-      ),
-    ),
-    const SizedBox(width: 6),
-  ];
-}
+bool _showFloodActions(AppStateProvider state) =>
+    state.floodTrafficEnabled &&
+    (!state.isConnected || (!state.offlineMode && state.txAllowed));
 
 Widget listeningControls(AppStateProvider state) {
   final running = state.autoPingEnabled;
-  final recording = state.recordingReceiveOnly;
   final action = state.listeningAction;
   return Center(
       child: FittedBox(
@@ -284,13 +253,11 @@ Widget listeningControls(AppStateProvider state) {
     child: Row(mainAxisSize: MainAxisSize.min, children: [
       const Icon(Icons.hearing),
       const SizedBox(width: 8),
-      Text(recording ? 'Recording RX' : 'Listening only'),
+      const Text('Listening only'),
       const SizedBox(width: 8),
-      if (recording || running)
+      if (running)
         TextButton(
-          onPressed: recording
-              ? state.toggleReceiveOnly
-              : () => state.toggleAutoPing(state.autoMode),
+          onPressed: () => state.toggleAutoPing(state.autoMode),
           child: const Text('Stop'),
         )
       else if (action == ListeningAction.installation)
@@ -303,17 +270,11 @@ Widget listeningControls(AppStateProvider state) {
         )
       else if (action == ListeningAction.reconnect)
         const Text('Reconnect to start a new drive')
-      else ...[
-        if (state.rxAllowed)
-          TextButton(
-            onPressed: state.toggleReceiveOnly,
-            child: const Text('Record RX'),
-          ),
+      else
         TextButton(
           onPressed: state.checkTransmitCapacity,
           child: const Text('Retry'),
         ),
-      ],
     ]),
   ));
 }
@@ -394,16 +355,13 @@ class PingControls extends StatelessWidget {
         final blockingIcon = hint == null ? null : _hintIcon(hint.hint);
         final blockingColor = hint == null ? null : _hintColor(hint.hint);
 
-        final floodTrafficVisible = appState.floodTrafficEnabled;
-
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             // Action buttons row
             Row(
               children: [
-                ..._receiveOnlyAction(appState),
-                if (!txNotAllowed && floodTrafficVisible) ...[
+                if (_showFloodActions(appState)) ...[
                   // Send Ping button
                   // State flow: "Send Ping" → "Sending..." → "Listening Xs" → "Cooldown Xs" → "Send Ping"
                   // Manual pings use 15-second cooldown, no distance requirement
@@ -1335,6 +1293,8 @@ class _CompactPingControlsState extends State<CompactPingControls> {
         // Trace Mode (only relevant when a repeater ID has been entered)
         final hasTargetRepeaterId = appState.targetRepeaterId != null &&
             appState.targetRepeaterId!.isNotEmpty;
+        final showFlood = _showFloodActions(appState);
+        final discoveryAlone = !showFlood && !hasTargetRepeaterId;
         final targetedCurrentlyActive = traceStopping || isTargetedRunning;
         final traceModeExpanded = targetedCurrentlyActive ||
             (cooldownActive && _lastActiveButton == _LastActiveButton.targeted);
@@ -1419,9 +1379,12 @@ class _CompactPingControlsState extends State<CompactPingControls> {
 
         final passiveModeButton = CompactPingActionButton(
           icon: Icons.radar,
-          label: compactPassiveModeLabel(status, rf,
-              showFullText: passiveModeExpanded,
-              isExpandedDuringCooldown: passiveModeExpanded && cooldownActive),
+          label: discoveryAlone
+              ? portraitPassiveModeLabel(status, rf)
+              : compactPassiveModeLabel(status, rf,
+                  showFullText: passiveModeExpanded,
+                  isExpandedDuringCooldown:
+                      passiveModeExpanded && cooldownActive),
           color: passiveStopping
               ? Colors.orange
               : isPassiveModeRunning
@@ -1429,7 +1392,7 @@ class _CompactPingControlsState extends State<CompactPingControls> {
                   : const Color(0xFF6366F1), // indigo-500
           enabled: passiveModeEnabled,
           isActive: passiveModeActive,
-          isExpanded: passiveModeExpanded,
+          isExpanded: discoveryAlone || passiveModeExpanded,
           // While its own stop drains, the bar follows the window the label
           // counts, not the interval timer that is still running underneath.
           progress: passiveStopping
@@ -1480,16 +1443,13 @@ class _CompactPingControlsState extends State<CompactPingControls> {
           },
         );
 
-        final floodTrafficVisible = appState.floodTrafficEnabled;
-
         // Layout logic:
         // - If button is expanded (including during cooldown): stays big
         // - If no button is expanded: all colored buttons share space equally
         // - Grey non-expanded buttons are icon-only
         return Row(
           children: [
-            ..._receiveOnlyAction(appState),
-            if (!txNotAllowed && floodTrafficVisible) ...[
+            if (showFlood) ...[
               // Send Ping - expanded buttons stay big even when grey (cooldown)
               if (sendPingExpanded)
                 Expanded(child: sendPingButton)
@@ -1510,7 +1470,7 @@ class _CompactPingControlsState extends State<CompactPingControls> {
             ],
 
             // Discovery Mode
-            if (passiveModeExpanded)
+            if (discoveryAlone || passiveModeExpanded)
               Expanded(child: passiveModeButton)
             else if (!anyExpanded && (passiveModeShowColor || allDisabled))
               Expanded(child: passiveModeButton)
@@ -1624,8 +1584,6 @@ class LandscapePingControls extends StatelessWidget {
             prefs.powerLevelSet ||
             appState.deviceModel != null;
 
-        final floodTrafficVisible = appState.floodTrafficEnabled;
-
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1643,8 +1601,7 @@ class LandscapePingControls extends StatelessWidget {
             // Action buttons row (icon-only)
             Row(
               children: [
-                ..._receiveOnlyAction(appState),
-                if (!txNotAllowed && floodTrafficVisible) ...[
+                if (_showFloodActions(appState)) ...[
                   // TX Ping button
                   Expanded(
                     child: LandscapePingIconButton(
