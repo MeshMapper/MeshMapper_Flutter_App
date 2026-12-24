@@ -1741,7 +1741,10 @@ Never replace a registered key as part of this retry.
 
 The checkpoint survives a restart or an expired challenge. An intervening
 different native error clears the first failure. The local `androidKeyFailed`
-status never claims the device lacks attestation and sends no fallback header.
+status never claims the device lacks attestation. Only the explicit
+`portal_consent` exchange reports `android_key_failed` in
+`X-MM-Portal-Fallback`. This describes two local key creation failures.
+It carries no native error details and has no effect on approval.
 The driver must opt in, sign in, authorize in the browser and receive approval
 for a separate key. No failure grants access. A known transient Android error,
 an outage, a lock, a refused proof, a lost response or a rotation never counts.
@@ -1788,8 +1791,9 @@ per server ties the code to the current fallback reference. Missing or unknown
 codes leave the general message in place. Never use this cache for access.
 
 Only the explicit portal consent exchange can carry an optional fallback
-header. It reports a personal build, a device without attestation, or a
-one-time digest of the Android challenge ID for an unsupported decision.
+header. It reports a personal build, a device without attestation, repeated
+Android key creation failures, or a one-time digest of the Android challenge
+ID for an unsupported decision.
 The diagnostic never determines access or changes the signed request.
 
 For personal uploads, confirm the intended account and complete the separate

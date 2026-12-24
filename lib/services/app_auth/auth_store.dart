@@ -163,7 +163,7 @@ class InstallationState {
         'generationFailed' => field.value == 1,
         'hold' => AuthStatus.values.any((status) => status.name == field.value),
         'portalFallback' => field.value is String &&
-            RegExp(r'^(device_unsupported|personal_build|check\.[A-Za-z0-9_-]{43})$')
+            RegExp(r'^(device_unsupported|android_key_failed|personal_build|check\.[A-Za-z0-9_-]{43})$')
                 .hasMatch(field.value as String),
         'method' =>
           AuthProvider.values.any((provider) => provider.wire == field.value),

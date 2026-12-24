@@ -776,6 +776,7 @@ class GrantCoordinator extends ChangeNotifier {
   InstallationState _personalBase(String alias) {
     final fallback = switch (_hold) {
       AuthStatus.deviceUnsupported => 'device_unsupported',
+      AuthStatus.androidKeyFailed => 'android_key_failed',
       _ when _state == null && personalBuild => 'personal_build',
       _ => _journal['portalFallback'],
     };

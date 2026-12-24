@@ -5703,7 +5703,7 @@ void main() {
     final grant = await require();
     expect(grant.provider, AuthProvider.portal);
     expect(grant.keyAlias, isNot(alias));
-    expect(fallbackReports, [null]);
+    expect(fallbackReports, ['android_key_failed']);
     expect(exchanges.single['purpose'], 'portal_consent');
   });
 
@@ -5763,6 +5763,7 @@ void main() {
       expect(exchanges.single['purpose'], 'portal_consent');
       expect(exchanges.single['consent_code'], b(14, 32));
       expect(exchanges.single['code_verifier'], saved.upload!.pair.verifier);
+      expect(fallbackReports, ['android_key_failed']);
       expect(coordinator.hasMappingGrant, !pending);
       expect(coordinator.status, pending ? AuthStatus.approvalPending : null);
     });
