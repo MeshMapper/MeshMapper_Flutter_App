@@ -41,12 +41,12 @@ import '../services/app_auth/recording_upload.dart';
 import '../services/app_auth/signed_transport.dart';
 import '../services/airborne_release.dart';
 import '../services/api_queue_service.dart';
-import '../utils/coverage_refresh.dart';
 import '../utils/debouncer.dart';
 import '../utils/mvt_cells.dart';
 import '../utils/connection_messages.dart';
 import '../utils/store_links.dart';
 import '../services/api_service.dart';
+import '../services/coverage_tile_refresh.dart';
 import 'repeater_list_state.dart';
 import '../services/audio_service.dart';
 import '../services/background_location_policy.dart';
@@ -902,13 +902,14 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   String? _maintenanceUrl;
   Timer? _maintenanceCheckTimer;
 
-  // Post-wardrive tile refresh: coords of recently uploaded pings (with the
-  // zone they belong to) and the +7s fresh-fetch timer (one retry at +10s).
-  // See VECTOR_TILES.md "Flutter post-wardrive live refresh".
-  Timer? _vectorFreshTimer;
-  final List<List<double>> _pendingFreshCoords = []; // [lat, lon]
-  String? _pendingFreshZone;
   bool _vectorOverlayActive = false;
+  late final _tileRefresh = CoverageTileRefresh(
+    api: _apiService,
+    current: () => _vectorOverlayActive && !_isDisposed
+        ? coverageOverlayContext
+        : null,
+    onPatch: _patchOwnCells,
+  );
 
   // Session coverage patch: the user's own freshly-pinged cells, drawn by the
   // MapWidget as a small GeoJSON layer ON TOP of the base overlay (whose
@@ -918,7 +919,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   // feature id, insertion-ordered, capped.
   final Map<int, CoverageCell> _coveragePatchCells = {};
   int _coveragePatchVersion = 0;
-  String? _coveragePatchContext;
+  CoverageRefreshContext? _coveragePatchContext;
 
   // Auth type from API response (API, Mesh, Manual)
   String? _authType;
@@ -2390,6 +2391,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// map. Gates the post-wardrive fresh-tile flow — no overlay, no fetches.
   void reportVectorOverlayActive(bool active) {
     _vectorOverlayActive = active;
+    if (!active) _tileRefresh.cancel();
   }
 
   /// Bumped whenever the session coverage patch changes; the MapWidget
@@ -2407,221 +2409,36 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// grid preset (called on a coverage host change and when the Grid Mode
   /// preference changes).
   void clearCoveragePatch() {
+    _tileRefresh.discardStale();
     _coveragePatchCells.clear();
     _coveragePatchVersion++;
   }
 
-  /// Post-wardrive live refresh: have the server re-render (`fresh=1`) the
-  /// tiles around the uploaded ping coords at z11-14, then patch the user's
-  /// own cells onto the map from the fresh z14 bodies (the base overlay is
-  /// never swapped — see _coveragePatchCells). z8-10 are skipped: a single
-  /// ping is sub-pixel there and those whole-region renders are the expensive
-  /// ones; they ride the server's longer TTL. Zooms above 14 overzoom from
-  /// the z14 tile. attempt 1 fires +7s after upload; attempt 2 (+10s) runs
-  /// only when attempt 1 saw no changed tiles (ingestion can lag the post).
-  Future<void> _freshenAffectedVectorTiles({required int attempt}) async {
-    final zone = coverageHostCode;
-    if (zone == null ||
-        zone != _pendingFreshZone ||
-        _pendingFreshCoords.isEmpty) {
-      // Coverage host changed since the coords were queued: they belong to
-      // the OLD region's (or group's) grid, so freshening them against the
-      // new host's server would be pure wasted renders.
-      _pendingFreshCoords.clear();
-      return;
-    }
-    // Snapshot: a new upload can append (and re-schedule the timer) while the
-    // fetches below are in flight; only this snapshot is processed and only
-    // it gets removed afterwards, so late arrivals keep their refresh.
-    final coords = List<List<double>>.from(_pendingFreshCoords);
-    final overlayContext = coverageOverlayContext;
-    final gridSize = _preferences.coverageGridSize;
-    final recentDays = coverageOverlayDays;
-    if (_coveragePatchContext != overlayContext) {
+  /// The fresh z14 cells carry the server's merged status. Update only the
+  /// session patch, leaving the base vector source in place.
+  void _patchOwnCells(List<CoverageCell> patched) {
+    final context = coverageOverlayContext;
+    if (_coveragePatchContext != context) {
       clearCoveragePatch();
-      _coveragePatchContext = overlayContext;
+      _coveragePatchContext = context;
     }
-
-    // A ping's influence is wider than its own cell: blob dilation and cells
-    // straddling a tile border are emitted in the NEIGHBOURING tile too (the
-    // server pads its tile queries by ~0.005°). Freshen every tile within
-    // that margin of the ping, or the spilled part of a cell stays stale in
-    // the next tile over.
-    const pad = 0.005;
-    final tiles = <String, List<int>>{}; // 'z/x/y' -> [z, x, y]
-    var capped = false;
-    for (final c in coords) {
-      for (var z = 11; z <= 14 && !capped; z++) {
-        final n = 1 << z;
-        int lonToX(double lon) {
-          final x = (((lon + 180.0) / 360.0) * n).floor();
-          return x < 0 ? 0 : (x >= n ? n - 1 : x);
-        }
-
-        int latToY(double lat) {
-          final latRad = lat * math.pi / 180.0;
-          final sinhArg = math.tan(latRad);
-          final asinh = math.log(sinhArg + math.sqrt(sinhArg * sinhArg + 1));
-          final y = ((1.0 - asinh / math.pi) / 2.0 * n).floor();
-          return y < 0 ? 0 : (y >= n ? n - 1 : y);
-        }
-
-        // Containing tile plus any neighbour the pad reaches into (≤4 per z).
-        for (final xt in {lonToX(c[1] - pad), lonToX(c[1] + pad)}) {
-          for (final yt in {latToY(c[0] + pad), latToY(c[0] - pad)}) {
-            if (tiles.length >= 56) {
-              capped = true;
-              break;
-            }
-            tiles['$z/$xt/$yt'] = [z, xt, yt];
-          }
-        }
-      }
-      if (capped) break;
+    final stHist = <int, int>{};
+    for (final cell in patched) {
+      _coveragePatchCells.remove(cell.id); // re-insert: newest-last ordering
+      _coveragePatchCells[cell.id] = cell;
+      stHist[cell.st] = (stHist[cell.st] ?? 0) + 1;
     }
-    if (capped) {
-      debugLog('[COVERAGE] Fresh-tile fan-out capped at 56 tiles this batch');
+    while (_coveragePatchCells.length > 5000) {
+      _coveragePatchCells.remove(_coveragePatchCells.keys.first);
     }
-
+    _coveragePatchVersion++;
+    final stSummary = (stHist.entries.toList()
+          ..sort((a, b) => a.key.compareTo(b.key)))
+        .map((e) => '${e.key}:${e.value}')
+        .join(',');
     debugLog(
-        '[COVERAGE] Fresh-tile check (attempt $attempt): ${tiles.length} tiles for ${coords.length} ping(s), z11-14 incl. spill neighbours');
-    // Throttled to 4 concurrent renders: a full-burst Future.wait can pile up
-    // PHP workers and SQLite lock contention on the shared region host (each
-    // fresh=1 is a live render racing the wardrive INSERT). The whole batch
-    // still completes in a second or two.
-    final entries = tiles.entries.toList();
-    final z14Bodies = <Uint8List>[];
-    var anyChanged = false;
-    // Did the server give a verdict at all? X-Tile-Changed is absent whenever
-    // it renders a tile on demand instead of from a cache tree, which is the
-    // case for a preset filter the region has not admitted and for any
-    // request carrying extra filters. That is a legitimate steady state, not
-    // a failure, so it must not be read as "nothing changed".
-    var anyVerdict = false;
-    for (var i = 0; i < entries.length; i += 4) {
-      final chunk = entries.sublist(i, math.min(i + 4, entries.length));
-      await Future.wait(chunk.map((e) async {
-        final result = await _apiService.freshenVectorTile(
-            zone: zone,
-            z: e.value[0],
-            x: e.value[1],
-            y: e.value[2],
-            gsize: gridSize,
-            recentDays: recentDays);
-        if (result.changed == true) {
-          anyChanged = true;
-          anyVerdict = true;
-          debugLog('[COVERAGE] Retrieved new tile ${e.key}');
-        } else if (result.changed == false) {
-          anyVerdict = true;
-          debugLog('[COVERAGE] No new tile ${e.key} (unchanged)');
-        } else {
-          final reason = result.noVerdictReason ?? 'unknown';
-          if (reason == 'header absent') {
-            debugLog('[COVERAGE] Tile ${e.key} no verdict (header absent)');
-          } else {
-            debugLog('[COVERAGE] Tile ${e.key} fresh check failed ($reason)');
-          }
-        }
-        if (e.value[0] == 14 && result.body != null) {
-          z14Bodies.add(result.body!);
-        }
-      }));
-      if (_isDisposed || overlayContext != coverageOverlayContext) return;
-    }
-
-    // Patch ONLY the user's own cells onto the map. The base overlay is never
-    // swapped — the fresh renders above keep the SERVER cache hot (other
-    // viewers + MapLibre's own tile revalidation pick them up); the cells the
-    // user is watching update instantly through the patch layer.
-    final patched = _extractOwnCells(coords, z14Bodies);
-    if (patched.isNotEmpty) {
-      for (final cell in patched) {
-        _coveragePatchCells.remove(cell.id); // re-insert: newest-last ordering
-        _coveragePatchCells[cell.id] = cell;
-      }
-      while (_coveragePatchCells.length > 5000) {
-        _coveragePatchCells.remove(_coveragePatchCells.keys.first);
-      }
-      _coveragePatchVersion++;
-      // Status histogram of the patched cells (st = server-rendered status category),
-      // so a debug log carries hard proof of what the server actually rendered for the
-      // user's own pings (e.g. st={1:3,2:5}) — see the "tiles not green is server-side" note.
-      final stHist = <int, int>{};
-      for (final cell in patched) {
-        stHist[cell.st] = (stHist[cell.st] ?? 0) + 1;
-      }
-      final stSummary = (stHist.entries.toList()
-            ..sort((a, b) => a.key.compareTo(b.key)))
-          .map((e) => '${e.key}:${e.value}')
-          .join(',');
-      debugLog(
-          '[COVERAGE] Patched ${patched.length} cell(s) at your position onto the overlay (attempt $attempt) st={$stSummary}');
-      notifyListeners();
-    } else {
-      debugLog(
-          '[COVERAGE] No cells for your position in the fresh tiles yet (attempt $attempt)');
-    }
-
-    // With a verdict, retry when it says nothing changed, as before. With no
-    // verdict at all there is nothing to wait on, so retry only when the sweep
-    // also failed to patch any of the user's cells. Gating purely on
-    // `anyChanged` would run the second sweep after every single upload for
-    // the rest of the session on any region that renders this preset on
-    // demand, doubling the fresh-render load for no gain.
-    final retryWorthwhile = anyVerdict ? !anyChanged : patched.isEmpty;
-    if (attempt < 2 && retryWorthwhile) {
-      // Re-check at +10s only when the first sweep came back unchanged —
-      // ingestion can lag a few seconds behind the post. An ACTIVE timer here
-      // belongs to a newer upload (it re-armed the +7s timer while this run's
-      // fetches were in flight); let it own the next sweep — overwriting it
-      // would sweep the new batch seconds too early.
-      if (!(_vectorFreshTimer?.isActive ?? false)) {
-        debugLog('[COVERAGE] No changes yet — second fresh-tile check at +10s');
-        _vectorFreshTimer = Timer(const Duration(seconds: 3), () {
-          _freshenAffectedVectorTiles(attempt: 2);
-        });
-      }
-    } else {
-      _pendingFreshCoords.removeRange(
-          0, math.min(coords.length, _pendingFreshCoords.length));
-    }
-  }
-
-  /// The cells this batch of pings actually touches — the ping's own cell
-  /// plus its blob reach (Detailed dilates 3×3) — looked up by grid index in
-  /// the freshly rendered z14 tiles so the patch carries the SERVER-resolved
-  /// status (priority merge with whatever was already in the cell).
-  List<CoverageCell> _extractOwnCells(
-      List<List<double>> coords, List<Uint8List> bodies) {
-    if (bodies.isEmpty) return const [];
-    final steps = kCoverageGridSteps[_preferences.coverageGridSize];
-    if (steps == null) return const [];
-    final reach = _preferences.coverageGridSize == 100 ? 1 : 0;
-    final wanted = <String>{};
-    for (final c in coords) {
-      final ci = (c[0] / steps[0]).floor();
-      final cj = (c[1] / steps[1]).floor();
-      for (var di = -reach; di <= reach; di++) {
-        for (var dj = -reach; dj <= reach; dj++) {
-          wanted.add('${ci + di}_${cj + dj}');
-        }
-      }
-    }
-    final out = <CoverageCell>[];
-    final seen = <int>{};
-    for (final body in bodies) {
-      for (final cell in decodeCoverageCells(body)) {
-        // A block's i/j index k by k 300 m blocks, not cells of this grid,
-        // so it can never be the user's own cell. Fresh z14 tiles carry no
-        // blocks today; this keeps a block from matching by accident.
-        if (cell.isBlock) continue;
-        if (wanted.contains('${cell.i}_${cell.j}') && seen.add(cell.id)) {
-          out.add(cell);
-        }
-      }
-    }
-    return out;
+        '[COVERAGE] Patched ${patched.length} cell(s) at your position onto the overlay st={$stSummary}');
+    notifyListeners();
   }
 
   final _slotEstimate = ZoneSlotEstimate();
@@ -2986,8 +2803,16 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// A patch must come from the same region or group, grid, preset and time
   /// filter.
-  String get coverageOverlayContext =>
-      '$coverageHostCode|${_preferences.coverageGridSize}|$radioFilterKey|$coverageOverlayDays';
+  CoverageRefreshContext? get coverageOverlayContext {
+    final host = coverageHostCode;
+    if (host == null || host.isEmpty) return null;
+    return (
+      host: host,
+      gridSize: _preferences.coverageGridSize,
+      radioKey: radioFilterKey,
+      recentDays: coverageOverlayDays,
+    );
+  }
 
   bool get discDropEnabled =>
       _preferences.discDropEnabled || _apiService.enforceDiscDrop;
@@ -4851,24 +4676,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           '[APP] Upload success: +$uploadedCount items (total: ${_pingStats.successfulUploads})');
       notifyListeners();
 
-      if (_vectorOverlayActive) {
-        // Queue the batch's coords for the +7s fresh-tile check; the user's
-        // own cells land on the map via the session patch (see
-        // _freshenAffectedVectorTiles). A DEFER or a SCOPES changes no tile
-        // (see changesCoverage), so each is left out and a batch of nothing
-        // but those arms nothing: a SCOPES uploaded after its DISC used to
-        // schedule a second refresh, retry included, for unchanged tiles.
-        final refresh = coverageRefreshFor(uploadedItems,
-            alreadyPending: _pendingFreshCoords.length);
-        _pendingFreshCoords.addAll(refresh.coords);
-        if (refresh.armsRefresh) {
-          _pendingFreshZone = coverageHostCode;
-          _vectorFreshTimer?.cancel();
-          _vectorFreshTimer = Timer(const Duration(seconds: 7), () {
-            _freshenAffectedVectorTiles(attempt: 1);
-          });
-        }
-      }
+      _tileRefresh.upload(uploadedItems);
     };
 
     // Initialize offline session service
@@ -12834,9 +12642,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _authType = null;
     _regionBorders = [];
     _borderLoader.forget();
-    _vectorFreshTimer?.cancel();
-    _pendingFreshCoords.clear();
-    _pendingFreshZone = null;
+    _tileRefresh.cancel();
     clearCoveragePatch();
     _syncRecentCoverage();
     _invalidateRepeatersForContext();
@@ -17228,7 +17034,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _noiseFloorCheckpointTimer?.cancel();
     _zoneRefreshTimer?.cancel();
     _cancelZoneGraceTimers();
-    _vectorFreshTimer?.cancel();
+    _tileRefresh.cancel();
     _mapThrottleTimer?.cancel();
     _unifiedRxHandler?.dispose();
     _meshCoreConnection?.dispose();

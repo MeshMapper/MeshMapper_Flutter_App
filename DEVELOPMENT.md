@@ -2915,20 +2915,31 @@ vector-only — every region server must serve `vector_tile.php` (the legacy ras
   overlay when `AppStateProvider.radioFilterKey` differs from the key it last applied (session
   patch and open community view dropped, like a grid change). Server first: a region door that
   answers an unknown `f_` with 400 would blank the overlay.
-- **Post-wardrive live refresh**: on upload success the queue hands the uploaded items to
-  `AppStateProvider`; +7 s later the server re-renders the affected tiles at z11–14
-  (`fresh=1`, incl. neighbouring tiles within ~0.005° — blob/border spill lands in the
-  next tile over), and the user's own cells are decoded from the fresh z14 bodies
-  (`lib/utils/mvt_cells.dart`) into a session **patch layer**: a GeoJSON source updated
-  in place above the base layer, with the base layer's copies hidden via `setFilter`.
-  The base source is never swapped — nothing visibly changes except the changed cells.
-  A second check runs at +10 s only when the first found no changes. Logged under
-  `[COVERAGE]`.
-  z11-13 refreshes send `If-None-Match: *`: the server still renders and warms
-  its cache, but returns a body-free 304 with its `X-Tile-Changed` verdict.
-  That verdict still drives the existing retry decision. A server returning
-  200 remains supported. z14 stays unconditional and supplies the complete
-  tile bytes for live cell updates, including unchanged server verdicts.
+- **Post-wardrive live refresh**. With the overlay active, an upload that can
+  change coverage arms a seven-second timer. `CoverageTileRefresh` requests only
+  z14 with unconditional `fresh=1` GETs, using the overlay's region or group,
+  grid, radio preset, recent-day window and `cf=2`. The patch only needs z14
+  bodies. Lower zooms use normal MapLibre requests and cache revalidation.
+  Smart Pinging keeps its separate z13 lookup.
+  - Queue up to 16 fixes. Reserve their containing tiles first, then include
+    spill within 0.005 degrees on each side, including intermediate rows at
+    high latitudes. Deduplicate, cap at 56 tiles and fetch four at a time.
+  - Decode the current sweep's fine cells using `kCoverageGridSteps`. Apply
+    server statuses immediately, even on an unchanged verdict. Simplified
+    takes the centre cell and Detailed takes its 3 by 3 neighbourhood.
+    `AppStateProvider` keeps the newest 5,000 cells. The map updates its
+    GeoJSON patch in place and hides matching base cells with `setFilter`.
+    The base source stays in place.
+  - Retry a fix once, three seconds after the sweep, if its centre is missing
+    or its containing tile explicitly reports unchanged. Include its attempted
+    spill tiles in that retry. Otherwise retry only failed requests. A filtered
+    hit with no verdict is complete. An old patch, a blob neighbour or a change
+    elsewhere in the batch cannot satisfy a missing centre.
+  - Each sweep takes a snapshot. New uploads keep their own seven-second timer,
+    share work with pending retries and take priority at the queue limit.
+    Sweeps run serially. Disabling the overlay, switching servers or changing
+    the coverage context invalidates stale work before it can patch or retry.
+    Moving within the same group keeps the coverage host.
 - **GOTCHA — never partial-update a fill layer**: `setLayerProperties` serializes with
   `skipNulls: false`; any `FillLayerProperties` field left null is RESET to its
   style-spec default on iOS/web (`fill-color` → black). Always resend the full colour
@@ -2938,7 +2949,8 @@ vector-only — every region server must serve `vector_tile.php` (the legacy ras
   small-int `i`/`j` properties (as an `"i_j"` string) instead — see
   `_applyBasePatchFilter`.
 - **Files**: `lib/widgets/map_widget.dart` (`_addCoverageOverlay`, `_applyCoveragePatch`),
-  `lib/providers/app_state_provider.dart` (`_freshenAffectedVectorTiles`),
+  `lib/providers/app_state_provider.dart` (`_patchOwnCells`),
+  `lib/services/coverage_tile_refresh.dart`, `lib/utils/coverage_refresh.dart`,
   `lib/services/api_service.dart` (`freshenVectorTile`),
   `lib/utils/coverage_tile_palette.dart`, `lib/utils/mvt_cells.dart`.
 
@@ -2968,7 +2980,7 @@ after both `_currentZone = newZone` assignments in the `/status` handler.
   Regional Settings card adds a `Region` row with the full group code beside the member code
   (`RegionalConfigCard.groupCode`), hidden in Offline Mode. Labels never bump `mapRevision`
   (Rule 9). Coverage: `coverageHostCode` (group code, else zone code) is the subdomain the
-  coverage overlay's tile template, the post-wardrive `fresh=1` refetch (`_pendingFreshZone`),
+  coverage overlay's tile template, the post-wardrive `fresh=1` refetch (`CoverageRefreshContext.host`),
   both coverage taps (`fetchCellCoverage`, `fetchRepeaterCoveragePoints`; `app_coverage.php` is
   never sent a `zone` in its body) and Smart Pinging's tiles (`_syncRecentCoverage` configures
   `RecentCoverageService` with it) are read from, because the group's own site

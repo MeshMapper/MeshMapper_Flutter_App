@@ -1,5 +1,7 @@
 import '../models/api_queue_item.dart';
 
+const maxPendingCoverageFixes = 16;
+
 /// Whether an uploaded item of [type] can change a coverage tile.
 ///
 /// A DEFER is kept in a server table nothing renders, and a SCOPES is a
@@ -14,7 +16,7 @@ bool changesCoverage(String type) =>
 ({bool armsRefresh, List<List<double>> coords}) coverageRefreshFor(
   Iterable<ApiQueueItem> items, {
   required int alreadyPending,
-  int cap = 16,
+  int cap = maxPendingCoverageFixes,
 }) {
   var arms = false;
   final coords = <List<double>>[];

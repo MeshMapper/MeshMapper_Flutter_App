@@ -2729,10 +2729,9 @@ class ApiService {
   /// fresh tile bytes back so the caller can patch the user's own cells onto
   /// the map without touching the rest of the overlay.
   ///
-  /// z11-13 only warm the server cache. If-None-Match: * lets the server
-  /// finish the fresh render and return its change verdict without a body.
-  /// z14 stays unconditional: its bytes supply the live coverage patch even
-  /// when the server's previous cached copy was already up to date.
+  /// The upload sweep requests only z14, unconditionally, even when the
+  /// previous cached copy was already up to date. Explicit z11-13 callers
+  /// retain the verdict-only If-None-Match: * behaviour.
   ///
   /// `changed`: true/false from the X-Tile-Changed header; null on network
   /// failure, an unexpected status, or an absent header. A requested z11-13
