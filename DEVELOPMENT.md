@@ -559,7 +559,7 @@ and overheated the device during wardriving.
 Instead the map is isolated:
 - `AppStateProvider` exposes `mapRevision`, an integer bumped only when
   **map-rendered** state changes (TX/RX/disc/trace markers, echoes, zone
-  repeater load, history view, marker/log clears, marker-style prefs).
+  repeater load, region border updates, history view, marker/log clears, marker-style prefs).
 - Two helpers drive it: `_notifyMapNow()` (bump + immediate notify, for
   low-frequency changes) and `_notifyMapThrottled()` (bump + ~250 ms
   leading+trailing coalescing, for the high-frequency RX/echo storm — caps map
@@ -615,7 +615,7 @@ basemap) can have its first push silently dropped: the native style object is
 valid and every method-channel call succeeds, but the GL render thread has not
 committed the new style yet, so the data is accepted and never drawn. 250 ms
 later `_runAndroidStyleResync` re-pushes it all, push for push: coverage overlay
-and its cell-highlight layers, region borders (signature reset to `-1` first so
+and its cell-highlight layers, region borders (revision reset to `-1` first so
 the build-driven watcher repaints them if this push is the one that gets
 dropped), then the full annotation sync (repeaters, coverage ping symbols
 including the deferred pins, GPS puck source, focus lines, distance labels),
@@ -2995,6 +2995,11 @@ after both `_currentZone = newZone` assignments in the `/status` handler.
   `_invalidateRepeatersForContext` and the scope lifecycle's "list still current" check all
   compare the key, so a move inside the group neither clears nor refetches either list, and two
   members racing a fetch collapse to one request.
+- **Border redraws.** `RegionBorderState` publishes a new `regionBorderRevision` and
+  calls `_notifyMapNow()` when cached or downloaded outlines replace the current ones,
+  or visible data is cleared. The map watches that revision so coordinate edits with
+  unchanged point counts redraw. Unchanged zone checks and repeated clears do no work.
+  Showing, hiding and refreshing borders use the same asynchronous layer queue.
 - **Border loading** (`lib/services/border_loader.dart`). A group's `/border` answer can be
   several MB, so `BorderLoader` gates every request made from the zone check: one at a time
   (the guard holds until the request has really ended), one load per context and `border_hash`,

@@ -69,6 +69,81 @@ void main() {
         return result == null ? null : BorderAnswer(result, borderHash: hash);
       };
 
+  group('map border refresh', () {
+    late RegionBorderState borders;
+    late List<(int, BorderPolygons)> frames;
+
+    setUp(() {
+      frames = [];
+      borders = RegionBorderState(() {
+        frames.add((borders.revision, borders.polygons));
+      });
+    });
+
+    BorderPolygons islands(double width) => [
+          for (final west in [125.0, 126.0])
+            {
+              'code': 'DVO',
+              'polygon': [
+                [7.0, west],
+                [7.0, west + width],
+                [7.5, west],
+                [7.0, west],
+              ],
+            },
+        ];
+
+    Future<void> load(String hash, BorderPolygons? polygons) async {
+      final result = await loader.ensure(
+        contextKey: 'DVO',
+        borderHash: hash,
+        fetch: answer(polygons, hash: hash),
+        onStale: borders.clear,
+      );
+      if (result != null) borders.replace(result);
+    }
+
+    test('moving edges with unchanged codes and point counts repaints once',
+        () async {
+      await load('first', islands(0.1));
+      await load('moved', islands(0.2));
+      await load('moved', islands(0.2));
+      expect(frames.map((frame) => frame.$1), [1, 2]);
+      expect(frames.first.$2, islands(0.1));
+      expect(frames.last.$2, islands(0.2));
+      expect(fetches, 2);
+      expect(() => borders.polygons.clear(), throwsUnsupportedError);
+    });
+
+    test('leaving and re-entering clears once and repaints from cache',
+        () async {
+      await load('first', islands(0.1));
+      loader.forget();
+      borders.clear();
+      borders.clear();
+      await load('first', null);
+      expect(frames.map((frame) => frame.$1), [1, 2, 3]);
+      expect(frames[1].$2, isEmpty);
+      expect(frames.last.$2, islands(0.1));
+      expect(fetches, 1);
+    });
+
+    test('stale borders clear before a new zone request finishes', () async {
+      await load('first', islands(0.1));
+      final failed = await loader.ensure(
+        contextKey: 'OTHER',
+        onStale: borders.clear,
+        fetch: () async {
+          expect(frames.last.$2, isEmpty);
+          return null;
+        },
+      );
+      expect(failed, isNull);
+      expect(frames.length, 2);
+      expect(frames.last.$2, isEmpty);
+    });
+  });
+
   group('without border_hash (old server)', () {
     test('loads once per context and never asks again while loaded', () async {
       final first = await loader.ensure(

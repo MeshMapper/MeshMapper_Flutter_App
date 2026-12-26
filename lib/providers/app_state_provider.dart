@@ -1575,8 +1575,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _carpeaterCapNotice = null;
   }
 
-  // Regional boundary polygons (from /border API — always displayed on map)
-  List<Map<String, dynamic>> _regionBorders = [];
+  // Publish a new snapshot only when the loader returns data or we clear it.
+  late final _regionBorders = RegionBorderState(_notifyMapNow);
   final BorderLoader _borderLoader =
       BorderLoader(cache: kIsWeb ? null : HiveBorderCacheStore());
 
@@ -2627,8 +2627,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// Regional boundary polygons loaded from the /border API.
   /// Each entry is a `{code: String, polygon: List<List<num>>}` map where
   /// `polygon` holds `[lat, lon]` pairs in the server's original order.
-  List<Map<String, dynamic>> get regionBorders =>
-      List.unmodifiable(_regionBorders);
+  BorderPolygons get regionBorders => _regionBorders.polygons;
+  int get regionBorderRevision => _regionBorders.revision;
 
   // Regional channels getter (for UI)
   List<String> get regionalChannels => List.unmodifiable(_regionalChannels);
@@ -10877,8 +10877,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _currentZone = null;
       _nearestZone = null;
       _lastZoneCheckPosition = null;
-      _regionBorders = [];
       _borderLoader.forget();
+      _regionBorders.clear();
       debugLog('[GEOFENCE] Cleared zone data for offline mode');
     } else {
       // Stop auto-save timer when leaving offline mode
@@ -10980,8 +10980,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _currentZone = null;
       _nearestZone = null;
       _lastZoneCheckPosition = null;
-      _regionBorders = [];
       _borderLoader.forget();
+      _regionBorders.clear();
       debugLog('[GEOFENCE] Cleared zone data for offline mode');
 
       // Smart Pinging has no server to ask in Offline Mode.
@@ -12640,8 +12640,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _nearestZone = null;
     _lastZoneCheckPosition = null;
     _authType = null;
-    _regionBorders = [];
     _borderLoader.forget();
+    _regionBorders.clear();
     _tileRefresh.cancel();
     clearCoveragePatch();
     _syncRecentCoverage();
@@ -13908,9 +13908,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           _fetchBorderPolygons(newZoneCode, fix: position); // fire-and-forget
         }
       } else {
-        _regionBorders = [];
-        _borderLoader.forget();
         _currentZone = null;
+        _borderLoader.forget();
+        _regionBorders.clear();
         _syncRecentCoverage();
         _nearestZone = result['nearest_zone'] as Map<String, dynamic>?;
         final nearestName = _nearestZone?['name'] ?? 'Unknown';
@@ -14946,11 +14946,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       // Per server: one server's saved borders are never shown for another.
       contextKey: ServerConfig.scoped(key),
       borderHash: hash is String && hash.isNotEmpty ? hash : null,
-      onStale: () {
-        if (_regionBorders.isEmpty) return;
-        _regionBorders = [];
-        notifyListeners();
-      },
+      onStale: _regionBorders.clear,
       accept: (polygons) =>
           bordersFitZone(polygons, zoneCode: zone, groupMembers: members),
       fetch: () {
@@ -14969,10 +14965,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       // old context, so clear it and load the new one now rather than on
       // the next zone tick.
       _borderLoader.forget();
-      if (_regionBorders.isNotEmpty) {
-        _regionBorders = [];
-        notifyListeners();
-      }
+      _regionBorders.clear();
       final next = zoneCode;
       if (next != null && _inZone == true) {
         unawaited(_fetchBorderPolygons(next));
@@ -14980,9 +14973,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     if (result == null) return;
-    _regionBorders = result;
+    _regionBorders.replace(result);
     debugLog('[BORDER] Loaded ${result.length} polygon(s) for $iata');
-    notifyListeners();
   }
 
   // ============================================

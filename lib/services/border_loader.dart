@@ -9,6 +9,28 @@ import '../utils/debug_logger_io.dart';
 /// Region border polygons as `/border` sends them: `{code, polygon}` maps.
 typedef BorderPolygons = List<Map<String, dynamic>>;
 
+/// The outlines currently published to the map. A new snapshot can move
+/// every vertex while keeping the same zone codes and point counts.
+class RegionBorderState {
+  RegionBorderState(this._onChanged);
+
+  final VoidCallback _onChanged;
+  BorderPolygons _polygons = const [];
+  int _revision = 0;
+
+  BorderPolygons get polygons => _polygons;
+  int get revision => _revision;
+
+  void replace(BorderPolygons next) {
+    if (next.isEmpty && _polygons.isEmpty) return;
+    _polygons = List.unmodifiable(next);
+    _revision++;
+    _onChanged();
+  }
+
+  void clear() => replace(const []);
+}
+
 /// One `/border` answer.
 class BorderAnswer {
   final BorderPolygons polygons;

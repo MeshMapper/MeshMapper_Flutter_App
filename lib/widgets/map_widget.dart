@@ -1039,11 +1039,11 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   // pixel-radius derived and become wrong if the user zooms far enough).
   static const double _spiderCollapseZoomDelta = 0.25;
 
-  // Regional boundary (from /border API — always visible)
+  // Regional boundary layer from the /border API.
   static const _regionBorderSourceId = 'region-border-source';
   static const _regionBorderLineLayerId = 'region-border-line';
   static const _regionBorderLabelLayerId = 'region-border-label';
-  int _lastBordersSignature = -1;
+  int _lastRegionBorderRevision = -1;
 
   // Tracks which marker style preference the coverage images are currently
   // registered for. When the user changes their preference, we re-register.
@@ -2563,15 +2563,13 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       }
     }
 
-    // Watch for region boundary polygon changes. Signature is derived from
-    // the polygon codes AND point counts so zone transfers (same code, new
-    // shape) and refreshes both trigger a rebuild.
-    final borders = appState.regionBorders;
-    final bordersSig = Object.hashAll(borders.map(
-      (p) => Object.hash(p['code'], (p['polygon'] as List?)?.length ?? 0),
-    ));
-    if (bordersSig != _lastBordersSignature && _isMapReady && _styleLoaded) {
-      _lastBordersSignature = bordersSig;
+    // The provider publishes one revision per accepted replacement or clear.
+    // Unrelated map rebuilds need no polygon scan.
+    final borderRevision = appState.regionBorderRevision;
+    if (borderRevision != _lastRegionBorderRevision &&
+        _isMapReady &&
+        _styleLoaded) {
+      _lastRegionBorderRevision = borderRevision;
       if (_showRegionBorders) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _refreshRegionBorders(appState);
@@ -3552,9 +3550,9 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       _lastOverlayHostCode = _overlayHostKey(appState);
 
       // Regional boundary layer — style reload wipes custom sources/layers.
-      // Reset the signature so the build()-driven watcher will repaint even
+      // Reset the revision so the build()-driven watcher will repaint even
       // if the polygon list hasn't changed (it almost always hasn't).
-      _lastBordersSignature = -1;
+      _lastRegionBorderRevision = -1;
       if (!_canContinueStyleRestore()) return;
       await _refreshRegionBorders(appState);
       if (!_canContinueStyleRestore()) return;
@@ -3702,10 +3700,10 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       return;
     }
 
-    // Region borders. Reset the signature first so the build-driven watcher
+    // Region borders. Reset the revision first so the build-driven watcher
     // repaints them too if this push is the one that gets dropped.
     try {
-      _lastBordersSignature = -1;
+      _lastRegionBorderRevision = -1;
       await _refreshRegionBorders(appState);
     } catch (e) {
       debugError('[MAP] Android re-sync: region borders failed: $e');
@@ -3767,7 +3765,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   ///
   /// What that retry recovers is narrower than a full re-push. It rewrites the
   /// repeater source and the GPS puck, and it repaints the region borders
-  /// because the borders signature was reset to -1 on the way in. The coverage
+  /// because the border revision was reset to -1 on the way in. The coverage
   /// ping symbols are NOT re-pushed: nothing about them changed, so the
   /// annotation manager takes its unchanged branch and skips them. Those pins
   /// come back only from the concurrent sync that superseded this one, or from
@@ -6502,9 +6500,8 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   }
 
   /// Rebuilds the regional boundary layer from `appState.regionBorders`.
-  /// Always-on: renders whenever polygons are present, independent of BLE
-  /// or auth state. Idempotent — safe to call repeatedly (removes existing
-  /// source/layers first).
+  /// Remove the previous outlines first, including when the user has hidden
+  /// borders or left the zone while a refresh was queued.
   ///
   /// One rebuild runs at a time. Calls that arrive while one is running
   /// coalesce into a single follow-up rebuild, which reads the borders and
@@ -6529,6 +6526,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       await _mapController!.removeSource(_regionBorderSourceId);
     } catch (_) {}
 
+    if (!mounted || !_showRegionBorders || !_styleLoaded) return;
     final borders = appState.regionBorders;
     if (borders.isEmpty) return;
 
@@ -7341,11 +7339,9 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     setState(() {
       _showRegionBorders = !_showRegionBorders;
     });
-    if (_showRegionBorders) {
-      _refreshRegionBorders(appState);
-    } else {
-      _removeRegionBorders();
-    }
+    // Keep removal in the same queue as redraws so a pending load cannot
+    // put the layer back after the user hides it.
+    _refreshRegionBorders(appState);
   }
 
   void _toggleRepeaters(AppStateProvider appState) {
@@ -7354,19 +7350,6 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     });
     // Re-push the repeater source: real features when shown, empty when hidden.
     _syncRepeaterSymbols(appState);
-  }
-
-  void _removeRegionBorders() {
-    if (_mapController == null) return;
-    try {
-      _mapController!.removeLayer(_regionBorderLabelLayerId);
-    } catch (_) {}
-    try {
-      _mapController!.removeLayer(_regionBorderLineLayerId);
-    } catch (_) {}
-    try {
-      _mapController!.removeSource(_regionBorderSourceId);
-    } catch (_) {}
   }
 
   void _toggleNorthMode() {
