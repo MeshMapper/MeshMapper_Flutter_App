@@ -32,6 +32,7 @@ Future<void> openDetails(WidgetTester tester, String title) async {
 }
 
 void main() {
+  const alpha = String.fromEnvironment('MESH_MAPPER_BUILD') == 'alpha';
   testWidgets('page 6 locks setup and swiping during completion',
       (tester) async {
     // Location disclosure already agreed, so setup opens the background
@@ -657,6 +658,8 @@ void main() {
     await tester.pumpWidget(host());
     await goToPage(tester, 3);
 
+    expect(find.textContaining('Alpha drives never update the live map'),
+        alpha ? findsOneWidget : findsNothing);
     expect(
       find.textContaining(
         'Coverage collected in Online Mode contributes automatically',
@@ -740,6 +743,8 @@ void main() {
     await goToPage(tester, 11);
 
     expect(find.text('MyMeshMapper allows you to:'), findsOneWidget);
+    expect(find.textContaining('Live accounts are separate'),
+        alpha ? findsOneWidget : findsNothing);
     expect(find.textContaining('Claim repeaters the user administers'),
         findsNothing);
     expect(find.text('Claim and manage repeaters you administer.'),
@@ -769,8 +774,14 @@ void main() {
       find.textContaining(
         'Settings > About & Support > Submit Feedback',
       ),
-      findsOneWidget,
+      alpha ? findsNothing : findsOneWidget,
     );
+    expect(find.textContaining('Settings > About & Support > Discord'),
+        alpha ? findsOneWidget : findsNothing);
+    expect(find.textContaining('same channel as the Alpha announcements'),
+        alpha ? findsOneWidget : findsNothing);
+    expect(find.textContaining('attach them to the report'),
+        alpha ? findsNothing : findsOneWidget);
     expect(
       find.textContaining('steps needed to reproduce it'),
       findsOneWidget,

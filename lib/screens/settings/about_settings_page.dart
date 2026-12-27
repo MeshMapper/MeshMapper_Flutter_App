@@ -157,12 +157,13 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => OnboardingGuidePresenter().showManual(context),
               ),
-            ListTile(
-              leading: const Icon(Icons.feedback_outlined),
-              title: const Text('Submit Feedback'),
-              subtitle: const Text('Report bugs or request features'),
-              onTap: () => _showBugReportDialog(context, appState),
-            ),
+            if (!ServerConfig.isAlpha)
+              ListTile(
+                leading: const Icon(Icons.feedback_outlined),
+                title: const Text('Submit Feedback'),
+                subtitle: const Text('Report bugs or request features'),
+                onTap: () => _showBugReportDialog(context, appState),
+              ),
           ]),
           // Debug logs are mobile only. The web build keeps no log files.
           if (!kIsWeb)

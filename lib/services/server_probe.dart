@@ -20,6 +20,7 @@ Future<String> probeDevServer({
   required String appVersion,
   Duration timeout = const Duration(seconds: 10),
 }) async {
+  if (ServerConfig.serverLocked) return 'This build has a fixed server.';
   const host = ServerConfig.devDomain;
 
   int status;

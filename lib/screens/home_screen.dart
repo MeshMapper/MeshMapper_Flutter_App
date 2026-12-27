@@ -531,7 +531,9 @@ class _HomeScreenState extends State<HomeScreen> {
         // Landscape: floating status bar overlay (hidden during history view)
         if (isLandscape && !appState.viewingHistorySession)
           Positioned(
-            top: appState.devServerActive ? 44 : 16,
+            top: appState.devServerActive
+                ? DevServerBanner.reservedHeight(context) + 16
+                : 16,
             left: leftInset + 72,
             right: 60,
             child: Center(

@@ -77,6 +77,9 @@ class _Bed {
 
   Map<String, String> environment([Map<String, String> extra = const {}]) => {
         'HOME': '$path/home',
+        'TMPDIR': path,
+        'TMP': path,
+        'TEMP': path,
         'PATH': '$path/bin:/usr/bin:/bin',
         'LANG': 'C',
         'JDK21_HOME': '$path/jdk',
@@ -250,7 +253,7 @@ void main() {
             .allMatches(command)
             .map((m) => m.group(1))
             .toSet();
-        expect(names, {'APP_VERSION'}, reason: command);
+        expect(names, {'APP_VERSION', 'MESH_MAPPER_BUILD'}, reason: command);
       }
 
       expect(sharedAppKeyDefines, 0);
@@ -581,12 +584,27 @@ void main() {
       const hook = 'home/.config/meshmapper/register-release';
       bed.write(hook, '#!/bin/sh\ntouch called\n');
       bed.run('chmod', ['+x', hook]);
-      for (final type in ['dev', 'beta', 'prod', 'stable']) {
+      for (final type in ['dev', 'alpha', 'beta', 'prod', 'stable']) {
         final result = bed.run('bash',
-            ['Build.sh', '--type', type, '--version', '1.5.0', '--dry-run']);
+            ['Build.sh', '--type', type, '--version', '1.5.0', '--dry-run'],
+            extra: _retiredKey);
         expect(result.exitCode, 0, reason: _out(result));
-        final targets = type == 'dev' ? 'dev' : 'dev live';
-        expect(_out(result), contains('Registration targets: $targets\n'));
+        final target = type == 'dev' || type == 'alpha' ? 'dev' : 'live';
+        final lane = type == 'stable' ? 'prod' : type;
+        final output = _out(result);
+        expect(output, contains('Registration targets: $target\n'));
+        expect(output, contains('Release type: $lane\n'));
+        expect(output, isNot(contains('dev live')));
+        expect(output, isNot(contains('synthetic-store-password')));
+        expect(output, isNot(contains('synthetic-retired-key')));
+        expect(File('${bed.path}/.last_build').existsSync(), isFalse);
+        expect(File('${bed.path}/.build_version').existsSync(), isFalse);
+        expect(Directory('${bed.path}/home/Documents').existsSync(), isFalse);
+        final planned = _plannedBuilds(output);
+        expect(planned, hasLength(3));
+        for (final command in planned) {
+          expect(command, contains('--dart-define=MESH_MAPPER_BUILD=$lane'));
+        }
         expect(File('${bed.path}/called').existsSync(), isFalse);
       }
     });
@@ -608,8 +626,8 @@ if sys.argv[1] == 'record':
     for arg in ['--apk', '--aab', '--ipa']:
         assert pathlib.Path(sys.argv[sys.argv.index(arg) + 1]).read_text() == 'replacement'
     pathlib.Path(sys.argv[sys.argv.index('--out') + 1]).write_text('new record')
-    if '--dev-out' in sys.argv:
-        pathlib.Path(sys.argv[sys.argv.index('--dev-out') + 1]).write_text('dev copy')
+    assert '--dev-out' not in sys.argv
+    assert sys.argv[sys.argv.index('--environment') + 1] == 'live'
 ''');
       final fake = File('${bed.path}/bin/flutter');
       fake.writeAsStringSync(fake.readAsStringSync().replaceFirst(
@@ -654,7 +672,8 @@ test -z "${SIGNING_STORE_PASSWORD:-}${ASC_KEY_ID:-}${MESHMAPPER_API_KEY:-}"
 test -s "$1"
 test -s .last_build
 grep -q '^RELEASE_TYPE=beta$' .last_build
-test -s "$(dirname "$1")/dev/$(basename "$1")"
+grep -q '^REGISTRATION_ENVIRONMENT=live$' .last_build
+test ! -e "$(dirname "$1")/dev/$(basename "$1")"
 echo "$1" >> calls
 exit 9
 ''');
@@ -684,7 +703,7 @@ exit 9
       addTearDown(bed.dispose);
       bed.write('.build_version', '1.4.3\n');
       bed.write('.last_build', 'VERSION_NUMBER=1.4.3\n');
-      for (final type in ['dev', 'prod']) {
+      for (final type in ['dev', 'alpha', 'beta', 'prod']) {
         final result = bed.run('bash', [
           'Build.sh',
           '--type',

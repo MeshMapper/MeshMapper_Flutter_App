@@ -125,8 +125,9 @@ never runs the walk, so a pass there says nothing about a phone.
 
 # Non-interactive (signing passwords from ~/.meshmapper_release.env or env vars)
 ./Build.sh --type dev --version 1.3.1                 # Dev only
-./Build.sh --type beta --version 1.3.1                # beta on Dev and production
-./Build.sh --type prod --version 1.3.1                # stable on Dev and production
+./Build.sh --type alpha --version 1.3.1               # Alpha testers, Dev only
+./Build.sh --type beta --version 1.3.1                # Beta testers, Live only
+./Build.sh --type prod --version 1.3.1                # Stable, Live only
 ./Build.sh --type prod --version 1.3.1 --dry-run      # print resolved plan and build commands, build nothing
 
 # Upload the built iOS archive to App Store Connect (needs ASC API key, see upload_ios.sh)
@@ -208,9 +209,9 @@ a release and at upload.
 
 Build.sh then writes a release record (`format` `meshmapper.app-release.v1`)
 to `~/Documents/MeshMapper_Apps/records/MeshMapper-<tag>.release.json` and names
-it in `.last_build` as `RELEASE_RECORD`. It holds the channel (`--type prod` is
-`stable`, `--type dev` is `beta`), the stable version (build name), the API
-epoch in Unix seconds, the verification environment (`live`), the commit,
+it in `.last_build` as `RELEASE_RECORD`. It holds the build type, channel,
+version (build name), API epoch in Unix seconds, verification environment
+(`dev` or `live`), commit,
 `secret_values_checked` (how many values the scan looked for), and per
 artifact its SHA-256, scan verdict, platform, publisher and signer:
 
@@ -230,14 +231,16 @@ store build ID: versionCode and CFBundleVersion) are separate lines in
 | Build option | Channel | Registration targets |
 | --- | --- | --- |
 | `--type dev` | Beta | Dev only |
-| `--type beta` | Beta | Dev and production |
-| `--type prod` or `--type stable` | Stable | Dev and production |
+| `--type alpha` | Beta | Dev only |
+| `--type beta` | Beta | Live only |
+| `--type prod` or `--type stable` | Stable | Live only |
 
-Dev builds use the beta channel for TestFlight compatibility. The build type
-determines which registries receive them. Beta and stable builds write paired
-records from one scan. The production record is in the records folder and the
-Dev copy is in its `dev/` subdirectory. A Dev-only build writes just the
-primary record with environment `dev`.
+Use the explicit build type for registration and distribution. Dev, Alpha and
+Beta share a prerelease channel. Each new build writes one record for its
+intended environment. The scanner checks the compiled build marker in every
+architecture against that type. A dry run builds and registers nothing.
+Before distribution verify the exact signed artifacts and server acceptance.
+Keep Alpha out of the wider Beta distribution workflow.
 
 Registration is optional on a developer machine. To enable it, the release
 operator installs a private executable at `~/.config/meshmapper/register-release`.
@@ -247,9 +250,9 @@ files and metadata are saved, the script calls the executable once with the
 absolute path of the primary record. It runs from the app checkout with only
 `HOME`, a system `PATH` and `SSH_AUTH_SOCK`. A dry run never calls it.
 
-The executable should validate the build type, paired records, actual files
-and approved signers, then register and verify the expected identities in
-each target. Use a separate manifest for each environment. Include the Play
+The executable should validate the build type, record, actual files
+and approved signers, then register and verify the expected identities on
+the selected server. Include the Play
 app signing fingerprint for Play distribution. Return zero only after all
 requested registrations are verified. Repeated imports must preserve
 withdrawals and reject conflicts. Registration does not upload to a store,
@@ -1649,7 +1652,13 @@ credited and forwarded once, like the answer it replaces.
 
 ### Switching between Live and Dev
 
-Live is the default. Developer Mode allows selecting the fixed Dev server
+On mobile the compiled `MESH_MAPPER_BUILD` selects the server before startup.
+Alpha uses Dev only. Beta and Stable use Live only. These builds ignore saved
+server choices and hide the selector. Developer Mode cannot change the server.
+Run `tool/test_build_upgrade.sh` for the simulated persistent phone replay
+across Stable, Alpha and Beta. Each step starts a new Flutter test process.
+
+Internal builds start on Live. Developer Mode allows selecting the Dev server
 without entering a key. Startup first resolves the previous effective selection
 from the existing flags and old Dev key, then durably writes a versioned
 environment before deleting that key. The selection survives an interruption
@@ -2220,11 +2229,14 @@ Continuous RSSI measurement of the idle channel, providing ambient noise data fo
 
 ### Bug Report / Debug File System
 
-Two-service system for capturing debug logs and submitting bug reports.
+Alpha feedback goes to Discord. Ticket creation and attachments are disabled.
+A tester can still explicitly submit standalone Dev logs. Upload pickers
+only list files from the selected server. Older logs without a server prefix
+remain available locally for deletion.
 
 **DebugFileLogger**:
-- Writes timestamped log files (`meshmapper-debug-{unix_timestamp}.txt`) to app documents directory
-- Auto-rotation: max 10 files, max 4.5 MB per chunk (0.5 MB safety margin under 5 MB server limit)
+- Writes timestamped log files (`{server}-meshmapper-debug-{unix_timestamp}.txt`) to app documents directory
+- Auto-rotation: max 10 files per server, max 4.5 MB per chunk (0.5 MB safety margin under 5 MB server limit)
 - 5-second flush timer (critical for iOS background suspension)
 - On by default. The stored preference (`user_preferences` box, `debug_logs_enabled`) is
   read in `main.dart` before the first file is created; startup lines are held in memory

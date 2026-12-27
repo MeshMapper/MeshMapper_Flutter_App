@@ -28,6 +28,9 @@ class _BrowserRetiredKeyStore implements ServerKeyStore {
 
 class ServerSettingsStore {
   static const String preferencesBoxName = 'user_preferences';
+  // Internal Dev validates its mode flag and server as a pair. Leave both
+  // intact when changing the developer tools in a fixed-server build.
+  static const lockedModeKey = 'fixed_server_developer_mode';
   static const String settingsKey = 'developer_server';
   static const int _version = 1;
   static const Duration _timeout = Duration(seconds: 5);
@@ -111,6 +114,9 @@ class ServerSettingsStore {
 
   Future<void> save(Box<dynamic> box, ServerSettings settings,
       {bool Function()? canCommit}) async {
+    if (ServerConfig.serverLocked) {
+      throw StateError('This build has a fixed server.');
+    }
     final current = box.get(settingsKey);
     _readVersioned(current);
     if ((current as Map)['legacy_key_removed'] != true ||
@@ -123,9 +129,15 @@ class ServerSettingsStore {
     await box.put(settingsKey, _record(settings, cleaned: true));
   }
 
+  Future<void> saveLockedDeveloperMode(Box<dynamic> box, bool enabled) =>
+      box.put(lockedModeKey, enabled);
+
   /// Commit the two settings as one Hive write.
   Future<void> disableDeveloperMode(
       Box<dynamic> box, Map<String, dynamic> preferences) async {
+    if (ServerConfig.serverLocked) {
+      throw StateError('This build has a fixed server.');
+    }
     final current = box.get(settingsKey);
     _readVersioned(current);
     if ((current as Map)['legacy_key_removed'] != true) {
@@ -143,6 +155,9 @@ class ServerSettingsStore {
       _startup ??= _applyAtStartup().whenComplete(() => _startup = null);
 
   Future<ServerSettings> _applyAtStartup() async {
+    if (ServerConfig.serverLocked) {
+      return const ServerSettings(dev: ServerConfig.isAlpha);
+    }
     final box = await Hive.openBox(preferencesBoxName, crashRecovery: false)
         .timeout(_timeout);
     final settings = await _migrate(box);

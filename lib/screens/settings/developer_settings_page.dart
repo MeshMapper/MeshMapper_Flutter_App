@@ -9,6 +9,7 @@ import '../../utils/web_file_helpers_stub.dart'
 
 import '../../providers/app_state_provider.dart';
 import '../../services/gps_simulator_service.dart';
+import '../../services/server_config.dart';
 import '../../utils/debug_logger_io.dart';
 import '../../utils/distance_formatter.dart';
 import '../../widgets/app_toast.dart';
@@ -36,7 +37,7 @@ class DeveloperSettingsPage extends StatelessWidget {
             SwitchListTile(
               secondary: const Icon(Icons.developer_mode),
               title: const Text('Developer Mode'),
-              subtitle: Text(appState.devServerActive
+              subtitle: Text(!ServerConfig.serverLocked && appState.devServerActive
                   ? 'Disable to hide developer tools and return to Live'
                   : 'Disable to hide developer tools'),
               value: appState.developerModeEnabled,
@@ -48,7 +49,8 @@ class DeveloperSettingsPage extends StatelessWidget {
               },
             ),
           ]),
-          if (appState.developerModeEnabled) const ServerSettingsCard(),
+          if (!ServerConfig.serverLocked && appState.developerModeEnabled)
+            const ServerSettingsCard(),
           SettingsSectionCard(title: 'GPS Simulator', children: [
             SwitchListTile(
               secondary: Icon(

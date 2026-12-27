@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path_provider/path_provider.dart';
 
 import '../utils/constants.dart';
+import 'server_config.dart';
 
 /// Service for writing debug logs to files on the device.
 ///
@@ -109,9 +110,16 @@ class DebugFileLogger {
     return line;
   }
 
+  // Older logs have no reliable server identity. Keep them on the phone.
+  static String get _prefix =>
+      '${ServerConfig.environment.name}-meshmapper-debug-';
+
+  static bool ownsFile(File file) =>
+      file.uri.pathSegments.last.startsWith(_prefix);
+
   /// Enable debug file logging and create a new log file
   ///
-  /// Creates a new file with format: meshmapper-debug-{unix_timestamp}.txt
+  /// Creates a new file with format {server}-meshmapper-debug-{unix_timestamp}.txt
   /// Auto-rotates old files if limit exceeded
   static Future<void> enable() {
     if (_enabled) return Future.value();
@@ -129,7 +137,7 @@ class DebugFileLogger {
 
       final dir = await getApplicationDocumentsDirectory();
       final timestamp = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      final filename = 'meshmapper-debug-$timestamp.txt';
+      final filename = '$_prefix$timestamp.txt';
       final logFile = File('${dir.path}/$filename');
       _currentLogFile = logFile;
       final sink = logFile.openWrite(mode: FileMode.append);
@@ -298,16 +306,19 @@ class DebugFileLogger {
     _pendingLogs.clear();
   }
 
-  /// List all debug log files in the app documents directory
+  /// List debug files for the selected server.
   ///
   /// Returns files sorted newest first (by filename timestamp)
-  static Future<List<File>> listLogFiles() async {
+  static Future<List<File>> listLogFiles({bool includeLegacy = false}) async {
     try {
       final dir = await getApplicationDocumentsDirectory();
       final files = dir
           .listSync()
           .whereType<File>()
-          .where((f) => f.path.contains('meshmapper-debug-'))
+          .where((file) =>
+              ownsFile(file) ||
+              (includeLegacy &&
+                  file.uri.pathSegments.last.startsWith('meshmapper-debug-')))
           .toList();
 
       // Sort by filename (contains timestamp) - newest first
@@ -348,13 +359,13 @@ class DebugFileLogger {
       content.contains(legacyStartupStubLine);
 
   /// Delete the stub files the old startup path left behind, once per launch
-  /// and best effort: at most [maxLogFiles] stats, and only a small file that
+  /// and best effort. Only a small file that
   /// is not the current one is read.
   static Future<int> deleteStartupStubs() async {
     var deleted = 0;
     try {
       final currentPath = _currentLogFile?.path;
-      for (final file in await listLogFiles()) {
+      for (final file in await listLogFiles(includeLegacy: true)) {
         if (file.path == currentPath) continue;
         try {
           if (await file.length() > maxStartupStubBytes) continue;
@@ -373,7 +384,7 @@ class DebugFileLogger {
 
   /// Delete all debug log files
   ///
-  /// Removes all files matching the meshmapper-debug-* pattern
+  /// Removes logs for the selected server and older local-only logs
   /// Closes current log file if one is active
   static Future<void> deleteAll() async {
     try {
@@ -382,7 +393,7 @@ class DebugFileLogger {
         await disable();
       }
 
-      final files = await listLogFiles();
+      final files = await listLogFiles(includeLegacy: true);
       for (var file in files) {
         await file.delete();
       }
@@ -439,7 +450,7 @@ class DebugFileLogger {
       // Start a new log file
       final dir = await getApplicationDocumentsDirectory();
       final timestamp = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      final filename = 'meshmapper-debug-$timestamp.txt';
+      final filename = '$_prefix$timestamp.txt';
       final newLogFile = File('${dir.path}/$filename');
       _currentLogFile = newLogFile;
       final newSink = newLogFile.openWrite(mode: FileMode.append);

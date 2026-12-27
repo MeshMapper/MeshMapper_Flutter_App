@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../providers/app_state_provider.dart';
 import '../services/debug_file_logger.dart';
 import '../services/debug_submit_service.dart';
+import '../services/server_config.dart';
 import '../utils/constants.dart';
 import '../utils/debug_logger_io.dart';
 import 'log_upload_consent.dart';
@@ -837,8 +838,11 @@ Future<bool> _confirmDebugLogUpload(BuildContext context) async {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'This sends app debug logs to the MeshMapper developers so they '
-              'can track down bugs. It is only for troubleshooting the app.',
+              ServerConfig.isAlpha
+                  ? 'This sends selected debug logs to MeshMapper Development. '
+                      'It is only for troubleshooting the app.'
+                  : 'This sends app debug logs to the MeshMapper developers so they '
+                      'can track down bugs. It is only for troubleshooting the app.',
             ),
             SizedBox(height: 12),
             Text(

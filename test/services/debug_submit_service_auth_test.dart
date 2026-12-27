@@ -19,7 +19,7 @@ void main() {
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('debug_submit_auth_test');
-    file = File('${dir.path}/debug_log.txt');
+    file = File('${dir.path}/live-meshmapper-debug-1700000000.txt');
     await file.writeAsString('line one\nline two\n');
   });
 
@@ -159,7 +159,7 @@ void main() {
 
   test('each piece of a split file uses its own token', () async {
     // Over the 4.5 MB piece limit, so it is split in two.
-    final big = File('${dir.path}/big_log.txt');
+    final big = File('${dir.path}/live-meshmapper-debug-1700000001.txt');
     final line = '${'x' * 99}\n';
     final sink = big.openWrite();
     for (var i = 0; i < 60000; i++) {
@@ -332,7 +332,7 @@ void main() {
 
     test('a refused log upload skips the other files of a bug report',
         () async {
-      final second = File('${dir.path}/second_log.txt');
+      final second = File('${dir.path}/live-meshmapper-debug-1700000002.txt');
       await second.writeAsString('more\n');
       final h = build(refuse: 'request');
 

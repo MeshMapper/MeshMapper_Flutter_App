@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/providers/app_state_provider.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/widgets/upload_logs_dialog.dart';
 
 /// Users kept submitting debug logs with notes like "mapped this area",
@@ -48,6 +49,9 @@ void main() {
     await openUpload(tester);
 
     expect(find.text('Upload debug logs?'), findsOneWidget);
+
+    expect(find.textContaining('MeshMapper Development'),
+        ServerConfig.isAlpha ? findsOneWidget : findsNothing);
 
     // The three things a confused user needs to read, in the dialog itself.
     expect(

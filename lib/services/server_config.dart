@@ -38,7 +38,17 @@ class ServerConfig {
   /// Public documentation shared by both sites, opened only on request.
   static const String privacyPolicyUrl = 'https://wiki.$liveDomain/privacy/';
 
-  static ServerEnvironment _environment = ServerEnvironment.live;
+  // The build selects the server before Hive, plugins or background workers
+  // start. Only the internal build can honor a saved developer choice.
+  static const buildType = String.fromEnvironment('MESH_MAPPER_BUILD',
+      defaultValue: kReleaseMode && !kIsWeb ? 'prod' : 'dev');
+  static const buildTargetMarker = 'MM-BUILD-TARGET:$buildType';
+  static const bool isAlpha = buildType == 'alpha';
+  static const bool serverLocked = buildType != 'dev';
+  static const _initial =
+      isAlpha ? ServerEnvironment.dev : ServerEnvironment.live;
+
+  static ServerEnvironment _environment = _initial;
   static ServerEnvironment get environment => _environment;
 
   // Test-only stand-ins for the browser's build key (see [apiKey]).
@@ -97,7 +107,7 @@ class ServerConfig {
   static bool ownsRecord(Object? tag) => tag == recordTag;
 
   static void use(ServerEnvironment value) {
-    if (_environment == value) return;
+    if (serverLocked || _environment == value) return;
     _environment = value;
     revision.value++;
   }
@@ -113,7 +123,7 @@ class ServerConfig {
 
   @visibleForTesting
   static void resetForTest() {
-    _environment = ServerEnvironment.live;
+    _environment = _initial;
     _liveKeyForTest = null;
     _devKeyForTest = null;
   }

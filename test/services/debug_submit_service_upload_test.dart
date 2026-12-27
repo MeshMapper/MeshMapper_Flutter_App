@@ -15,7 +15,7 @@ void main() {
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('debug_submit_test');
-    file = File('${dir.path}/debug_log.txt');
+    file = File('${dir.path}/live-meshmapper-debug-1700000000.txt');
     await file.writeAsString('line one\nline two\n');
   });
 

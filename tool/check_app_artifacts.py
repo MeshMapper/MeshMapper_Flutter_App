@@ -32,9 +32,9 @@ build in a versioned release record that the Server's release import reads.
             identity can never map to two channels.
 
 Usage:
-  tool/check_app_artifacts.py scan [--official [--unsigned-test-build]] [--secrets-file FILE] PATH...
+  tool/check_app_artifacts.py scan [--official [--build-type TYPE] [--unsigned-test-build]] [--secrets-file FILE] PATH...
   tool/check_app_artifacts.py project ios/Runner.xcodeproj/project.pbxproj
-  tool/check_app_artifacts.py record --channel beta|stable --version X.Y.Z \\
+  tool/check_app_artifacts.py record --build-type TYPE --environment live|dev --channel beta|stable --version X.Y.Z \\
       --epoch SECONDS --native-build N [--apk P] [--aab P] [--ipa P] --out FILE
   tool/check_app_artifacts.py manifest --environment live|dev \\
       [--confirm apk] [--confirm aab=DIGESTS] [--confirm ipa[=APP_ID]] RECORD...
@@ -61,6 +61,9 @@ import zipfile
 
 RECORD_FORMAT = 'meshmapper.app-release.v1'
 PACKAGE = 'net.meshmapper.app'
+# TestFlight uses beta for all prereleases. Only the compiled target separates them.
+BUILD_TARGETS = {'dev': ('beta', 'dev'), 'alpha': ('beta', 'dev'),
+                 'beta': ('beta', 'live'), 'prod': ('stable', 'live')}
 CHANNELS = {'android': ('stable', 'beta', 'dev'), 'ios': ('stable', 'beta')}
 ARCHIVE_SUFFIXES = ('.apk', '.aab', '.ipa', '.zip', '.jar', '.aar', '.apks')
 MAX_DEPTH = 3
@@ -268,10 +271,12 @@ def _main_app_plist(name: str, data: bytes):
     return plist
 
 
-def scan(path: str, secrets: list[bytes], official: bool, unsigned_test_build: bool = False) -> dict:
+def scan(path: str, secrets: list[bytes], official: bool, unsigned_test_build: bool = False,
+         build_type: str | None = None) -> dict:
     findings: list[tuple[str, str]] = []
     notes: list[str] = []
     unsigned: list[str] = []
+    target_marked = False
     needles = [(index, kind, needle) for index, value in enumerate(secrets, 1)
                for kind, needle in secret_needles(value)]
     app_plists: dict[str, dict] = {}
@@ -282,6 +287,12 @@ def scan(path: str, secrets: list[bytes], official: bool, unsigned_test_build: b
         names.append(name)
         if COMPILED_APP.search(name) and name.count('.app/') <= 1:
             compiled[name] = FLAVOR_OFFICIAL in data
+            target_marked |= b'MM-BUILD-TARGET:' in data
+            if build_type:
+                targets = {kind for kind in BUILD_TARGETS
+                           if b'MM-BUILD-TARGET:' + kind.encode('ascii') in data}
+                if targets != {build_type}:
+                    findings.append(('build-target: wrong or missing release type', name))
         for rule, patterns in RULES:
             if any(p in data for p in patterns):
                 findings.append((rule, name))
@@ -338,7 +349,8 @@ def scan(path: str, secrets: list[bytes], official: bool, unsigned_test_build: b
         notes.append('UNSIGNED LOCAL TEST BUILD without the App Attest environment entitlement: '
                      'never release or upload it')
     return {'path': path, 'sha256': sha256_file(path), 'findings': findings, 'notes': notes,
-            'ios': ios, 'plists': app_plists, 'unsigned_test_build': bool(unsigned) and not findings}
+            'ios': ios, 'plists': app_plists, 'target_marked': target_marked,
+            'unsigned_test_build': bool(unsigned) and not findings}
 
 
 def report(result: dict, out=None) -> bool:
@@ -360,6 +372,8 @@ def secrets_note(count: int) -> str:
 
 
 def cmd_scan(args) -> int:
+    if args.build_type and not args.official:
+        raise ToolError('--build-type requires --official')
     if args.unsigned_test_build and not args.official:
         raise ToolError('--unsigned-test-build applies to an --official scan only')
     secrets = read_secrets(args.secrets_file or os.environ.get('MESHMAPPER_SCAN_SECRETS_FILE'))
@@ -367,7 +381,7 @@ def cmd_scan(args) -> int:
     for path in args.paths:
         if not os.path.exists(path):
             raise ToolError(f'Not found: {path}')
-        ok = report(scan(path, secrets, args.official, args.unsigned_test_build)) and ok
+        ok = report(scan(path, secrets, args.official, args.unsigned_test_build, args.build_type)) and ok
     print(secrets_note(len(secrets)))
     return 0 if ok else 1
 
@@ -522,10 +536,13 @@ def _ios_identity(path: str) -> tuple[dict, str | None]:
     return plist, team
 
 
-def artifact_entry(kind: str, path: str, native_build: str, team: str | None, secrets: list[bytes]) -> dict:
+def artifact_entry(kind: str, path: str, native_build: str, team: str | None,
+                   secrets: list[bytes], build_type: str | None) -> dict:
     if not os.path.exists(path):
         raise ToolError(f'Not found: {path}')
-    result = scan(path, secrets, official=True)
+    result = scan(path, secrets, official=True, build_type=build_type)
+    if result['target_marked'] and not build_type:
+        raise ToolError('Use --build-type for artifacts with a compiled release type')
     entry = {'kind': kind, 'file': os.path.basename(path.rstrip('/')), 'sha256': result['sha256'],
              'scan': 'fail' if result['findings'] else 'pass'}
     if kind in ('apk', 'aab'):
@@ -568,13 +585,8 @@ def cmd_record(args) -> int:
     if not (args.apk or args.aab or args.ipa):
         raise ToolError('Name at least one of --apk, --aab or --ipa')
     channel = args.channel
-    if args.build_type:
-        expected = {'dev': ('beta', 'dev', False), 'beta': ('beta', 'live', True),
-                    'prod': ('stable', 'live', True)}
-        if (channel, args.environment, bool(args.dev_out)) != expected[args.build_type]:
-            raise ToolError('Channel, environment and output files must match the build type')
-    if args.dev_out and (not args.build_type or os.path.realpath(args.dev_out) == os.path.realpath(args.out)):
-        raise ToolError('A paired release needs a build type and distinct output files')
+    if args.build_type and (channel, args.environment) != BUILD_TARGETS[args.build_type]:
+        raise ToolError('Channel and environment must match the build type')
     if args.ipa and channel not in CHANNELS['ios']:
         raise ToolError(f'iOS has no {channel} channel')
     secrets = read_secrets(args.secrets_file)
@@ -588,17 +600,14 @@ def cmd_record(args) -> int:
         'app_version': f'APP-{args.version}' if channel == 'stable' else f'APP-{args.epoch}',
         'git_commit': args.git_commit,
         'secret_values_checked': len(secrets),
-        'artifacts': [artifact_entry(kind, path, args.native_build, args.ios_team, secrets)
+        'artifacts': [artifact_entry(kind, path, args.native_build, args.ios_team, secrets, args.build_type)
                       for kind, path in (('apk', args.apk), ('aab', args.aab), ('ipa', args.ipa)) if path],
     }
     if args.build_type:
         record['build_type'] = args.build_type
-    # Both registries must describe exactly the same artifact bytes.
-    for path, environment in ((args.out, args.environment), (args.dev_out, 'dev')):
-        if path:
-            with open(path, 'w', encoding='utf-8') as fh:
-                json.dump(dict(record, environment=environment), fh, indent=2, sort_keys=True)
-                fh.write('\n')
+    with open(args.out, 'w', encoding='utf-8') as fh:
+        json.dump(record, fh, indent=2, sort_keys=True)
+        fh.write('\n')
     failed = [a['file'] for a in record['artifacts'] if a['scan'] != 'pass']
     print(f'Release record: {args.out}')
     for artifact in record['artifacts']:
@@ -626,6 +635,10 @@ def _load_record(path: str) -> dict:
         raise ToolError(f'{path}: not a {RECORD_FORMAT} record')
     if record.get('synthetic') is not False:
         raise ToolError(f'{path}: a synthetic build is never a release')
+    if 'build_type' in record:
+        kind = record['build_type']
+        if not isinstance(kind, str) or BUILD_TARGETS.get(kind) != (record.get('channel'), record.get('environment')):
+            raise ToolError(f'{path}: channel and environment must match the build type')
     return record
 
 
@@ -734,7 +747,7 @@ def _zip(path: str, members: dict[str, bytes]) -> str:
     return path
 
 
-def _signed_apk(path: str, certificates: list[bytes]) -> str:
+def _signed_apk(path: str, certificates: list[bytes], target: bytes = b'') -> str:
     """A zip with an APK Signature Scheme v2 block naming the certificates."""
     def prefixed(item: bytes) -> bytes:
         return struct.pack('<I', len(item)) + item
@@ -751,7 +764,7 @@ def _signed_apk(path: str, certificates: list[bytes]) -> str:
     with zipfile.ZipFile(raw, 'w') as archive:
         archive.writestr('AndroidManifest.xml', b'\x03\x00\x08\x00synthetic')
         archive.writestr('lib/arm64-v8a/libapp.so',
-                         b'\x7fELF synthetic snapshot X-API-Key MM-BUILD-FLAVOR:official')
+                         b'\x7fELF synthetic snapshot X-API-Key MM-BUILD-FLAVOR:official' + target)
     data = raw.getvalue()
     eocd = data.rfind(b'PK\x05\x06')
     (cd_offset,) = struct.unpack_from('<I', data, eocd + 16)
@@ -1005,33 +1018,50 @@ def self_test() -> int:
                         '--native-build', '1797000001', '--ios-team', 'ABCDE12345', '--apk', clean,
                         '--aab', aab, '--ipa', ipa, '--secrets-file', secrets, '--synthetic', '--out', record)
         check('record succeeds', code == 0)
-        for build_type in ('dev', 'beta', 'prod'):
-            paired = build_type != 'dev'
+        for build_type in ('dev', 'alpha', 'beta', 'prod'):
+            env = 'dev' if build_type in ('dev', 'alpha') else 'live'
+            channel = 'stable' if build_type == 'prod' else 'beta'
+            target = f' MM-BUILD-TARGET:{build_type}'.encode('ascii')
+            apk_target = _signed_apk(path('target.apk'), certs, target)
+            aab_target = _zip(path('target.aab'), {
+                'base/lib/arm64-v8a/libapp.so': official_code + target, 'META-INF/UPLOAD.RSA': b'synthetic'})
+            ipa_target = _zip(path('target.ipa'), {
+                app + 'Info.plist': _plist('production'), app + 'Runner': signed_production,
+                app + 'Frameworks/App.framework/App': official_code + target})
             output = path(f'{build_type}-build.json')
-            copy = path(f'{build_type}-dev.json')
-            options = ['--build-type', build_type, '--environment', 'live' if paired else 'dev',
-                       '--channel', 'stable' if build_type == 'prod' else 'beta',
+            options = ['--build-type', build_type, '--environment', env, '--channel', channel,
                        '--version', '1.5.0', '--epoch', '1797000001', '--native-build', '1797000001',
-                       '--ios-team', 'ABCDE12345', '--apk', clean, '--ipa', ipa, '--synthetic', '--out', output]
-            code, out = run('record', *options, *(['--dev-out', copy] if paired else []))
+                       '--ios-team', 'ABCDE12345', '--apk', apk_target, '--aab', aab_target,
+                       '--ipa', ipa_target, '--synthetic', '--out', output]
+            code, out = run('record', *options)
             check(f'{build_type} registration record', code == 0)
             if code == 0:
                 with open(output, encoding='utf-8') as fh:
                     primary = json.load(fh)
-                check('record keeps the build type', primary.get('build_type') == build_type)
-                if paired:
-                    with open(copy, encoding='utf-8') as fh:
-                        check('paired records match except for environment',
-                              json.load(fh) == dict(primary, environment='dev') and primary['environment'] == 'live')
-                else:
-                    check('a dev build produces only a dev record',
-                          primary['environment'] == 'dev' and not os.path.exists(copy))
-            if not paired:
-                code, out = run('record', *options, '--environment', 'live')
-                check('dev cannot target production', code == 2 and 'build type' in out)
-            else:
-                code, out = run('record', *options)
-                check('both records are required', code == 2 and 'build type' in out)
+                check(f'{build_type} registers on {env} only',
+                      primary.get('build_type') == build_type and primary['environment'] == env)
+            other = 'live' if env == 'dev' else 'dev'
+            if code == 0:
+                with open(output, 'w', encoding='utf-8') as fh:
+                    json.dump(dict(primary, synthetic=False, environment=other), fh)
+                code, out = run('manifest', '--environment', other, '--confirm', 'apk', output)
+                check(f'{build_type} manifest rejects an altered environment', code == 2 and 'build type' in out)
+            code, out = run('record', *options[2:])
+            check(f'{build_type} record needs an explicit type', code == 2 and '--build-type' in out)
+            code, out = run('record', *options, '--environment', other)
+            check(f'{build_type} cannot target {other}', code == 2 and 'build type' in out)
+            code, out = run('record', *options, '--apk', clean)
+            check(f'{build_type} refuses a stale unmarked APK', code == 1 and 'scan=fail' in out)
+            wrong = 'beta' if env == 'dev' else 'alpha'
+            for artifact in (apk_target, aab_target, ipa_target):
+                code, out = run('scan', '--official', artifact, '--build-type', wrong)
+                check(f'{build_type} refuses wrong {wrong} target for {artifact[-3:]}',
+                      code == 1 and 'rule=build-target' in out)
+        mixed = _zip(path('mixed.apk'), {
+            'lib/arm64-v8a/libapp.so': official_code + b' MM-BUILD-TARGET:alpha',
+            'lib/x86_64/libapp.so': official_code + b' MM-BUILD-TARGET:beta'})
+        code, out = run('scan', '--official', '--build-type', 'alpha', mixed)
+        check('each architecture must target Alpha', code == 1 and 'rule=build-target' in out)
         unsigned_bundle = _zip(path('unsigned.aab'), {'base/manifest/AndroidManifest.xml': b'x',
                                                        'base/lib/arm64-v8a/libapp.so': official_code})
         code, out = run('record', '--channel', 'beta', '--version', '1.5.0', '--epoch', '1797000001',
@@ -1137,6 +1167,7 @@ def build_parser() -> argparse.ArgumentParser:
     sc = sub.add_parser('scan', help='inspect artifacts offline')
     sc.add_argument('--official', action='store_true',
                     help='also require production App Attest in iOS artifacts')
+    sc.add_argument('--build-type', choices=BUILD_TARGETS, help='require the compiled release type')
     sc.add_argument('--unsigned-test-build', action='store_true',
                     help='a local iOS test build without a code signature may lack the App Attest '
                          'entitlement; it is reported as never to be released or uploaded')
@@ -1149,8 +1180,7 @@ def build_parser() -> argparse.ArgumentParser:
     pj.set_defaults(handler=cmd_project)
 
     rc = sub.add_parser('record', help='write the release record of one build')
-    rc.add_argument('--build-type', choices=['dev', 'beta', 'prod'])
-    rc.add_argument('--dev-out', help='paired Dev record for beta and production builds')
+    rc.add_argument('--build-type', choices=BUILD_TARGETS)
     rc.add_argument('--channel', required=True, choices=['stable', 'beta', 'dev'])
     rc.add_argument('--version', required=True, help='stable version X.Y.Z (the build name)')
     rc.add_argument('--epoch', required=True, help='API epoch, Unix seconds')

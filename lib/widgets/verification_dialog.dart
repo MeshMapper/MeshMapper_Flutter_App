@@ -346,7 +346,9 @@ class _VerificationDialogState extends State<VerificationDialog> {
                 },
                 child: Text(
                     switch (step) {
-                      PersonalUploadStep.signIn => 'Sign in with MeshMapper',
+                      PersonalUploadStep.signIn => ServerConfig.isDev
+                          ? 'Sign in with MeshMapper Development'
+                          : 'Sign in with MeshMapper',
                       PersonalUploadStep.request => 'Request personal uploads',
                       null => 'Installation Status',
                     },

@@ -5,8 +5,8 @@
 # checks each artifact and writes the release record that describes them.
 #
 # Mobile builds carry no shared App key: every protected request is signed by
-# the installation (see DEVELOPMENT.md "Signed request transport"). The only
-# build define is APP_VERSION.
+# the installation (see DEVELOPMENT.md "Signed request transport"). The build
+# defines carry the app version and its release type.
 
 set -e  # Exit on any error
 
@@ -45,6 +45,12 @@ if [ "${1:-}" = "--register-only" ]; then
     exit 0
 fi
 
+usage() {
+    echo "Usage: ./Build.sh [--type dev|alpha|beta|prod|stable] [--version X.Y.Z] [--dry-run]"
+    echo "       ./Build.sh --register-only RECORD"
+    echo "Alpha uses Dev only. Beta and Stable use Live only. Dev is for internal testing."
+}
+
 CLI_TYPE=""
 CLI_VERSION=""
 DRY_RUN=0
@@ -55,17 +61,18 @@ while [ $# -gt 0 ]; do
             if [ "$1" = "--type" ]; then CLI_TYPE="$2"; else CLI_VERSION="$2"; fi
             shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
+        -h|--help) usage; exit 0 ;;
         *)
             echo "Error: Unknown argument: $1"
-            echo "Usage: ./Build.sh [--type dev|beta|prod] [--version X.Y.Z] [--dry-run]"
+            usage
             exit 1
             ;;
     esac
 done
 case "$CLI_TYPE" in
     stable) CLI_TYPE=prod ;;
-    dev|beta|prod|"") ;;
-    *) echo "Error: --type must be dev, beta, prod or stable"; exit 1 ;;
+    dev|alpha|beta|prod|"") ;;
+    *) echo "Error: --type must be dev, alpha, beta, prod or stable"; exit 1 ;;
 esac
 if [ "$DRY_RUN" = "1" ] && { [ -z "$CLI_TYPE" ] || [ -z "$CLI_VERSION" ]; }; then
     echo "Error: --dry-run requires --type and --version"
@@ -198,14 +205,16 @@ NATIVE_BUILD="$EPOCH"
 RELEASE_TYPE="$CLI_TYPE"
 if [ -z "$RELEASE_TYPE" ]; then
     echo "Release type?"
-    echo "  1) Dev     (Dev only)"
-    echo "  2) Stable  (Dev and production)"
-    echo "  3) Beta    (Dev and production)"
+    echo "  1) Dev     (internal testing)"
+    echo "  2) Stable  (Live only)"
+    echo "  3) Beta    (Live only)"
+    echo "  4) Alpha   (Dev only)"
     read -p "Select [1]: " selection
     case "${selection:-1}" in
         1) RELEASE_TYPE=dev ;;
         2) RELEASE_TYPE=prod ;;
         3) RELEASE_TYPE=beta ;;
+        4) RELEASE_TYPE=alpha ;;
         *) echo "Invalid release type"; exit 1 ;;
     esac
 fi
@@ -227,8 +236,7 @@ else
     done
 fi
 
-# Dev and Beta both use the TestFlight-compatible beta channel. Only the
-# explicit Beta and Stable choices produce a production registration.
+# The Apple beta channel is shared. Keep the audience and server explicit.
 if [ "$RELEASE_TYPE" = prod ]; then
     FILE_TAG="$VERSION_NUMBER"
     CHANNEL=stable
@@ -237,13 +245,18 @@ else
     CHANNEL=beta
 fi
 APP_VERSION="APP-$FILE_TAG"
-if [ "$RELEASE_TYPE" = dev ]; then
-    RECORD_ENV=dev
-    TARGETS=dev
-else
-    RECORD_ENV=live
-    TARGETS="dev live"
-fi
+case "$RELEASE_TYPE" in
+    dev)   RECORD_ENV=dev;  AUDIENCE="Internal testing" ;;
+    alpha) RECORD_ENV=dev;  AUDIENCE="Alpha testers, Dev mapping only" ;;
+    beta)  RECORD_ENV=live; AUDIENCE="Beta testers, Live mapping only" ;;
+    prod)  RECORD_ENV=live; AUDIENCE="Stable, Live mapping only" ;;
+esac
+
+print_target() {
+    echo "Release type: $RELEASE_TYPE"
+    echo "Audience: $AUDIENCE"
+    echo "Registration targets: $RECORD_ENV"
+}
 
 # Output directories
 ANDROID_DIR="$HOME/Documents/MeshMapper_Apps/Andriod"
@@ -252,7 +265,7 @@ RECORD_DIR="$HOME/Documents/MeshMapper_Apps/records"
 RECORD_PATH="$RECORD_DIR/MeshMapper-$FILE_TAG.release.json"
 
 # The only build defines. Every build below uses exactly this list.
-FLUTTER_DEFINES=(--dart-define="APP_VERSION=$APP_VERSION")
+FLUTTER_DEFINES=(--dart-define="APP_VERSION=$APP_VERSION" --dart-define="MESH_MAPPER_BUILD=$RELEASE_TYPE")
 BUILD_FLAGS=(--release --build-name="$VERSION_NUMBER" --build-number="$NATIVE_BUILD" "${FLUTTER_DEFINES[@]}")
 IPA_FLAGS=("${BUILD_FLAGS[@]}" --export-options-plist=ios/ExportOptions.plist)
 
@@ -289,8 +302,7 @@ if [ "$DRY_RUN" = "1" ]; then
     echo ""
     echo "============================================"
     echo "DRY RUN - nothing will be built"
-    echo "Release type: $RELEASE_TYPE"
-    echo "Registration targets: $TARGETS"
+    print_target
     if [ ! -x "$REGISTER_HOOK" ]; then echo "Registration skipped (no local hook)"; fi
     echo "Version: $APP_VERSION"
     echo "Build name: $VERSION_NUMBER"
@@ -323,6 +335,7 @@ fi
 echo ""
 echo "============================================"
 echo "MeshMapper Build Script"
+print_target
 echo "Version: $APP_VERSION"
 echo "Channel: $CHANNEL"
 echo "Build number: $NATIVE_BUILD"
@@ -381,16 +394,10 @@ STAGED_AAB="$STAGE/${AAB_PATH##*/}"
 STAGED_IPA="$STAGE/${IPA_PATH##*/}"
 STAGED_RECORD="$STAGE/${RECORD_PATH##*/}"
 
-EXTRA_RECORD=()
-if [ "$RECORD_ENV" = live ]; then
-    mkdir -p "$RECORD_DIR/dev" "$STAGE/dev"
-    EXTRA_RECORD=(--dev-out "$STAGE/dev/${RECORD_PATH##*/}")
-fi
-
 # Build Android APK
 echo "[1/3] Building Android APK..."
 flutter build apk "${BUILD_FLAGS[@]}"
-"${CHECK[@]}" scan --official build/app/outputs/flutter-apk/app-release.apk
+"${CHECK[@]}" scan --official build/app/outputs/flutter-apk/app-release.apk --build-type "$RELEASE_TYPE"
 cp build/app/outputs/flutter-apk/app-release.apk "$STAGED_APK"
 echo "✓ Built: MeshMapper-$FILE_TAG.apk"
 echo ""
@@ -398,7 +405,7 @@ echo ""
 # Build Android AAB
 echo "[2/3] Building Android AAB..."
 flutter build appbundle "${BUILD_FLAGS[@]}"
-"${CHECK[@]}" scan --official build/app/outputs/bundle/release/app-release.aab
+"${CHECK[@]}" scan --official build/app/outputs/bundle/release/app-release.aab --build-type "$RELEASE_TYPE"
 cp build/app/outputs/bundle/release/app-release.aab "$STAGED_AAB"
 echo "✓ Built: MeshMapper-$FILE_TAG.aab"
 echo ""
@@ -407,7 +414,7 @@ echo ""
 echo "[3/3] Building iOS IPA..."
 (cd ios && pod install)
 flutter build ipa "${IPA_FLAGS[@]}"
-"${CHECK[@]}" scan --official build/ios/ipa/mesh_mapper.ipa
+"${CHECK[@]}" scan --official build/ios/ipa/mesh_mapper.ipa --build-type "$RELEASE_TYPE"
 cp build/ios/ipa/mesh_mapper.ipa "$STAGED_IPA"
 echo "✓ Built: MeshMapper-$FILE_TAG.ipa"
 echo ""
@@ -417,7 +424,7 @@ echo ""
 # confirmed later, when the manifest for the server is written (DEVELOPMENT.md
 # "Release records").
 "${CHECK[@]}" record --channel "$CHANNEL" --version "$VERSION_NUMBER" --epoch "$EPOCH" \
-    --environment "$RECORD_ENV" --build-type "$RELEASE_TYPE" "${EXTRA_RECORD[@]}" \
+    --environment "$RECORD_ENV" --build-type "$RELEASE_TYPE" \
     --native-build "$NATIVE_BUILD" --ios-team "$IOS_TEAM" \
     --git-commit "$(git rev-parse HEAD 2>/dev/null || echo unknown)" \
     ${MESHMAPPER_SCAN_SECRETS_FILE:+--secrets-file "$MESHMAPPER_SCAN_SECRETS_FILE"} \
@@ -426,14 +433,12 @@ echo ""
 mv -f "$STAGED_APK" "$APK_PATH"
 mv -f "$STAGED_AAB" "$AAB_PATH"
 mv -f "$STAGED_IPA" "$IPA_PATH"
-if [ "$RECORD_ENV" = live ]; then
-    mv -f "$STAGE/dev/${RECORD_PATH##*/}" "$RECORD_DIR/dev/"
-fi
 mv -f "$STAGED_RECORD" "$RECORD_PATH"
 echo ""
 
 echo "============================================"
 echo "Build Complete!"
+print_target
 echo "Version: $APP_VERSION"
 echo "Build number: $NATIVE_BUILD"
 echo ""
@@ -448,6 +453,7 @@ echo "============================================"
 LAST_BUILD_FILE="$SCRIPT_DIR/.last_build"
 {
     echo "RELEASE_TYPE=$RELEASE_TYPE"
+    echo "REGISTRATION_ENVIRONMENT=$RECORD_ENV"
     echo "CHANNEL=$CHANNEL"
     echo "VERSION_NUMBER=$VERSION_NUMBER"
     echo "EPOCH=$EPOCH"
@@ -466,7 +472,6 @@ LAST_BUILD_FILE="$SCRIPT_DIR/.last_build"
 echo "$VERSION_NUMBER" > "$VERSION_FILE"
 
 if [ -e "$REGISTER_HOOK" ] || [ -L "$REGISTER_HOOK" ]; then
-    echo "Registration targets: $TARGETS"
     register_release "$RECORD_PATH"
 else
     echo "Registration skipped (no local hook)."

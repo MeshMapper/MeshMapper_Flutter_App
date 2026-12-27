@@ -1614,6 +1614,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   // Flag to track if preferences have been loaded from storage
   bool _preferencesLoaded = false;
   bool _preferencesWritable = false;
+  bool _lockedDeveloperMode = false;
 
   OnboardingGuideProgress _onboardingGuideProgress =
       const OnboardingGuideProgress();
@@ -2882,7 +2883,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _offlineSessionService.isRecording(filename);
 
   // Developer mode
-  bool get developerModeEnabled => _preferences.developerModeEnabled;
+  bool get developerModeEnabled => ServerConfig.serverLocked
+      ? _lockedDeveloperMode
+      : _preferences.developerModeEnabled;
   int get offlinePingCount => _apiQueueService.offlinePingCount;
   OfflineSessionService get offlineSessionService => _offlineSessionService;
 
@@ -12454,7 +12457,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// Turns developer mode on or off. Returns null on success, or a sentence
   /// saying why it was refused.
   ///
-  /// Turning it off returns the app to the live server and sets the stored
+  /// In an internal build, turning it off returns to Live and sets the stored
   /// choice back to Live, so the dev server is never active outside
   /// developer mode. That is a change of server, refused under the same
   /// rule as any other (see [serverChangeBlockedReason]).
@@ -12463,7 +12466,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (isSwitchingServer || _developerModeWrite != null) {
       return 'The server setting is being changed.';
     }
-    if (!enabled) {
+    if (!enabled && !ServerConfig.serverLocked) {
       return _saveServerChoice(
         ServerSettings.live,
         disableDeveloperMode: true,
@@ -12473,9 +12476,14 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     try {
       final box = await Hive.openBox(_preferencesBoxName, crashRecovery: false)
           .timeout(const Duration(seconds: 5));
-      await box.put('preferences',
-          _preferences.copyWith(developerModeEnabled: true).toJson());
-      _preferences = _preferences.copyWith(developerModeEnabled: true);
+      if (ServerConfig.serverLocked) {
+        await _serverSettingsStore.saveLockedDeveloperMode(box, enabled);
+        _lockedDeveloperMode = enabled;
+      } else {
+        await box.put('preferences',
+            _preferences.copyWith(developerModeEnabled: true).toJson());
+        _preferences = _preferences.copyWith(developerModeEnabled: true);
+      }
       return null;
     } catch (e) {
       debugWarn(
@@ -12505,6 +12513,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Why the server cannot be changed right now, or null when it can.
   String? get serverChangeBlockedReason {
+    if (ServerConfig.serverLocked) return 'This build has a fixed server.';
     if (isSwitchingServer) return 'The server is being changed.';
     return _serverChangeBlock;
   }
@@ -12540,6 +12549,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<String?> _saveServerChoice(ServerSettings next,
       {bool disableDeveloperMode = false}) async {
+    if (ServerConfig.serverLocked) return 'This build has a fixed server.';
     if (!_preferencesWritable) return 'Preferences are unavailable.';
     if (isSwitchingServer || _developerModeWrite != null) {
       return 'The server setting is being changed.';
@@ -12591,6 +12601,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Checks Dev's public status without changing the active server.
   Future<String> testServer() async {
+    if (ServerConfig.serverLocked) return 'This build has a fixed server.';
     final position = _currentPosition;
     if (position == null) {
       return 'No GPS fix yet. The test asks the server where you are, so '
@@ -12656,7 +12667,15 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _regionalCarpeaters = const [];
     _repeaterClaimsCache = RepeaterClaimsCache({});
 
+    if (DebugFileLogger.isEnabled) {
+      try {
+        await DebugFileLogger.disable();
+      } catch (e) {
+        debugWarn('[SERVER] Log close failed (${e.runtimeType})');
+      }
+    }
     ServerConfig.use(settings.environment);
+    await _initDebugLogs();
     debugLog(
         '[SERVER] Server changed from $from to ${ServerConfig.baseDomain}');
 
@@ -15067,7 +15086,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// Called after enabling logging or deleting files to update the UI.
   Future<void> _refreshDebugLogFiles() async {
     try {
-      _debugLogFiles = await DebugFileLogger.listLogFiles();
+      _debugLogFiles = await DebugFileLogger.listLogFiles(includeLegacy: true);
       notifyListeners();
     } catch (e) {
       debugError('[DEBUG] Failed to refresh debug log files: $e');
@@ -15081,7 +15100,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// [prepareDebugLogsForUpload], never on opening a sheet.
   Future<List<File>> listDebugLogFiles() async {
     await _refreshDebugLogFiles();
-    return _debugLogFiles;
+    return _debugLogFiles.where(DebugFileLogger.ownsFile).toList();
   }
 
   /// Prepare debug logs for upload by rotating the current log file
@@ -15101,7 +15120,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       debugLog('[DEBUG] Found ${files.length} log files available for upload');
 
       // Also refresh the main list
-      _debugLogFiles = await DebugFileLogger.listLogFiles();
+      _debugLogFiles = await DebugFileLogger.listLogFiles(includeLegacy: true);
       notifyListeners();
 
       return files;
@@ -15635,6 +15654,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     try {
+      _lockedDeveloperMode = box.get(ServerSettingsStore.lockedModeKey) == true;
       final json = box.get('preferences');
       if (json != null && json is! Map) {
         throw const FormatException('Invalid saved preferences');

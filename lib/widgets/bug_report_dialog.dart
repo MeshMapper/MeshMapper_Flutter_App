@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../providers/app_state_provider.dart';
 import '../services/debug_file_logger.dart';
 import '../services/debug_submit_service.dart';
+import '../services/server_config.dart';
 import '../utils/constants.dart';
 import '../utils/debug_logger_io.dart';
 import 'log_upload_consent.dart';
@@ -838,6 +839,7 @@ Future<BugReportResult?> showBugReportDialog(
   BuildContext context,
   AppStateProvider appState,
 ) async {
+  if (ServerConfig.isAlpha) return null;
   return showModalBottomSheet<BugReportResult>(
     context: context,
     isScrollControlled: true,

@@ -5,6 +5,7 @@ import '../../providers/app_state_provider.dart';
 import '../../services/app_auth/enrollment_client.dart';
 import '../../services/app_auth/grant_coordinator.dart';
 import '../../services/app_auth/models.dart';
+import '../../services/server_config.dart';
 import '../../utils/store_links.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/verification_dialog.dart';
@@ -426,8 +427,9 @@ class _InstallationStatusPageState extends State<InstallationStatusPage> {
         if ((showConsent || canReturn) && !appState.isPortalLoggedIn)
           TextButton(
               onPressed: mayChange ? startUploads : null,
-              child: Text(
-                  guided ? 'Sign in with MeshMapper' : 'Sign in for uploads')),
+              child: Text(ServerConfig.isDev
+                  ? 'Sign in with MeshMapper Development'
+                  : guided ? 'Sign in with MeshMapper' : 'Sign in for uploads')),
         if (showConsent && appState.isPortalLoggedIn)
           TextButton(
               onPressed: mayChange
@@ -440,7 +442,9 @@ class _InstallationStatusPageState extends State<InstallationStatusPage> {
           TextButton(
               onPressed:
                   mayChange ? () => confirm(AuthPurpose.portalReauth) : null,
-              child: const Text('Sign back in for uploads')),
+              child: Text(ServerConfig.isDev
+                  ? 'Sign back in with MeshMapper Development'
+                  : 'Sign back in for uploads')),
         if (access.canManageApplication &&
             appState.isPortalLoggedIn &&
             access.sameAccount != true)

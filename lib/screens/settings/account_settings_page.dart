@@ -92,6 +92,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage>
     final account = appState.portalAccount;
     final claims = appState.portalRepeaterClaims;
     final overview = appState.portalOverview;
+    final accountTitle = ServerConfig.isDev ? 'MeshMapper Development' : 'Account';
 
     return Scaffold(
       appBar: AppBar(
@@ -118,11 +119,19 @@ class _AccountSettingsPageState extends State<AccountSettingsPage>
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
         children: [
           if (isAutoMode) const AutoPingLockBanner(),
-          SettingsSectionCard(title: 'Account', children: [
+          SettingsSectionCard(title: accountTitle, children: [
+            if (ServerConfig.isDev)
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
+                child: Text('Development accounts are separate from Live. '
+                    'You can map without signing in.'),
+              ),
             if (!appState.isPortalLoggedIn)
               ListTile(
                 leading: const Icon(Icons.account_circle_outlined),
-                title: const Text('Sign in to MyMeshMapper'),
+                title: Text(ServerConfig.isDev
+                    ? 'Sign in or create a Development account'
+                    : 'Sign in to MyMeshMapper'),
                 subtitle: Text(appState.portalSignInInterrupted
                     ? 'Couldn’t reach MyMeshMapper. Tap to sign in again.'
                     : 'Link your radios so wardriving counts toward your account'),

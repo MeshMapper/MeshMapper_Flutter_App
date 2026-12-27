@@ -221,41 +221,51 @@ class _Note extends StatelessWidget {
   }
 }
 
-/// Shown at the top of the map for as long as the dev server is active, so
-/// a real drive is never recorded on the dev server by accident. It has no
-/// close button and cannot be dismissed: it goes when the app is back on
-/// Live.
+/// The map keeps this warning visible offline and with controls minimized.
+/// Alpha always maps on Dev, even when Developer Mode is off.
 class DevServerBanner extends StatelessWidget {
   final String serverName;
 
   const DevServerBanner({super.key, required this.serverName});
 
+  // Landscape has no app bar to clear the system status area.
+  static double reservedHeight(BuildContext context) =>
+      28 + (ServerConfig.isAlpha ? MediaQuery.paddingOf(context).top : 0.0);
+
   @override
   Widget build(BuildContext context) {
-    final inset = MediaQuery.of(context).padding;
+    final inset = MediaQuery.paddingOf(context);
+    final top = ServerConfig.isAlpha ? inset.top : 0.0;
     return Semantics(
       liveRegion: true,
-      label: 'Dev server $serverName. Nothing recorded now goes to the '
-          'live map.',
+      excludeSemantics: true,
+      label: ServerConfig.isAlpha
+          ? 'Alpha. Development server only. Your drives will not update the live map.'
+          : 'Dev server $serverName. Nothing recorded now goes to the live map.',
       child: Container(
         width: double.infinity,
-        color: Colors.deepOrange,
-        padding: EdgeInsets.fromLTRB(inset.left + 12, 5, inset.right + 12, 5),
+        height: ServerConfig.isAlpha ? reservedHeight(context) : null,
+        color: ServerConfig.isAlpha ? const Color(0xFFC62828) : Colors.deepOrange,
+        padding: EdgeInsets.fromLTRB(inset.left + 12, top + 5, inset.right + 12, 5),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             const Icon(Icons.science, size: 16, color: Colors.white),
             const SizedBox(width: 6),
             Flexible(
-              child: Text(
-                'DEV SERVER  $serverName',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 13,
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: 0.3,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  ServerConfig.isAlpha
+                      ? 'ALPHA · DEV SERVER ONLY'
+                      : 'DEV SERVER  $serverName',
+                  maxLines: 1,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 0.3,
+                  ),
                 ),
               ),
             ),

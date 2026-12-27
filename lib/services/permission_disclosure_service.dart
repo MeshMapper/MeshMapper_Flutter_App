@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'location_consent.dart';
+import 'server_config.dart';
 
 /// Service to handle Google Play prominent disclosure requirements
 /// Shows a disclosure dialog before requesting sensitive permissions
@@ -43,18 +44,28 @@ class PermissionDisclosureService {
 
   /// Where location leaves the phone, shown in both dialogs.
   static const List<String> sharingPoints = [
-    'While a mode is running, your pings are uploaded with their locations '
-        'to meshmapper.net and shown on public coverage maps.',
+    if (ServerConfig.isAlpha)
+      'While a mode is running, your pings and locations go to MeshMapper '
+          'Development. They do not update the live map.'
+    else
+      'While a mode is running, your pings are uploaded with their locations '
+          'to meshmapper.net and shown on public coverage maps.',
     'If you turn on Broadcast My Coordinates, your pings also carry your '
         'location over the mesh radio.',
-    'If you set up a Custom API Endpoint, your uploaded pings are also sent '
-        'there.',
+    if (!ServerConfig.isAlpha)
+      'If you set up a Custom API Endpoint, your uploaded pings are also sent '
+          'there.',
     'Debug logs you choose to send include your recent locations.',
   ];
 
   /// The region check (`/status`), the connect `/auth` and the heartbeat:
   /// the server checks the fix and stores only the region.
-  static const String noModePoint =
+  static const String noModePoint = ServerConfig.isAlpha
+      ? 'With no mode running, your location goes to MeshMapper Development '
+          'to check your region and keep your radio signed in. It is not saved.'
+      : _liveNoModePoint;
+
+  static const _liveNoModePoint =
       'With no mode running, your location is only sent to meshmapper.net to '
       'check your region and keep a connected radio signed in. The location '
       'itself is not saved.';

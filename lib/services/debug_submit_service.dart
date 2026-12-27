@@ -365,6 +365,13 @@ class DebugSubmitService {
     BugReportProgressCallback? onProgress,
   }) =>
       _during(() async {
+        if (ServerConfig.isAlpha) {
+          return BugReportResult.error('Use Discord for Alpha feedback.');
+        }
+        if (debugFiles != null &&
+            debugFiles.any((f) => !DebugFileLogger.ownsFile(f))) {
+          return BugReportResult.error('Select logs from this server.');
+        }
         final totalFiles = debugFiles?.length ?? 0;
         final hasFiles = totalFiles > 0;
 
@@ -681,6 +688,7 @@ class DebugSubmitService {
     required String platform,
     required String ticketType,
   }) async {
+    if (ServerConfig.isAlpha) return null;
     try {
       final payload = <String, dynamic>{
         'title': title,
@@ -736,7 +744,8 @@ class DebugSubmitService {
       debugWarn('[BUG REPORT] Ticket access check: ${failure.status.name}');
       const settings = 'Settings → Account & Access → Installation Status';
       final message = switch (failure.status) {
-        AuthStatus.verificationUnavailable || AuthStatus.rateLimited =>
+        AuthStatus.verificationUnavailable ||
+        AuthStatus.rateLimited =>
           'We couldn’t verify upload access. Open $settings or try again later.',
         AuthStatus.verificationUnsupported ||
         AuthStatus.androidKeyFailed ||
@@ -912,6 +921,11 @@ class DebugSubmitService {
   }) async {
     try {
       _pinned(session?.sessionId);
+      if (!DebugFileLogger.ownsFile(file) ||
+          (ServerConfig.serverLocked &&
+              !uploadUrl.startsWith('$_base/upload/?session_id='))) {
+        return UploadAttemptOutcome.refused;
+      }
       final filename = file.path.split('/').last;
       final fileSize = await file.length();
       final fileSizeKb = (fileSize / 1024).toStringAsFixed(1);
@@ -927,7 +941,8 @@ class DebugSubmitService {
         response =
             await _signedUpload(session, file, operationId ?? _operation());
       } else {
-        final request = http.MultipartRequest('POST', Uri.parse(uploadUrl));
+        final request = http.MultipartRequest('POST', Uri.parse(uploadUrl))
+          ..followRedirects = false;
         request.fields['key'] = _apiKey;
         if (uploadToken != null) request.fields['upload_token'] = uploadToken;
 
@@ -1111,6 +1126,7 @@ class DebugSubmitService {
     BugReportProgressCallback? onProgress,
   }) =>
       _during(() async {
+        if (!DebugFileLogger.ownsFile(file)) return false;
         final filename = file.path.split('/').last;
 
         _refusalMessage = null;

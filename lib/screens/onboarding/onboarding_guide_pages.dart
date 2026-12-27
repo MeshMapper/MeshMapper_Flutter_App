@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/app_state_provider.dart';
+import '../../services/server_config.dart';
 import '../../utils/ping_colors.dart';
 import '../../widgets/background_location_setup.dart';
 import '../../widgets/carpeater_setup_dialog.dart';
@@ -1234,9 +1235,10 @@ Widget buildPrivacyPage(BuildContext context) {
           'Review how MeshMapper shares coverage and location details before you start mapping.'),
       GuideIconRow(
         icon: Icons.public,
-        title: 'Public coverage',
-        text:
-            'Coverage collected in Online Mode contributes automatically to the public coverage maps. Coverage collected in Offline Mode contributes only after you manually upload the saved session.',
+        title: ServerConfig.isAlpha ? 'Development coverage' : 'Public coverage',
+        text: ServerConfig.isAlpha
+            ? 'Coverage collected in Online Mode contributes automatically to the Development map. Coverage collected in Offline Mode contributes only after you manually upload the saved session. Alpha drives never update the live map.'
+            : 'Coverage collected in Online Mode contributes automatically to the public coverage maps. Coverage collected in Offline Mode contributes only after you manually upload the saved session.',
         color: Colors.green,
       ),
       GuideIconRow(
@@ -1282,7 +1284,9 @@ Widget buildAccountPage(BuildContext context) {
     accent: accent,
     children: [
       GuideParagraph(
-        'Signing in to MyMeshMapper is optional, but linking your companion gives you control over the data it reports.',
+        ServerConfig.isAlpha
+            ? 'You can map without signing in. To link your companion, sign in or create a MeshMapper Development account. Live accounts are separate.'
+            : 'Signing in to MyMeshMapper is optional, but linking your companion gives you control over the data it reports.',
       ),
       GuideSectionLabel('MyMeshMapper allows you to:'),
       GuideBullet('See every companion linked to the account.'),
@@ -1336,9 +1340,10 @@ Widget buildHelpPage(BuildContext context) {
       GuideSectionLabel('Need help?'),
       GuideIconRow(
         icon: Icons.feedback_outlined,
-        title: 'Report a bug',
-        text:
-            'Open Settings > About & Support > Submit Feedback. Choose Bug, add a short title, explain what happened and the steps needed to reproduce it, then submit.',
+        title: ServerConfig.isAlpha ? 'Alpha feedback' : 'Report a bug',
+        text: ServerConfig.isAlpha
+            ? 'Open Settings > About & Support > Discord. Reply in the same channel as the Alpha announcements. For bugs, explain what happened and the steps needed to reproduce it.'
+            : 'Open Settings > About & Support > Submit Feedback. Choose Bug, add a short title, explain what happened and the steps needed to reproduce it, then submit.',
         color: accent,
       ),
       GuideIconRow(
@@ -1351,8 +1356,9 @@ Widget buildHelpPage(BuildContext context) {
         GuideIconRow(
           icon: Icons.bug_report,
           title: 'Debug logs',
-          text:
-              'If relevant debug logs are available, you can attach them to the report. Only include debug logs when you experienced an issue or a developer asked for them. Uploading debug logs does not upload your coverage data.',
+          text: ServerConfig.isAlpha
+              ? 'Use Settings > About & Support > Debug Logs > Upload to share selected logs with MeshMapper Development. Only include debug logs when you experienced an issue or a developer asked for them. Uploading debug logs does not upload your coverage data.'
+              : 'If relevant debug logs are available, you can attach them to the report. Only include debug logs when you experienced an issue or a developer asked for them. Uploading debug logs does not upload your coverage data.',
           color: Colors.orange,
         ),
       ]),

@@ -303,6 +303,11 @@ void main() {
         journal: recordingDisk);
   }
 
+  // All account widgets in this fixture use the Development server.
+  const devAccountSignIn = 'Sign in or create a Development account';
+  const devUploadSignIn = 'Sign in with MeshMapper Development';
+  const devUploadReauth = 'Sign back in with MeshMapper Development';
+
   setUp(() async {
     recordingsDir = Directory.systemTemp.createTempSync('signed-recordings-');
     Hive.init(recordingsDir.path);
@@ -5549,7 +5554,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(InstallationStatusPage), findsOneWidget);
     expect(find.text('Not yet verified'), findsOneWidget);
-    expect(find.text('Sign in to MyMeshMapper'), findsNothing);
+    expect(find.text(devAccountSignIn), findsNothing);
     expect(exchanges, isEmpty);
     expect(browser, isEmpty);
     await tester.pageBack();
@@ -5560,7 +5565,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(AccountSettingsPage), findsOneWidget);
     expect(find.text('Delete account'), findsNothing);
-    expect(find.text('Sign in to MyMeshMapper'), findsOneWidget);
+    expect(find.text(devAccountSignIn), findsOneWidget);
     expect(find.text('Upload access'), findsNothing);
     expect(status, findsNothing);
   },
@@ -5590,7 +5595,7 @@ void main() {
     }))!;
     await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
         value: app, child: const MaterialApp(home: AccountSettingsPage())));
-    expect(find.text('Sign in to MyMeshMapper'), findsOneWidget);
+    expect(find.text(devAccountSignIn), findsOneWidget);
     expect(find.text('My Repeaters'), findsNothing);
   });
 
@@ -5856,7 +5861,7 @@ void main() {
       expect(tester.getCenter(find.text('Go Offline')).dy,
           greaterThan(tester.getCenter(find.byType(FilledButton)).dy));
       await tester.tap(find.widgetWithText(FilledButton,
-          signedIn ? 'Request personal uploads' : 'Sign in with MeshMapper'));
+          signedIn ? 'Request personal uploads' : devUploadSignIn));
       await tester.pumpAndSettle();
       expect(await choice, isNull);
       await tester.runAsync(() => pumpEventQueue());
@@ -5884,7 +5889,7 @@ void main() {
       } else {
         expect(app.isPortalLoggedIn, isFalse);
         expect(exchanges, isEmpty);
-        expect(find.text('Sign in with MeshMapper'), findsOneWidget);
+        expect(find.text(devUploadSignIn), findsOneWidget);
       }
       expect(app.isConnected, isFalse);
       expect(find.text('Learn more'), findsOneWidget);
@@ -8264,7 +8269,7 @@ void main() {
     await tester.pumpWidget(ChangeNotifierProvider.value(
         value: app, child: const MaterialApp(home: InstallationStatusPage())));
     await tester.pumpAndSettle();
-    final action = find.text('Sign back in for uploads');
+    final action = find.text(devUploadReauth);
     expect(action, findsOneWidget);
     expect(find.textContaining('Update MeshMapper'), findsOneWidget);
     expect(find.text('Request personal uploads'), findsNothing);
@@ -8286,7 +8291,7 @@ void main() {
       expect(fresh.credentials.approvalId, approval);
     });
     await tester.pumpAndSettle();
-    expect(find.text('Sign back in for uploads'), findsNothing);
+    expect(find.text(devUploadReauth), findsNothing);
     expect(api.sessionId, isNull);
   });
 
@@ -8473,7 +8478,7 @@ void main() {
           value: app,
           child: const MaterialApp(home: InstallationStatusPage())));
       await tester.pumpAndSettle();
-      final action = find.text('Sign back in for uploads');
+      final action = find.text(devUploadReauth);
       expect(find.textContaining('Change upload account'), findsNothing);
       if (!owner) {
         expect(action, findsNothing);
@@ -8539,7 +8544,7 @@ void main() {
     await tester.pumpAndSettle();
     final change = find.text('Change upload account to @second');
     expect(change, findsOneWidget);
-    expect(find.text('Sign back in for uploads'), findsOneWidget);
+    expect(find.text(devUploadReauth), findsOneWidget);
     await tester.ensureVisible(change);
     await tester.tap(change);
     await tester.pumpAndSettle();
@@ -8756,7 +8761,7 @@ void main() {
     await tester.pumpWidget(ChangeNotifierProvider.value(
         value: app, child: const MaterialApp(home: InstallationStatusPage())));
     await tester.pumpAndSettle();
-    expect(find.text('Sign back in for uploads'), findsOneWidget);
+    expect(find.text(devUploadReauth), findsOneWidget);
     expect(find.text('Personal uploads with @second'), findsNothing);
     await tester.runAsync(() async {
       await coordinator.beginConsent(AuthPurpose.portalReauth);
@@ -8779,7 +8784,7 @@ void main() {
     await tester.pumpWidget(ChangeNotifierProvider.value(
         value: app, child: const MaterialApp(home: InstallationStatusPage())));
     await tester.pumpAndSettle();
-    expect(find.text('Sign back in for uploads'), findsOneWidget);
+    expect(find.text(devUploadReauth), findsOneWidget);
     final change = find.text('Change upload account');
     expect(change, findsOneWidget);
     await tester.ensureVisible(change);
@@ -8801,7 +8806,7 @@ void main() {
     await tester.pumpWidget(ChangeNotifierProvider.value(
         value: app, child: const MaterialApp(home: InstallationStatusPage())));
     await tester.pumpAndSettle();
-    final button = find.text('Sign back in for uploads');
+    final button = find.text(devUploadReauth);
     await tester.ensureVisible(button);
     await tester.tap(button);
     await tester.pumpAndSettle();
@@ -8822,7 +8827,7 @@ void main() {
     await tester.pumpWidget(ChangeNotifierProvider.value(
         value: app, child: const MaterialApp(home: InstallationStatusPage())));
     await tester.pumpAndSettle();
-    expect(find.text('Sign back in for uploads'), findsNothing);
+    expect(find.text(devUploadReauth), findsNothing);
     final change = find.text('Change upload account to @second');
     expect(change, findsOneWidget);
     await tester.ensureVisible(change);

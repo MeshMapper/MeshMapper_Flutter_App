@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/app_state_provider.dart';
+import '../services/server_config.dart';
 import '../utils/constants.dart';
 import 'settings/about_settings_page.dart';
 import 'settings/account_settings_page.dart';
@@ -37,9 +38,10 @@ class SettingsScreen extends StatelessWidget {
     final accountSubtitle = appState.isPortalLoggedIn
         ? (appState.portalAccount?.displayName ?? 'Check sign-in status')
         : 'Sign in to link your radios';
+    const support = ServerConfig.isAlpha ? 'Discord' : 'feedback';
     final aboutSubtitle = kIsWeb
-        ? 'Version ${AppConstants.appVersion}, feedback'
-        : 'Version ${AppConstants.appVersion}, feedback, debug logs';
+        ? 'Version ${AppConstants.appVersion}, $support'
+        : 'Version ${AppConstants.appVersion}, $support, debug logs';
     // The background location setting is iOS-only and the exit options are
     // Android-only, so the web build has neither.
     final generalSubtitle = kIsWeb
@@ -106,7 +108,9 @@ class SettingsScreen extends StatelessWidget {
               _FolderTile(
                 icon: Icons.account_circle_outlined,
                 title: 'MeshMapper Account',
-                subtitle: accountSubtitle,
+                subtitle: ServerConfig.isDev
+                    ? 'Development · $accountSubtitle'
+                    : accountSubtitle,
                 builder: (_) => const AccountSettingsPage(),
               ),
               _FolderTile(

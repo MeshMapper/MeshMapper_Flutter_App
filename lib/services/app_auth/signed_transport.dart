@@ -35,7 +35,8 @@ const _installationRoutes = <String, Set<AuthScope>>{
     AuthScope.repeaterClaim,
     AuthScope.repeaterUnclaim,
   },
-  '/debug/submitdebug.php/create-ticket': {AuthScope.debugUpload},
+  if (!ServerConfig.isAlpha)
+    '/debug/submitdebug.php/create-ticket': {AuthScope.debugUpload},
   '/debug/submitdebug.php/request-upload': {AuthScope.debugUpload},
   _uploadPath: {AuthScope.debugUpload},
   '/debug/submitdebug.php/upload-complete': {AuthScope.debugUpload},

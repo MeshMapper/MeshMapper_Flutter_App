@@ -1182,7 +1182,7 @@ void main() {
 
     setUp(() async {
       dir = await Directory.systemTemp.createTemp('signed-debug-');
-      log = File('${dir.path}/debug_log.txt');
+      log = File('${dir.path}/dev-meshmapper-debug-1700000000.txt');
       await log.writeAsString('line one\nline two\n');
       calls = [];
       wire = [];
