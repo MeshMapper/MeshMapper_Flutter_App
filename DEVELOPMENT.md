@@ -741,7 +741,15 @@ During an Alpha session refresh, cancel the optional background scope lookup and
 
 After admission, Alpha allows six seconds for the named scope write and its own OK. A TCP companion took 5.17 seconds to confirm a scope during testing. Keep other writers out for that same window and release early on success. A timeout keeps floods paused. An overdue OK can only settle the previous command. Background scope discovery retains its four-second hold.
 
-In Alpha, Wardriving → Advanced contains scoped floods, minimum distance and radio settings. The paused message opens Advanced directly. The map header holds the antenna selection. The compact drive bar shows the active scope or paused state, keeps Stop accessible and disables manual sends without a current grant. Auto Skip retains the existing Smart Pinging settings.
+### Alpha settings and drive controls
+
+General offers System, Light and Dark themes, units, independent sounds and platform controls. The first sound enabled after a muted upgrade leaves the other two silent. System follows device appearance at launch and while the app is open.
+
+Map groups offline tiles, coverage and markers. The sample previews use local data. Coverage Appearance stages palette and opacity until Apply. GPS Marker and Top Heard use the existing display preferences. On phones the downloaded-only switch and storage limit are in Offline Maps. Recent Only uses the effective Smart Pinging window.
+
+Wardriving groups mapping help, Auto Skip, Trace Mode, CARpeaters and Advanced. Advanced contains scoped floods, minimum distance, Path Bytes and Strong Signal Filter. Trace Mode holds Trace interval and Trace Bytes. Radio Privacy in Account & Access controls Anonymous Mode on the companion. It does not change profile visibility. Data contains API Endpoints, Upload Queue, Clear Ping Markers and Offline Sessions. Dev keeps custom forwarding suspended.
+
+The map header holds antenna selection. Show Send Ping only with a current scope grant and disable it during temporary waits. The minimized drive bar keeps Stop and the activity visible. Use the resolved session activity for a recent coverage deferral. When disconnected, a saved preference alone must not display a paused flood notice. A paused drive can open Advanced for scope setup or explicitly request renewed access.
 
 ### Auto-Ping Modes
 

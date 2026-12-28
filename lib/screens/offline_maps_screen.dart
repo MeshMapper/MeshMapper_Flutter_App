@@ -8,6 +8,8 @@ import 'package:provider/provider.dart';
 
 import '../providers/app_state_provider.dart';
 import '../services/offline_map_service.dart';
+import '../services/server_config.dart';
+import 'settings/settings_section_card.dart';
 import '../services/tile_cache_service.dart';
 import '../utils/debug_logger_io.dart';
 import '../utils/geo_validation.dart';
@@ -21,13 +23,35 @@ final Map<String, String> _downloadStyles = {
   for (final s in MapStyleExtension.downloadable) s.label: s.styleUrl,
 };
 
+class DownloadedTilesSwitch extends StatelessWidget {
+  const DownloadedTilesSwitch({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final app = context.watch<AppStateProvider>();
+    return SwitchListTile(
+      secondary: const Icon(Icons.cloud_off),
+      title: const Text(kIsWeb ? 'Hide Coverage Overlay' : 'Use Downloaded Tiles Only'),
+      subtitle: const Text(kIsWeb
+          ? 'The base map stays online.'
+          : 'Hides the coverage overlay and stops online tile requests.'),
+      value: !app.preferences.mapTilesEnabled,
+      onChanged: (value) => app
+          .updatePreferences(app.preferences.copyWith(mapTilesEnabled: !value)),
+    );
+  }
+}
+
 /// Screen for managing offline map tile downloads.
 ///
 /// Accessible from the Settings screen. The underlying [OfflineMapService]
 /// lives at the app level (via Provider), so downloads continue even after
 /// navigating away from this screen. A system notification shows progress.
 class OfflineMapsScreen extends StatefulWidget {
-  const OfflineMapsScreen({super.key});
+  const OfflineMapsScreen({super.key}) : _manageStorage = false;
+  const OfflineMapsScreen._storage() : _manageStorage = true;
+
+  final bool _manageStorage;
 
   @override
   State<OfflineMapsScreen> createState() => _OfflineMapsScreenState();
@@ -41,7 +65,7 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
     super.initState();
     // Listen for background download completions to show a toast.
     final service = context.read<OfflineMapService>();
-    service.addListener(_onServiceUpdate);
+    if (!widget._manageStorage) service.addListener(_onServiceUpdate);
     // Pull fresh per-region + total cache sizes so the storage bar reflects
     // current on-disk reality (including any ambient-cache growth since the
     // service last refreshed).
@@ -75,7 +99,8 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
     return Scaffold(
       appBar: AppBar(
         toolbarHeight: 40,
-        title: const Text('Offline Maps', style: TextStyle(fontSize: 18)),
+        title: Text(widget._manageStorage ? 'Manage Storage' : 'Offline Maps',
+            style: const TextStyle(fontSize: 18)),
       ),
       body: !service.initialized
           ? const Center(child: CircularProgressIndicator())
@@ -84,25 +109,32 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
               : ListView(
                   padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
                   children: [
+                    if (ServerConfig.isAlpha && !widget._manageStorage)
+                      const SettingsSectionCard(
+                          children: [DownloadedTilesSwitch()]),
                     _buildStorageCard(context, service, theme, isDark),
-                    const SizedBox(height: 8),
-                    _buildDownloadedRegionsCard(
-                        context, service, theme, isDark),
-                    const SizedBox(height: 8),
-                    if (service.isDownloading)
-                      _buildDownloadProgressCard(
+                    if (!widget._manageStorage) ...[
+                      const SizedBox(height: 8),
+                      _buildDownloadedRegionsCard(
                           context, service, theme, isDark),
+                      const SizedBox(height: 8),
+                      if (service.isDownloading)
+                        _buildDownloadProgressCard(
+                            context, service, theme, isDark),
+                    ],
                   ],
                 ),
-      floatingActionButton:
-          (service.initialized && !kIsWeb && !service.isDownloading)
-              ? FloatingActionButton.extended(
-                  heroTag: null,
-                  onPressed: () => _showDownloadDialog(context),
-                  icon: const Icon(Icons.download),
-                  label: const Text('Download Area'),
-                )
-              : null,
+      floatingActionButton: (!widget._manageStorage &&
+              service.initialized &&
+              !kIsWeb &&
+              !service.isDownloading)
+          ? FloatingActionButton.extended(
+              heroTag: null,
+              onPressed: () => _showDownloadDialog(context),
+              icon: const Icon(Icons.download),
+              label: const Text('Download Area'),
+            )
+          : null,
     );
   }
 
@@ -140,6 +172,7 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
 
   Widget _buildStorageCard(BuildContext context, OfflineMapService service,
       ThemeData theme, bool isDark) {
+    final summary = ServerConfig.isAlpha && !widget._manageStorage;
     final downloadsRatio = service.downloadsRatio;
     final ambientRatio = service.ambientRatio;
     final usageRatio = service.usageRatio;
@@ -177,22 +210,24 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
                   ),
                 ),
                 const Spacer(),
-                IconButton(
-                  icon: const Icon(Icons.refresh, size: 18),
-                  onPressed:
-                      _tileCacheBusy ? null : () => service.refreshRegions(),
-                  tooltip: 'Refresh sizes',
-                  visualDensity: VisualDensity.compact,
-                ),
-                TextButton.icon(
-                  onPressed: () => _showStorageLimitDialog(context, service),
-                  icon: const Icon(Icons.tune, size: 16),
-                  label: const Text('Limit'),
-                  style: TextButton.styleFrom(
+                if (!summary)
+                  IconButton(
+                    icon: const Icon(Icons.refresh, size: 18),
+                    onPressed:
+                        _tileCacheBusy ? null : () => service.refreshRegions(),
+                    tooltip: 'Refresh sizes',
                     visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
                   ),
-                ),
+                if (!summary && !ServerConfig.isAlpha)
+                  TextButton.icon(
+                    onPressed: () => _showStorageLimitDialog(context, service),
+                    icon: const Icon(Icons.tune, size: 16),
+                    label: const Text('Limit'),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                  ),
               ],
             ),
             const SizedBox(height: 12),
@@ -259,49 +294,90 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
             ),
             const SizedBox(height: 10),
 
-            // Legend
-            _buildLegendRow(
-              theme,
-              color: downloadsColor,
-              label: 'Downloads',
-              value: service.downloadsDisplay,
-              sublabel: '${service.regions.length} '
-                  'area${service.regions.length == 1 ? '' : 's'}',
-            ),
-            const SizedBox(height: 4),
-            _buildLegendRow(
-              theme,
-              color: ambientColor,
-              label: 'Ambient cache',
-              value: service.ambientDisplay,
-              sublabel: 'auto-cached while panning',
-            ),
+            if (summary)
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(44)),
+                onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute<void>(
+                      builder: (_) => const OfflineMapsScreen._storage(),
+                    )),
+                icon: const Icon(Icons.tune),
+                label: const Text('Manage Storage'),
+              )
+            else ...[
+              // Legend
+              _buildLegendRow(
+                theme,
+                color: downloadsColor,
+                label: 'Downloads',
+                value: service.downloadsDisplay,
+                sublabel: '${service.regions.length} '
+                    'area${service.regions.length == 1 ? '' : 's'}',
+              ),
+              const SizedBox(height: 4),
+              _buildLegendRow(
+                theme,
+                color: ambientColor,
+                label: 'Ambient cache',
+                value: service.ambientDisplay,
+                sublabel: 'auto-cached while panning',
+              ),
 
-            const SizedBox(height: 12),
+              const SizedBox(height: 12),
 
-            // Ambient cache actions (downloads are managed below).
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _tileCacheBusy ? null : _onInvalidateTileCache,
-                    icon: const Icon(Icons.refresh_outlined, size: 18),
-                    label: const Text('Invalidate cache'),
-                  ),
+              if (widget._manageStorage) ...[
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.tune),
+                  title: const Text('Storage Limit'),
+                  trailing: Text(service.storageLimitDisplay),
+                  onTap: () => _showStorageLimitDialog(context, service),
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _tileCacheBusy ? null : _onClearTileCache,
-                    icon: const Icon(Icons.delete_sweep_outlined, size: 18),
-                    label: const Text('Clear cache'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.red,
+                const Text(
+                    'The map saves tiles as you browse. Refresh or remove those tiles without changing downloaded areas.'),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.refresh_outlined),
+                  title: const Text('Invalidate Cache'),
+                  subtitle: const Text(
+                      'Refresh saved tiles on the next online view.'),
+                  onTap: _tileCacheBusy ? null : _onInvalidateTileCache,
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.delete_sweep_outlined),
+                  title: const Text('Clear Cache'),
+                  subtitle: const Text(
+                      'Remove automatically saved tiles from this device.'),
+                  onTap: _tileCacheBusy ? null : _onClearTileCache,
+                ),
+              ] else
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed:
+                            _tileCacheBusy ? null : _onInvalidateTileCache,
+                        icon: const Icon(Icons.refresh_outlined, size: 18),
+                        label: const Text('Invalidate cache'),
+                      ),
                     ),
-                  ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _tileCacheBusy ? null : _onClearTileCache,
+                        icon: const Icon(Icons.delete_sweep_outlined, size: 18),
+                        label: const Text('Clear cache'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.red,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+            ],
           ],
         ),
       ),
@@ -927,6 +1003,7 @@ class _DownloadRegionPageState extends State<_DownloadRegionPage> {
   double _minZoom = 6;
   double _maxZoom = 14;
   bool _submitting = false;
+  bool _advanced = false;
   String? _error;
   String? _nameError;
 
@@ -1175,72 +1252,83 @@ class _DownloadRegionPageState extends State<_DownloadRegionPage> {
                   ),
                   const SizedBox(height: 12),
 
-                  // Style selector
-                  Row(
-                    children: [
-                      const Text('Style: ',
-                          style: TextStyle(fontWeight: FontWeight.w500)),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: SegmentedButton<String>(
-                          segments: _downloadStyles.keys
-                              .map((s) => ButtonSegment<String>(
-                                    value: s,
-                                    label: Text(s,
-                                        style: const TextStyle(fontSize: 12)),
-                                  ))
-                              .toList(),
-                          selected: {_selectedStyle},
-                          onSelectionChanged: (selected) {
-                            setState(() => _selectedStyle = selected.first);
-                          },
-                          style: SegmentedButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
+                  if (ServerConfig.isAlpha)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Advanced'),
+                      subtitle: Text(
+                          '$_selectedStyle · Zoom ${_minZoom.round()}–${_maxZoom.round()}'),
+                      trailing: Icon(
+                          _advanced ? Icons.expand_less : Icons.expand_more),
+                      onTap: () => setState(() => _advanced = !_advanced),
+                    ),
+                  if (!ServerConfig.isAlpha || _advanced) ...[
+                    // Style selector
+                    Row(
+                      children: [
+                        const Text('Style: ',
+                            style: TextStyle(fontWeight: FontWeight.w500)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: SegmentedButton<String>(
+                            segments: _downloadStyles.keys
+                                .map((s) => ButtonSegment<String>(
+                                      value: s,
+                                      label: Text(s,
+                                          style: const TextStyle(fontSize: 12)),
+                                    ))
+                                .toList(),
+                            selected: {_selectedStyle},
+                            onSelectionChanged: (selected) {
+                              setState(() => _selectedStyle = selected.first);
+                            },
+                            style: SegmentedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-
-                  // Zoom range
-                  Row(
-                    children: [
-                      Text(
-                        'Zoom: ${_minZoom.round()} – ${_maxZoom.round()}',
-                        style: const TextStyle(fontWeight: FontWeight.w500),
-                      ),
-                      const Spacer(),
-                      Text(
-                        '~$_estimatedTiles tiles',
-                        style: TextStyle(
-                            fontSize: 12, color: Colors.grey.shade500),
-                      ),
-                    ],
-                  ),
-                  RangeSlider(
-                    values: RangeValues(_minZoom, _maxZoom),
-                    // Min matches the app's MapLibreMap minMaxZoomPreference
-                    // floor (3) so users can't cache tiles the app won't
-                    // display. Max stays at 15: OpenFreeMap vector tiles max
-                    // out at z14, z15+ is pure overzoom (duplicate tile data),
-                    // so 15 leaves one overzoom step reachable without
-                    // blowing out storage.
-                    min: 3,
-                    max: 15,
-                    divisions: 12,
-                    labels: RangeLabels(
-                      _minZoom.round().toString(),
-                      _maxZoom.round().toString(),
+                      ],
                     ),
-                    onChanged: (values) {
-                      setState(() {
-                        _minZoom = values.start;
-                        _maxZoom = values.end;
-                      });
-                    },
-                  ),
+                    const SizedBox(height: 12),
 
+                    // Zoom range
+                    Row(
+                      children: [
+                        Text(
+                          'Zoom: ${_minZoom.round()} – ${_maxZoom.round()}',
+                          style: const TextStyle(fontWeight: FontWeight.w500),
+                        ),
+                        const Spacer(),
+                        Text(
+                          '~$_estimatedTiles tiles',
+                          style: TextStyle(
+                              fontSize: 12, color: Colors.grey.shade500),
+                        ),
+                      ],
+                    ),
+                    RangeSlider(
+                      values: RangeValues(_minZoom, _maxZoom),
+                      // Min matches the app's MapLibreMap minMaxZoomPreference
+                      // floor (3) so users can't cache tiles the app won't
+                      // display. Max stays at 15: OpenFreeMap vector tiles max
+                      // out at z14, z15+ is pure overzoom (duplicate tile data),
+                      // so 15 leaves one overzoom step reachable without
+                      // blowing out storage.
+                      min: 3,
+                      max: 15,
+                      divisions: 12,
+                      labels: RangeLabels(
+                        _minZoom.round().toString(),
+                        _maxZoom.round().toString(),
+                      ),
+                      onChanged: (values) {
+                        setState(() {
+                          _minZoom = values.start;
+                          _maxZoom = values.end;
+                        });
+                      },
+                    ),
+                  ],
                   if (_error != null) ...[
                     const SizedBox(height: 8),
                     Container(

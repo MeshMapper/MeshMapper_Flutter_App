@@ -5533,8 +5533,13 @@ void main() {
     expect(find.descendant(of: access, matching: about), findsNothing);
     final endpoints = find.text('API Endpoints');
     expect(find.descendant(of: access, matching: endpoints), findsNothing);
-    expect(tester.getTopLeft(endpoints).dy,
-        lessThan(tester.getTopLeft(account).dy));
+    if (ServerConfig.isAlpha) {
+      expect(endpoints, findsNothing);
+      expect(find.text('Radio Privacy'), findsOneWidget);
+    } else {
+      expect(tester.getTopLeft(endpoints).dy,
+          lessThan(tester.getTopLeft(account).dy));
+    }
     expect(
         tester.getTopLeft(account).dy, lessThan(tester.getTopLeft(status).dy));
     expect(tester.getTopLeft(status).dy, lessThan(tester.getTopLeft(about).dy));

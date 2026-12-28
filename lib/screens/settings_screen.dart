@@ -38,10 +38,13 @@ class SettingsScreen extends StatelessWidget {
     final accountSubtitle = appState.isPortalLoggedIn
         ? (appState.portalAccount?.displayName ?? 'Check sign-in status')
         : 'Sign in to link your radios';
-    const support = ServerConfig.isAlpha ? 'Discord' : 'feedback';
-    final aboutSubtitle = kIsWeb
-        ? 'Version ${AppConstants.appVersion}, $support'
-        : 'Version ${AppConstants.appVersion}, $support, debug logs';
+    final aboutSubtitle = ServerConfig.isAlpha
+        ? (kIsWeb
+            ? 'Alpha version and help'
+            : 'Alpha version, help, debug logs')
+        : kIsWeb
+            ? 'Version ${AppConstants.appVersion}, feedback'
+            : 'Version ${AppConstants.appVersion}, feedback, debug logs';
     // The background location setting is iOS-only and the exit options are
     // Android-only, so the web build has neither.
     final generalSubtitle = kIsWeb
@@ -76,49 +79,67 @@ class SettingsScreen extends StatelessWidget {
             _FolderTile(
               icon: Icons.cell_tower,
               title: 'Wardriving',
-              subtitle: 'Auto-ping, privacy, CARpeater filter, modes, radio',
+              subtitle: ServerConfig.isAlpha
+                  ? 'Timing, Trace and scoped floods'
+                  : 'Auto-ping, privacy, CARpeater filter, modes, radio',
               builder: (_) => const WardrivingSettingsPage(),
             ),
             _FolderTile(
               icon: Icons.storage,
               title: 'Data',
-              subtitle: 'Queued pings, map markers, offline sessions',
+              subtitle: ServerConfig.isAlpha
+                  ? 'Uploads, offline sessions, API endpoints'
+                  : 'Queued pings, map markers, offline sessions',
               builder: (_) => const DataSettingsPage(),
             ),
-            _FolderTile(
-              icon: Icons.cloud_outlined,
-              title: 'API Endpoints',
-              subtitle: 'MeshMapper and custom endpoints',
-              builder: (_) => const ApiEndpointsSettingsPage(),
-            ),
+            if (!ServerConfig.isAlpha)
+              _FolderTile(
+                icon: Icons.cloud_outlined,
+                title: 'API Endpoints',
+                subtitle: 'MeshMapper and custom endpoints',
+                builder: (_) => const ApiEndpointsSettingsPage(),
+              ),
             // Visibility is one-way on purpose: after an unpair the row
             // stays reachable, because that failure is when it is most useful.
             if (appState.shouldShowWatchDiagnostics)
               _FolderTile(
                 icon: Icons.watch_outlined,
                 title: 'Apple Watch',
-                subtitle: 'Inspect pairing and delivery state',
+                subtitle: ServerConfig.isAlpha
+                    ? 'Connection and diagnostics'
+                    : 'Inspect pairing and delivery state',
                 builder: (_) =>
                     WatchDiagnosticsScreen(bridge: appState.watchBridge),
               ),
           ]),
           // These mobile pages open independently, even when signed out.
-          if (!kIsWeb)
+          if (!kIsWeb || ServerConfig.isAlpha)
             SettingsSectionCard(title: 'Account & Access', children: [
-              _FolderTile(
-                icon: Icons.account_circle_outlined,
-                title: 'MeshMapper Account',
-                subtitle: ServerConfig.isDev
-                    ? 'Development · $accountSubtitle'
-                    : accountSubtitle,
-                builder: (_) => const AccountSettingsPage(),
-              ),
-              _FolderTile(
-                icon: Icons.verified_outlined,
-                title: InstallationStatusPage.title,
-                subtitle: installationStatus(appState.grants),
-                builder: (_) => const InstallationStatusPage(),
-              ),
+              if (!kIsWeb)
+                _FolderTile(
+                  icon: Icons.account_circle_outlined,
+                  title: 'MeshMapper Account',
+                  subtitle: ServerConfig.isDev
+                      ? 'Development · $accountSubtitle'
+                      : accountSubtitle,
+                  builder: (_) => const AccountSettingsPage(),
+                ),
+              if (ServerConfig.isAlpha)
+                _FolderTile(
+                  icon: Icons.visibility_outlined,
+                  title: 'Radio Privacy',
+                  subtitle: appState.preferences.anonymousMode
+                      ? 'Anonymous Mode on'
+                      : 'Using your radio name',
+                  builder: (_) => const WardrivingSettingsPage.privacy(),
+                ),
+              if (!kIsWeb)
+                _FolderTile(
+                  icon: Icons.verified_outlined,
+                  title: InstallationStatusPage.title,
+                  subtitle: installationStatus(appState.grants),
+                  builder: (_) => const InstallationStatusPage(),
+                ),
             ]),
           // Ko-fi link above About & Support. Hidden on iOS: external
           // donation links break Apple guideline 3.1.1.

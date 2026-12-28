@@ -283,23 +283,17 @@ Widget listeningControls(AppStateProvider state) {
 
 /// Modern ping control panel with icon-based buttons and animated status
 class PingControls extends StatelessWidget {
-  const PingControls({super.key, this.actions});
+  const PingControls({super.key});
 
-  /// Space for the Alpha map's portrait controls, including card margins.
   static double portraitHeight(AppStateProvider app, {required bool compact}) {
-    if (compact) return 76;
-    // A paused drive has a two-line retry action below the drive row.
-    if (app.preferences.includeScopedFloods &&
-        !app.scopedFloodsActive && !app.isTargetedModeRunning) {
-      return 196;
-    }
-    return app.autoPingEnabled ? 132 : 150;
+    final height = compact ? 78.0 : 146.0;
+    // Leave room for a two-line title and explanation above the panel.
+    return height + (_floodsPaused(app) ? 92 : 0);
   }
-  final Widget? actions;
 
   @override
   Widget build(BuildContext context) {
-    if (ServerConfig.isAlpha) return _WardrivingControls(actions: actions);
+    if (ServerConfig.isAlpha) return const WardrivingPanel();
     // Rebuild only when control-relevant state changes — NOT on every GPS /
     // noise-floor / battery notify. Countdown values update via the inner
     // ListenableBuilder(timerListenable) below, so they're excluded here.
@@ -758,8 +752,11 @@ class _TargetedPingSection extends StatefulWidget {
   final bool isAnyModeRunning;
   final bool compact;
 
+  final bool shortcuts;
+
   const _TargetedPingSection({
     required this.isAnyModeRunning,
+    this.shortcuts = false,
     this.compact = false,
   });
 
@@ -913,17 +910,19 @@ class _TargetedPingSectionState extends State<_TargetedPingSection> {
         final hexField = TextField(
           controller: _controller,
           enabled: canEdit,
+          textAlign: ServerConfig.isAlpha ? TextAlign.center : TextAlign.start,
           maxLength: maxLen,
           textCapitalization: TextCapitalization.characters,
           style: TextStyle(
             fontSize: 14,
-            fontFamily: 'monospace',
+            fontFamily: ServerConfig.isAlpha ? null : 'monospace',
+            fontWeight: ServerConfig.isAlpha ? FontWeight.w700 : null,
             color: isTargetedRunning
                 ? colorScheme.onSurfaceVariant
                 : colorScheme.onSurface,
           ),
           decoration: InputDecoration(
-            hintText:
+            hintText: ServerConfig.isAlpha ? 'ID' :
                 'e.g. ${maxLen == 2 ? '4E' : maxLen == 4 ? '4E7A' : maxLen == 8 ? '4E7A3B00' : '4E7A3B'}',
             hintStyle: TextStyle(
               fontSize: 12,
@@ -931,7 +930,7 @@ class _TargetedPingSectionState extends State<_TargetedPingSection> {
             ),
             counterText: '',
             isDense: true,
-            contentPadding:
+            contentPadding: ServerConfig.isAlpha ? EdgeInsets.zero :
                 const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
             border: widget.compact
                 ? OutlineInputBorder(borderRadius: BorderRadius.circular(8))
@@ -978,6 +977,56 @@ class _TargetedPingSectionState extends State<_TargetedPingSection> {
           }
           await appState.toggleAutoPing(AutoMode.targeted);
           if (mounted) setState(() => _isStarting = false);
+        }
+
+        if (ServerConfig.isAlpha) {
+          final colors = _DriveColors(context);
+          final trace = widget.shortcuts && !_isStarting
+              ? 'Trace' : traceSectionLabel(status, rf, isStarting: _isStarting);
+          return Row(children: [
+            if (!widget.shortcuts) ...[
+              Expanded(flex: 10, child: Container(
+                height: 46,
+                decoration: BoxDecoration(
+                  color: colors.neutral,
+                  border: Border.all(color: colors.outline),
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: LayoutBuilder(builder: (context, size) {
+                  final narrow = size.maxWidth < 90;
+                  Widget picker(IconData icon) => IconButton(
+                    tooltip: 'Choose repeater',
+                    style: IconButton.styleFrom(
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        minimumSize: Size.zero, fixedSize: Size(narrow ? 24 : 29, 44)),
+                    padding: EdgeInsets.zero,
+                    icon: Icon(icon, size: 18),
+                    onPressed: canPick ? _showRepeaterPicker : null,
+                  );
+                  return Row(children: [
+                    if (!narrow) picker(Icons.list),
+                    Expanded(child: hexField),
+                    picker(Icons.expand_more),
+                  ]);
+                }),
+              )),
+              const SizedBox(width: 7),
+            ],
+            Expanded(flex: widget.shortcuts ? 9 : 11, child: _toolButton(
+              colors, Icons.route, trace,
+              isEnabled ? toggleTrace : null,
+              accent: isTargetedRunning ? colors.green : colors.cyan,
+            )),
+            const SizedBox(width: 7),
+            Expanded(flex: 9, child: Tooltip(
+              message: manageHint,
+              child: _toolButton(
+                colors, Icons.admin_panel_settings_outlined, 'Admin',
+                canManage ? () => showRepeaterAdminSheet(context,
+                    RepeaterTarget.fromRepeater(manageTarget)) : null,
+              ),
+            )),
+          ]);
         }
 
         BoxDecoration tinted(Color color, {required bool lit}) => BoxDecoration(
@@ -1156,7 +1205,7 @@ class _CompactPingControlsState extends State<CompactPingControls> {
 
   @override
   Widget build(BuildContext context) {
-    if (ServerConfig.isAlpha) return const _WardrivingControls(compact: true);
+    if (ServerConfig.isAlpha) return const WardrivingPanel(compact: true);
     // Rebuild only when control-relevant state changes (not on GPS/noise/battery).
     context.select<AppStateProvider, _ControlsDeps>(_controlsDepsOf);
     final appState = context.read<AppStateProvider>();
@@ -1550,7 +1599,7 @@ class LandscapePingControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (ServerConfig.isAlpha) return const _WardrivingControls(landscape: true);
+    if (ServerConfig.isAlpha) return const WardrivingPanel(landscape: true);
     // Rebuild only when control-relevant state changes (not on GPS/noise/battery).
     context.select<AppStateProvider, _ControlsDeps>(_controlsDepsOf);
     final appState = context.read<AppStateProvider>();
@@ -2259,151 +2308,309 @@ class _CompactPingActionButtonState extends State<CompactPingActionButton> {
   }
 }
 
-/// The same drive and Stop action survive rotation and minimization. The
-/// provider makes the final radio and session checks at dispatch.
-class _WardrivingControls extends StatelessWidget {
-  const _WardrivingControls({this.compact = false, this.landscape = false, this.actions});
-  final Widget? actions;
+class _DriveColors {
+  _DriveColors(BuildContext context)
+      : dark = Theme.of(context).brightness == Brightness.dark,
+        label = Theme.of(context).textTheme.labelLarge!;
+  final TextStyle label;
+  final bool dark;
+  Color get panel => Color(dark ? 0xff1e293b : 0xfff8fafc);
+  Color get neutral => Color(dark ? 0xff29364c : 0xffeaf0f6);
+  Color get outline => Color(dark ? 0xff3b4d66 : 0xffcfdae6);
+  Color get text => Color(dark ? 0xfff8fafc : 0xff0f172a);
+  Color get secondary => Color(dark ? 0xffcbd5e1 : 0xff475569);
+  Color get muted => Color(dark ? 0xffa0aec0 : 0xff748498);
+  Color get green => Color(dark ? 0xff63e6ab : 0xff00764d);
+  Color get purple => Color(dark ? 0xffb3adff : 0xff4f46e5);
+  Color get cyan => Color(dark ? 0xff56dff5 : 0xff007e94);
+
+  ButtonStyle tile({Color? accent, double height = 46}) => OutlinedButton.styleFrom(
+    minimumSize: Size(0, height),
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    padding: const EdgeInsets.symmetric(horizontal: 6),
+    backgroundColor: accent?.withValues(alpha: dark ? .14 : .09) ?? neutral,
+    disabledBackgroundColor: neutral,
+    foregroundColor: accent ?? text,
+    disabledForegroundColor: muted,
+    side: BorderSide(color: accent?.withValues(alpha: .36) ?? outline),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+    textStyle: label.copyWith(fontWeight: FontWeight.w700, fontSize: 13, letterSpacing: 0),
+  );
+}
+
+Widget _toolButton(_DriveColors colors, IconData icon, String label, VoidCallback? action,
+    {Color? accent}) => OutlinedButton(
+  style: colors.tile(accent: action == null ? null : accent),
+  onPressed: action,
+  child: FittedBox(fit: BoxFit.scaleDown, child: Row(mainAxisSize: MainAxisSize.min, children: [
+    Icon(icon, size: 18),
+    const SizedBox(width: 5),
+    Text(label),
+  ])),
+);
+
+bool _floodsPaused(AppStateProvider app) =>
+    app.isConnected && !app.isTargetedModeRunning &&
+    !app.listeningOnly && app.preferences.includeScopedFloods && !app.scopedFloodsActive;
+
+/// The same drive, permission checks and Stop action survive rotation and minimization.
+class WardrivingPanel extends StatelessWidget {
+  const WardrivingPanel({super.key, this.compact = false, this.landscape = false,
+    this.onToggleSize, this.onHide});
   final bool compact;
   final bool landscape;
+  final VoidCallback? onToggleSize;
+  final VoidCallback? onHide;
 
   @override
   Widget build(BuildContext context) {
     context.select<AppStateProvider, _ControlsDeps>(_controlsDepsOf);
     context.select<AppStateProvider, Object>((s) => (
       s.scopedFloodsActive, s.currentFloodScope, s.floodUnavailableReason,
-      s.wardrivingManualReady, s.canChooseFloodScope, s.floodMember,
-      s.preferences.includeScopedFloods,
+      s.wardrivingManualReady, s.canChooseFloodScope, s.floodMember, s.zoneName,
+      s.preferences.includeScopedFloods, s.floodRetryAvailable, s.regionalFloodScope,
+      s.preferences.personalFloodScopes,
     ));
     final app = context.read<AppStateProvider>();
+    final colors = _DriveColors(context);
     return ListenableBuilder(
       listenable: app.timerListenable,
       builder: (context, _) {
-        final trace = app.isTargetedModeRunning;
-        final started = app.autoPingEnabled && !trace;
-        final stopping = app.isPendingDisable;
-        final canStart = !app.isRepeaterAdminActive &&
-            app.sessionStartAvailability(AutoMode.passive).allowed;
-        final scoped = app.scopedFloodsActive && !trace;
-        final paused = app.preferences.includeScopedFloods && !scoped && !trace;
-        final scope = scoped ? app.currentFloodScope : null;
-        final hint = blockingHint(_hintFactsOf(app), app.pingValidation);
-        final note = paused
-            ? 'Floods paused'
-            : scope != null
-                ? 'Scoped floods · #$scope'
-                : started ? 'Discovery every 30s' : null;
-        final dark = Theme.of(context).brightness == Brightness.dark;
-        final color = started || trace
-            ? (dark ? const Color(0xff6ee7b7) : const Color(0xff00744d))
-            : (dark ? const Color(0xffb1adff) : const Color(0xff4f46e5));
-        final stop = compact && (started || trace);
-        final drive = OutlinedButton(
-          style: _tileStyle(color),
-          onPressed: stopping || (!started && !trace && !canStart) ? null : () {
-            HapticFeedback.lightImpact();
-            app.toggleAutoPing(trace ? AutoMode.targeted : AutoMode.passive);
-          },
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Icon(started || trace ? Icons.stop_circle : Icons.play_circle,
-                  size: stop ? 17 : 22),
-              const SizedBox(width: 5),
-              Column(mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(stopping && (started || trace)
-                    ? 'Stopping…'
-                    : trace ? 'Stop Trace'
-                    : started ? (stop ? 'Stop' : 'Stop Wardriving') : 'Start Wardriving',
-                    style: TextStyle(fontSize: stop ? 13 : 14, fontWeight: FontWeight.w700)),
-                if (!compact && note != null)
-                  Text(note, style: const TextStyle(fontSize: 11)),
-              ]),
-            ]),
+        final paused = _floodsPaused(app);
+        final panel = Material(
+          color: colors.panel,
+          elevation: 1,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13),
+              side: BorderSide(color: colors.outline)),
+          child: Padding(
+            padding: compact ? const EdgeInsets.symmetric(horizontal: 8, vertical: 7)
+                : const EdgeInsets.fromLTRB(12, 9, 10, 11),
+            child: _buttons(context, app, colors, paused),
           ),
         );
-        final row = Row(children: [
-          if (!started && !trace && app.listeningOnly)
-            Expanded(child: listeningControls(app))
-          else if (compact && trace)
-            Expanded(child: drive)
-          else if (compact && started) ...[
-            Expanded(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  Icon(Icons.radar, color: color, size: 22),
-                  const SizedBox(width: 6),
-                  Column(mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    const Text('Wardriving', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-                    Text(note!, style: const TextStyle(fontSize: 11)),
-                  ]),
+        final notice = paused ? _PauseNotice(app) : null;
+        return Padding(
+          padding: const EdgeInsets.all(8),
+          child: LayoutBuilder(builder: (context, size) {
+            if (landscape && size.maxWidth >= 650) {
+              return Row(
+                mainAxisAlignment: compact ? MainAxisAlignment.center : MainAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  SizedBox(width: 342, child: panel),
+                  if (notice != null) ...[
+                    const SizedBox(width: 18),
+                    Flexible(child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 402), child: notice)),
+                  ],
+                ],
+              );
+            }
+            return Align(
+              heightFactor: 1,
+              alignment: landscape && !compact ? Alignment.bottomLeft : Alignment.bottomCenter,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: landscape ? 352 : 480),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  if (notice != null) ...[notice, const SizedBox(height: 8)],
+                  panel,
                 ]),
               ),
-            ),
-            if (scoped || paused) _ManualFloodButton(app, compact: true),
-            const SizedBox(width: 6),
-            drive,
-          ] else if (!trace) ...[
-            Expanded(flex: 5, child: drive),
-            if (scoped || paused) ...[
-              const SizedBox(width: 6),
-              if (compact)
-                _ManualFloodButton(app, compact: true)
-              else
-                Expanded(flex: 2, child: _ManualFloodButton(app)),
-            ],
-          ],
-          if (trace && !compact) const Spacer(),
-          if (actions != null) actions!,
-        ]);
-        if (compact) return row;
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (landscape) ...[
-              _LandscapeAntennaSelector(
-                externalAntenna: app.preferences.externalAntenna,
-                externalAntennaSet: app.preferences.externalAntennaSet,
-                onChanged: (v) => app.updatePreferences(app.preferences.copyWith(
-                    externalAntenna: v, externalAntennaSet: true)),
-              ),
-              const SizedBox(height: 6),
-            ],
-            if (!trace || actions != null) row,
-            if (paused)
-              TextButton(
-                onPressed: () => openWardrivingSettings(context, advanced: true),
-                child: Text(app.floodUnavailableReason ??
-                    (app.canChooseFloodScope ? 'Set Scope' : 'Resume floods'),
-                    maxLines: 2, overflow: TextOverflow.ellipsis),
-              )
-            else if (!started && !trace && hint != null && !app.listeningOnly)
-              Text(hint.text, textAlign: TextAlign.center,
-                  maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodySmall),
-            if (!app.listeningOnly || started || trace) ...[
-              const SizedBox(height: 6),
-              _TargetedPingSection(isAnyModeRunning: started, compact: landscape),
-            ],
-          ],
+            );
+          }),
         );
       },
     );
   }
+
+  Widget _buttons(BuildContext context, AppStateProvider app, _DriveColors colors, bool paused) {
+    final trace = app.isTargetedModeRunning;
+    final started = app.autoPingEnabled && !trace;
+    final listeningOnly = !started && !trace && app.listeningOnly;
+    final stopping = app.isPendingDisable;
+    final canStart = app.isConnected && !app.isRepeaterAdminActive &&
+        app.sessionStartAvailability(AutoMode.passive).allowed;
+    final scope = app.isConnected && !trace && app.scopedFloodsActive ? app.currentFloodScope : null;
+    final hint = !started && !canStart ? blockingHint(_hintFactsOf(app), app.pingValidation) : null;
+    final listening = app.discoveryWindowTimer.isRunning || app.rxWindowTimer.isRunning;
+    final note = paused
+        ? (started ? 'Direct checks · Floods paused' : 'Floods paused')
+        : scope != null
+            ? 'Scoped floods · #$scope'
+            : !started ? hint?.text
+            : listening ? 'Listening for replies'
+            : app.sessionStatus.activity == SessionActivity.deferred
+                ? 'Auto Skip · Recently mapped'
+                : 'Direct checks';
+    final running = started || trace;
+    final enabled = !stopping && (running || canStart);
+    final accent = running ? colors.green : colors.purple;
+    final drive = OutlinedButton(
+      style: colors.tile(accent: enabled ? accent : null, height: compact ? 46 : 52),
+      onPressed: enabled ? () {
+        HapticFeedback.lightImpact();
+        app.toggleAutoPing(trace ? AutoMode.targeted : AutoMode.passive);
+      } : null,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(running ? Icons.stop_circle : Icons.play_circle, size: compact ? 20 : 26),
+          SizedBox(width: compact ? 5 : 8),
+          Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(stopping && running ? 'Stopping…'
+                : trace ? 'Stop Trace' : started ? (compact ? 'Stop' : 'Stop Wardriving') : 'Start Wardriving',
+                style: TextStyle(fontSize: compact ? 13 : scope == null ? 17 : 16,
+                    color: enabled ? (compact && running ? accent : colors.text) : colors.muted)),
+            if (!compact && note != null)
+              Text(note, style: TextStyle(fontSize: scope == null ? 12 : 11,
+                  fontWeight: FontWeight.w500, color: colors.secondary)),
+          ]),
+        ]),
+      ),
+    );
+    Widget iconAction(String tooltip, IconData icon, VoidCallback? action, {VoidCallback? hold}) =>
+        IconButton(tooltip: tooltip, icon: Icon(icon, size: 21, color: colors.secondary),
+            style: IconButton.styleFrom(
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                minimumSize: Size.zero, fixedSize: const Size(43, 46)),
+            padding: EdgeInsets.zero, onPressed: action, onLongPress: hold);
+
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      Row(children: [
+        if (listeningOnly)
+          Expanded(child: listeningControls(app))
+        else if (compact && started) ...[
+          Expanded(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                _RadioCar(colors.green),
+                const SizedBox(width: 8),
+                Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('Wardriving', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700,
+                      letterSpacing: 0, color: colors.text)),
+                  Text(note!, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w500,
+                      letterSpacing: 0, color: colors.secondary)),
+                ]),
+              ]),
+            ),
+          ),
+          if (scope != null) ...[
+            const SizedBox(width: 8),
+            SizedBox(width: 46, child: _ManualFloodButton(app, compact: true)),
+            const SizedBox(width: 8),
+          ],
+          SizedBox(width: 77, child: drive),
+        ] else if (compact && !trace && scope == null) ...[
+          Expanded(flex: 9, child: drive),
+          const SizedBox(width: 7),
+          const Expanded(flex: 10, child: _TargetedPingSection(isAnyModeRunning: false, shortcuts: true)),
+        ] else if (!trace || compact) ...[
+          Expanded(flex: 5, child: drive),
+          if (scope != null) ...[
+            const SizedBox(width: 8),
+            if (compact)
+              SizedBox(width: 46, child: _ManualFloodButton(app, compact: true))
+            else
+              Expanded(flex: 2, child: _ManualFloodButton(app)),
+          ],
+        ] else
+          Expanded(child: Text('Trace Mode', style: TextStyle(color: colors.text, fontWeight: FontWeight.bold))),
+        if (onToggleSize != null) ...[
+          if (!compact)
+            iconAction('Wardriving settings', Icons.tune, () => openWardrivingSettings(context)),
+          iconAction(
+              (compact ? 'Expand controls' : 'Minimize') +
+                  (onHide == null ? '' : '. Hold to hide controls'),
+              compact ? Icons.open_in_full : Icons.close_fullscreen,
+              onToggleSize, hold: onHide),
+        ],
+      ]),
+      if (!compact && !listeningOnly) ...[
+        const SizedBox(height: 8),
+        _TargetedPingSection(isAnyModeRunning: started),
+      ],
+    ]);
+  }
 }
 
-ButtonStyle _tileStyle(Color color) => OutlinedButton.styleFrom(
-    minimumSize: const Size(48, 48),
-    padding: const EdgeInsets.symmetric(horizontal: 6),
-    foregroundColor: color,
-    backgroundColor: color.withValues(alpha: 0.09),
-    side: BorderSide(color: color.withValues(alpha: 0.35)),
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)));
+class _RadioCar extends StatelessWidget {
+  const _RadioCar(this.color);
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => SizedBox.square(dimension: 26,
+    child: Stack(alignment: Alignment.center, children: [
+      Positioned(top: -1, child: Icon(Icons.wifi, size: 14, color: color)),
+      Positioned(bottom: -2, child: Icon(Icons.directions_car, size: 22, color: color)),
+    ]),
+  );
+}
+
+class _PauseNotice extends StatelessWidget {
+  const _PauseNotice(this.app);
+  final AppStateProvider app;
+
+  @override
+  Widget build(BuildContext context) {
+    final member = app.floodMember;
+    final region = app.zoneName ?? member ?? 'this region';
+    final reason = app.floodUnavailableReason;
+    final name = app.regionalFloodScope ??
+        (app.canChooseFloodScope && member != null ? app.preferences.personalFloodScopes[member] : null);
+    final needsName = app.canChooseFloodScope && name == null && reason == null;
+    final canResume = app.floodRetryAvailable && member != null && name != null && reason == null;
+    final running = app.autoPingEnabled;
+    final title = needsName ? 'Set a scope in $region'
+        : canResume ? 'Floods available again'
+        : reason == 'No flood slots available.' ? 'No flood slots in $region'
+        : app.offlineMode ? 'Scoped floods need a connection'
+        : app.floodDisabled ? 'Floods disabled in $region'
+        : reason ?? 'Floods paused';
+    const yellow = Color(0xffffce75);
+    return Material(
+      color: const Color(0xff162337),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13),
+          side: const BorderSide(color: Color(0xff506176))),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Row(children: [
+          const Icon(Icons.pause_circle_outline, color: yellow, size: 22),
+          const SizedBox(width: 10),
+          Expanded(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(height: 1.2, color: Colors.white,
+                    fontWeight: FontWeight.w700, letterSpacing: 0, fontSize: 14)),
+                Text(canResume ? 'Use #$name in $member.'
+                    : running ? 'Direct checks continue.' : 'Direct checks only.',
+                    maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(height: 1.25, color: Colors.white, letterSpacing: 0, fontSize: 12)),
+              ])),
+          if (needsName || canResume) ...[
+            const SizedBox(width: 8),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: yellow, foregroundColor: const Color(0xff162337),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap, minimumSize: const Size(0, 44),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+                  textStyle: Theme.of(context).textTheme.labelLarge!.copyWith(fontSize: 13, fontWeight: FontWeight.w700, letterSpacing: 0)),
+              onPressed: () {
+                if (member == null || app.floodMember != member) return;
+                if (needsName) {
+                  openWardrivingSettings(context, advanced: true);
+                } else if (app.floodRetryAvailable && app.floodUnavailableReason == null &&
+                    (app.regionalFloodScope ?? app.preferences.personalFloodScopes[member]) == name) {
+                  app.setScopedFloods(true, scope: name);
+                }
+              },
+              child: Text(needsName ? 'Set Scope' : 'Resume floods'),
+            ),
+          ],
+        ]),
+      ),
+    );
+  }
+}
 
 class _ManualFloodButton extends StatelessWidget {
   const _ManualFloodButton(this.app, {this.compact = false});
@@ -2417,9 +2624,7 @@ class _ManualFloodButton extends StatelessWidget {
     final listen = app.discoveryWindowTimer.isRunning
         ? app.discoveryWindowTimer.remainingSec
         : app.rxWindowTimer.remainingSec;
-    final label = !app.scopedFloodsActive
-        ? 'Floods paused'
-        : app.isPingSending
+    final label = app.isPingSending
             ? 'Sending…'
             : listen > 0
                 ? 'Listening ${listen}s'
@@ -2427,13 +2632,11 @@ class _ManualFloodButton extends StatelessWidget {
     final ready = app.autoPingEnabled && app.scopedFloodsActive &&
         app.wardrivingManualReady && !app.isPendingDisable &&
         !app.isPingSending && listen == 0 && cooldown == 0;
-    final color = !ready ? Theme.of(context).disabledColor
-        : Theme.of(context).brightness == Brightness.dark
-            ? const Color(0xff67e8f9) : const Color(0xff00788f);
+    final colors = _DriveColors(context);
     return Tooltip(
       message: label,
       child: OutlinedButton(
-        style: _tileStyle(color),
+        style: colors.tile(accent: ready ? colors.cyan : null, height: compact ? 46 : 52),
         onPressed: ready ? () {
           HapticFeedback.mediumImpact();
           app.sendPing();
@@ -2447,7 +2650,7 @@ class _ManualFloodButton extends StatelessWidget {
           ]),
           if (!compact)
             FittedBox(fit: BoxFit.scaleDown, child: Text(
-                app.scopedFloodsActive ? label : 'Send Ping',
+                label,
                 style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12))),
         ]),
       ),

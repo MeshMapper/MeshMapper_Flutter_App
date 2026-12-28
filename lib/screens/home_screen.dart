@@ -15,7 +15,6 @@ import '../widgets/map_widget.dart';
 import '../widgets/ping_controls.dart';
 import '../widgets/status_bar.dart';
 import 'settings/server_settings_card.dart';
-import 'settings/wardriving_settings_page.dart';
 
 /// Main wardrive interface
 /// Single unified layout with full-screen map and collapsible bottom control panel
@@ -233,18 +232,18 @@ class _HomeScreenState extends State<HomeScreen> {
     final prefs = app.preferences;
     final antenna = !prefs.externalAntennaSet
         ? 'Set antenna'
-        : prefs.externalAntenna ? 'External' : 'Internal';
+        : prefs.externalAntenna ? 'In the open' : 'Enclosed';
     return PopupMenuButton<bool>(
       tooltip: 'Antenna',
       initialValue: prefs.externalAntennaSet ? prefs.externalAntenna : null,
       onSelected: (value) => app.updatePreferences(app.preferences.copyWith(
           externalAntenna: value, externalAntennaSet: true)),
       itemBuilder: (_) => const [
-        PopupMenuItem(value: false, child: Text('Internal antenna')),
-        PopupMenuItem(value: true, child: Text('External antenna')),
+        PopupMenuItem(value: false, child: Text('Enclosed (internal)')),
+        PopupMenuItem(value: true, child: Text('In the open (external)')),
       ],
       child: SizedBox(
-        height: 48,
+        height: showTitle ? 48 : 32,
         child: FittedBox(
           fit: BoxFit.scaleDown,
           alignment: Alignment.centerLeft,
@@ -262,9 +261,11 @@ class _HomeScreenState extends State<HomeScreen> {
                       style: const TextStyle(fontSize: 12)),
                 ),
                 const SizedBox(width: 6),
+                Container(width: 1, height: 12, color: Theme.of(context).dividerColor),
+                const SizedBox(width: 6),
                 const Icon(Icons.settings_input_antenna, size: 14),
                 const SizedBox(width: 3),
-                Text(antenna, style: const TextStyle(fontSize: 12)),
+                Text(antenna, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
                 const Icon(Icons.expand_more, size: 16),
               ]),
             ],
@@ -677,6 +678,7 @@ class _HomeScreenState extends State<HomeScreen> {
           Positioned(
             bottom: 16,
             left: leftInset,
+            right: ServerConfig.isAlpha ? 16 : null,
             child: _buildLandscapeControlPanel(appState),
           ),
         // Landscape: minimized control bar, centered along the bottom of the map
@@ -722,17 +724,27 @@ class _HomeScreenState extends State<HomeScreen> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Device name
-          Text(
-            appState.headerRadioName ?? 'Disconnected',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w500,
-              color: appState.headerRadioName != null
-                  ? Colors.white
-                  : Colors.grey.shade400,
+          if (ServerConfig.isAlpha)
+            Flexible(
+              child: IconTheme.merge(
+                data: const IconThemeData(color: Colors.white),
+                child: DefaultTextStyle.merge(
+                  style: const TextStyle(color: Colors.white),
+                  child: _antennaMenu(appState),
+                ),
+              ),
+            )
+          else
+            Text(
+              appState.headerRadioName ?? 'Disconnected',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: appState.headerRadioName != null
+                    ? Colors.white
+                    : Colors.grey.shade400,
+              ),
             ),
-          ),
           const SizedBox(width: 12),
 
           // Zone chip (tappable)
@@ -798,51 +810,16 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _wardrivingPanel({AppStateProvider? landscape}) {
-    final compact = _isControlsMinimized;
-    return Card(
-      margin: const EdgeInsets.all(8),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        child: compact
-            ? Row(children: [
-                const Expanded(child: CompactPingControls()),
-                IconButton(
-                  tooltip: 'Expand controls',
-                  icon: const Icon(Icons.open_in_full, size: 20),
-                  onPressed: () => setState(() => _isControlsMinimized = false),
-                ),
-              ])
-            : Column(mainAxisSize: MainAxisSize.min, children: [
-                PingControls(actions: Row(mainAxisSize: MainAxisSize.min, children: [
-                  IconButton(
-                    tooltip: 'Wardriving settings',
-                    icon: const Icon(Icons.tune, size: 20),
-                    onPressed: () => openWardrivingSettings(context),
-                  ),
-                  IconButton(
-                    tooltip: 'Minimize',
-                    icon: const Icon(Icons.close_fullscreen, size: 20),
-                    onPressed: () => setState(() => _isControlsMinimized = true),
-                  ),
-                ])),
-                if (landscape != null)
-                  Row(children: [
-                    Expanded(child: _antennaMenu(landscape)),
-                    IconButton(
-                      tooltip: 'Hide controls',
-                      icon: const Icon(Icons.close, size: 20),
-                      onPressed: _toggleControlPanel,
-                    ),
-                  ]),
-              ]),
-      ),
-    );
-  }
+  Widget _wardrivingPanel({bool landscape = false}) => WardrivingPanel(
+        compact: _isControlsMinimized,
+        landscape: landscape,
+        onToggleSize: () => setState(() => _isControlsMinimized = !_isControlsMinimized),
+        onHide: landscape ? _toggleControlPanel : null,
+      );
 
   /// Landscape floating control panel (compact, top-right corner)
   Widget _buildLandscapeControlPanel(AppStateProvider appState) {
-    if (ServerConfig.isAlpha) return SizedBox(width: 380, child: _wardrivingPanel(landscape: appState));
+    if (ServerConfig.isAlpha) return _wardrivingPanel(landscape: true);
     return Container(
       width: _landscapePanelWidth,
       decoration: BoxDecoration(
@@ -935,7 +912,7 @@ class _HomeScreenState extends State<HomeScreen> {
   /// #329). Status/zone stays visible via the floating status bar, so this only
   /// needs the ping controls + an expand affordance.
   Widget _buildLandscapeCompactControlPanel() {
-    if (ServerConfig.isAlpha) return SizedBox(width: 350, child: _wardrivingPanel());
+    if (ServerConfig.isAlpha) return _wardrivingPanel(landscape: true);
     return Container(
       width: _landscapePanelWidth,
       decoration: BoxDecoration(

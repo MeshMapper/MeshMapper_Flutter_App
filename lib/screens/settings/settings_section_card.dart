@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../services/server_config.dart';
+
 /// Rounded card grouping related settings tiles, with an optional header.
 ///
 /// Folder pages whose single card would repeat the page title leave [title]
@@ -12,32 +14,57 @@ class SettingsSectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (title != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: Text(
+              title!,
+              style: theme.textTheme.titleSmall?.copyWith(
+                color: ServerConfig.isAlpha
+                    ? (dark ? const Color(0xFF34D399) : const Color(0xFF047857))
+                    : colors.primary,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          )
+        else
+          const SizedBox(height: 4),
+        ...children,
+        const SizedBox(height: 4),
+      ],
+    );
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Card(
         margin: EdgeInsets.zero,
         clipBehavior: Clip.antiAlias,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (title != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                child: Text(
-                  title!,
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        color: Theme.of(context).colorScheme.primary,
-                        fontWeight: FontWeight.bold,
-                      ),
-                ),
-              )
-            else
-              const SizedBox(height: 4),
-            ...children,
-            const SizedBox(height: 4),
-          ],
-        ),
+        child: !ServerConfig.isAlpha
+            ? content
+            : ListTileTheme.merge(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+                horizontalTitleGap: 12,
+                minLeadingWidth: 24,
+                minVerticalPadding: 9,
+                visualDensity: const VisualDensity(vertical: -1),
+                iconColor: colors.onSurfaceVariant,
+                titleTextStyle: theme.textTheme.bodyLarge?.copyWith(
+                    color: colors.onSurface,
+                    fontWeight: FontWeight.w500,
+                    letterSpacing: 0,
+                    height: 1.28),
+                subtitleTextStyle: theme.textTheme.bodyMedium?.copyWith(
+                    color: colors.onSurfaceVariant,
+                    letterSpacing: 0,
+                    height: 1.32),
+                child: content,
+              ),
       ),
     );
   }
@@ -64,10 +91,13 @@ class AutoPingLockBanner extends StatelessWidget {
           children: [
             Icon(Icons.lock, size: 16, color: Colors.amber),
             SizedBox(width: 8),
-            Text(
-              'Some settings locked during auto-ping',
+            Expanded(
+                child: Text(
+              ServerConfig.isAlpha
+                  ? 'Some settings are locked during a drive.'
+                  : 'Some settings locked during auto-ping',
               style: TextStyle(fontSize: 12, color: Colors.amber),
-            ),
+            )),
           ],
         ),
       ),

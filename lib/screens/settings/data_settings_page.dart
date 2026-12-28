@@ -10,16 +10,88 @@ import '../../utils/web_file_helpers_stub.dart'
 import '../../providers/app_state_provider.dart';
 import '../../services/offline_session_export.dart';
 import '../../services/offline_session_service.dart';
+import '../../services/server_config.dart';
 import '../../utils/debug_logger_io.dart';
 import '../../utils/share_origin.dart';
 import '../../utils/connection_messages.dart';
 import '../../utils/store_links.dart';
 import '../../widgets/update_required_panel.dart';
+import 'api_endpoints_settings_page.dart';
 import 'settings_section_card.dart';
+
+enum _DataView {
+  overview('Data'),
+  queue('Upload Queue'),
+  sessions('Offline Sessions');
+
+  const _DataView(this.title);
+  final String title;
+}
 
 /// Settings folder: Data.
 class DataSettingsPage extends StatelessWidget {
-  const DataSettingsPage({super.key});
+  const DataSettingsPage({super.key}) : _view = _DataView.overview;
+  const DataSettingsPage._(this._view);
+
+  final _DataView _view;
+
+  List<Widget> _overview(BuildContext context, AppStateProvider app) {
+    final sessions = app.offlineSessions;
+    final uploaded = sessions.where((session) => session.uploaded).length;
+    final held = app.heldUploadCount;
+    final waiting = app.queueSize;
+    Widget folder(IconData icon, String title, String subtitle, Widget page) =>
+        ListTile(
+          leading: Icon(icon),
+          title: Text(title),
+          subtitle: Text(subtitle),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.push(
+              context, MaterialPageRoute<void>(builder: (_) => page)),
+        );
+
+    return [
+      SettingsSectionCard(children: [
+        folder(
+            Icons.cloud_outlined,
+            'API Endpoints',
+            // Alpha suspends forwarding to custom destinations.
+            'MeshMapper only',
+            const ApiEndpointsSettingsPage()),
+      ]),
+      SettingsSectionCard(title: 'Current Session', children: [
+        folder(
+            Icons.cloud_upload_outlined,
+            'Upload Queue',
+            waiting == 0 && held == 0
+                ? 'All caught up'
+                : [
+                    if (waiting > 0) '$waiting waiting',
+                    if (held > 0) '$held unconfirmed',
+                  ].join(' · '),
+            const DataSettingsPage._(_DataView.queue)),
+        ListTile(
+          leading: const Icon(Icons.delete_sweep_outlined),
+          title: const Text('Clear Ping Markers'),
+          subtitle: const Text('Remove current pings from the map'),
+          onTap: () => _confirmClearPings(context, app),
+        ),
+      ]),
+      SettingsSectionCard(children: [
+        folder(
+            app.hasUnsavedSessions
+                ? Icons.warning_amber
+                : Icons.cloud_off_outlined,
+            'Offline Sessions',
+            app.hasUnsavedSessions
+                ? 'Unsaved changes. Tap to retry.'
+                : sessions.isEmpty
+                    ? 'No offline sessions stored'
+                    : '${sessions.length - uploaded} pending · $uploaded uploaded',
+            const DataSettingsPage._(_DataView.sessions)),
+      ]),
+    ];
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -28,12 +100,15 @@ class DataSettingsPage extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(
         toolbarHeight: 40,
-        title: const Text('Data', style: TextStyle(fontSize: 18)),
+        title: Text(_view.title, style: const TextStyle(fontSize: 18)),
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
         children: [
-          SettingsSectionCard(title: 'Current Session', children: [
+          if (ServerConfig.isAlpha && _view == _DataView.overview)
+            ..._overview(context, appState),
+          if (!ServerConfig.isAlpha || _view == _DataView.queue)
+          SettingsSectionCard(title: ServerConfig.isAlpha ? null : 'Current Session', children: [
             ListTile(
               leading: const Icon(Icons.cloud_queue),
               title: const Text('Queued Pings'),
@@ -71,7 +146,7 @@ class DataSettingsPage extends StatelessWidget {
                         'or the upload key of this app changes. Clearing the '
                         'queue while that radio is connected discards them.'),
               ),
-            ListTile(
+            if (!ServerConfig.isAlpha) ListTile(
               leading: const Icon(Icons.delete_sweep),
               title: const Text('Clear Map Markers'),
               subtitle: const Text('Remove all TX/RX markers from map'),
@@ -80,7 +155,8 @@ class DataSettingsPage extends StatelessWidget {
           ]),
 
           // Offline Sessions
-          SettingsSectionCard(title: 'Offline Sessions', children: [
+          if (!ServerConfig.isAlpha || _view == _DataView.sessions)
+          SettingsSectionCard(title: ServerConfig.isAlpha ? null : 'Offline Sessions', children: [
             if (appState.hasUnsavedSessions)
               ListTile(
                 leading: const Icon(Icons.warning_amber, color: Colors.orange),

@@ -55,12 +55,14 @@ class _Drive extends ChangeNotifier implements AppStateProvider {
   int get companionFirmwareVersionCode => 13;
   @override
   List<Repeater> get repeaters => const [];
+  SessionActivity activity = SessionActivity.idle;
+
   @override
   SessionStatus get sessionStatus {
     const idle =
         (activity: SessionActivity.idle, deadline: null, isBlocked: false);
     return (
-      activity: SessionActivity.idle,
+      activity: activity,
       owner: null,
       deadline: null,
       manual: idle,
@@ -115,7 +117,11 @@ class _Drive extends ChangeNotifier implements AppStateProvider {
   @override
   bool get floodDisabled => false;
   @override
-  bool get isConnected => true;
+  bool isConnected = true;
+  @override
+  String? zoneName;
+  @override
+  String? targetRepeaterId;
   @override
   bool get offlineMode => false;
   void pauseForTransfer() {
@@ -270,7 +276,84 @@ void main() {
   });
 
   if (ServerConfig.isAlpha) {
-    testWidgets('scope changes keep Send Ping visible but block stale sends',
+    testWidgets('a deferred direct check shows the reason in both bars',
+        (tester) async {
+      final drive = _Drive()
+        ..autoPingEnabled = true
+        ..activity = SessionActivity.deferred;
+      for (final compact in [false, true]) {
+        await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+            value: drive,
+            child: MaterialApp(
+                home: Scaffold(body: WardrivingPanel(compact: compact)))));
+        expect(find.text('Auto Skip · Recently mapped'), findsOneWidget);
+        expect(find.text(compact ? 'Stop' : 'Stop Wardriving'), findsOneWidget);
+      }
+    });
+
+    testWidgets('saved flood preference stays quiet when disconnected',
+        (tester) async {
+      final drive = _Drive()
+        ..preferences = const UserPreferences(includeScopedFloods: true)
+        ..isConnected = false
+        ..floodUnavailableReason = 'Connect to a radio first.';
+      for (final compact in [false, true]) {
+        await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+            value: drive,
+            child: MaterialApp(
+                home: Scaffold(
+                    body: SizedBox(
+                        width: 393,
+                        child: WardrivingPanel(
+                            compact: compact, onToggleSize: () {}))))));
+        await tester.pumpAndSettle();
+        expect(find.byIcon(Icons.send), findsNothing);
+        expect(find.textContaining('paused'), findsNothing);
+        expect(find.text('Connect to a radio first.'), findsNothing);
+        expect(find.text('Admin'), findsOneWidget);
+        expect(find.text(compact ? 'Trace' : 'Trace Mode'), findsOneWidget);
+        await tester.tap(find.text('Start Wardriving'));
+        expect(drive.autoPingEnabled, isFalse);
+      }
+    });
+
+    testWidgets('resume is explicit and uses the currently permitted scope',
+        (tester) async {
+      final drive = _Drive()
+        ..preferences = const UserPreferences(includeScopedFloods: true)
+        ..autoPingEnabled = true
+        ..floodRetryAvailable = true
+        ..regionalFloodScope = 'ottawa'
+        ..zoneName = 'Ottawa'
+        ..floodUnavailableReason = 'No flood slots available.';
+      Future<void> show({bool compact = false}) async {
+        await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+            value: drive,
+            child: MaterialApp(
+                home: Scaffold(
+                    body: SizedBox(
+                        width: 390,
+                        child: WardrivingPanel(
+                            compact: compact, onToggleSize: () {}))))));
+        await tester.pumpAndSettle();
+      }
+
+      await show();
+      expect(find.text('No flood slots in Ottawa'), findsOneWidget);
+      expect(find.byIcon(Icons.send), findsNothing);
+      expect(find.text('Resume floods'), findsNothing);
+      drive.floodUnavailableReason = null;
+      await show(compact: true);
+      expect(drive.admissions, 0);
+      expect(find.byIcon(Icons.directions_car), findsOneWidget);
+      await tester.tap(find.text('Resume floods'));
+      await tester.pumpAndSettle();
+      expect(drive.admissions, 1);
+      expect(find.text('Scoped floods · #ottawa'), findsOneWidget);
+      expect(find.byIcon(Icons.send), findsOneWidget);
+    });
+
+    testWidgets('scope changes remove Send Ping and block stale sends',
         (tester) async {
       final drive = _Drive();
       await drive.setScopedFloods(true, scope: 'east');
@@ -282,8 +365,7 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      const expanded = PingControls(
-          actions: SizedBox(width: 96, child: Icon(Icons.tune)));
+      final expanded = WardrivingPanel(onToggleSize: () {});
       await show(expanded);
       expect(find.text('Scoped floods · #east'), findsOneWidget);
       await tester.tap(find.text('Send Ping'));
@@ -297,15 +379,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('#east'), findsNothing);
       expect(find.text('Set Scope'), findsOneWidget);
-      // Card margin and padding add 28 pixels above the map attribution.
-      expect(tester.getSize(find.byType(PingControls)).height + 28,
-          lessThanOrEqualTo(PingControls.portraitHeight(drive, compact: false)));
-      await tester.tap(find.text('Send Ping'));
+      expect(
+          tester.getSize(find.byType(WardrivingPanel)).height,
+          lessThanOrEqualTo(
+              PingControls.portraitHeight(drive, compact: false)));
+      expect(find.text('Send Ping'), findsNothing);
       await show(const CompactPingControls());
       expect(find.text('Wardriving'), findsOneWidget);
-      expect(find.text('Floods paused'), findsOneWidget);
+      expect(find.text('Direct checks · Floods paused'), findsOneWidget);
       expect(find.textContaining('#east'), findsNothing);
-      await tester.tap(find.byIcon(Icons.send));
+      expect(find.byIcon(Icons.send), findsNothing);
       expect(drive.manualSends, 1);
       await tester.tap(find.text('Stop'));
       await tester.pumpAndSettle();
@@ -336,7 +419,7 @@ void main() {
       await tester.pump();
       expect(find.text('Stop'), findsOneWidget);
       expect(find.text('Wardriving'), findsOneWidget);
-      expect(find.text('Discovery every 30s'), findsOneWidget);
+      expect(find.text('Direct checks'), findsOneWidget);
       expect(find.byIcon(Icons.send), findsNothing);
       await drive.setScopedFloods(true, scope: 'east');
       expect(showTxCounter(drive), isTrue);
@@ -351,7 +434,8 @@ void main() {
       expect(drive.manualSends, 1);
       await show(const CompactPingControls());
       final cooling = find.descendant(
-          of: find.byTooltip('Ready in 10s'), matching: find.byType(OutlinedButton));
+          of: find.byTooltip('Ready in 10s'),
+          matching: find.byType(OutlinedButton));
       expect(tester.widget<OutlinedButton>(cooling).onPressed, isNull);
       expect(find.text('Scoped floods · #east'), findsOneWidget);
       await tester.tap(cooling);

@@ -13,6 +13,8 @@ import 'settings_section_card.dart';
 enum _Page {
   overview('Wardriving'),
   help('How mapping works'),
+  trace('Trace Mode'),
+  privacy('Radio Privacy'),
   filters('Auto Skip'),
   carpeaters('CARpeaters'),
   advanced('Advanced');
@@ -24,6 +26,7 @@ enum _Page {
 /// Settings folder: Wardriving.
 class WardrivingSettingsPage extends StatelessWidget {
   const WardrivingSettingsPage({super.key}) : _page = _Page.overview;
+  const WardrivingSettingsPage.privacy({super.key}) : _page = _Page.privacy;
   const WardrivingSettingsPage._(this._page);
 
   final _Page _page;
@@ -35,16 +38,16 @@ class WardrivingSettingsPage extends StatelessWidget {
 
   Widget _overview(BuildContext context, AppStateProvider app) {
     final active = app.currentFloodScope;
-    final count = app.regionalCarpeaterCount;
+    final saved = app.preferences.carpeaterPublicKey != null;
     final skip = app.smartPingEnabled
-        ? 'Skip eligible checks in recently mapped squares.'
+        ? 'Skip eligible checks in squares mapped in the last ${app.smartPingDays} days.'
         : 'Off. Check every eligible square.';
     return Column(children: [
       SettingsSectionCard(title: 'Mapping', children: [
         ListTile(
           leading: const Icon(Icons.radar),
           title: const Text('How mapping works'),
-          subtitle: const Text('Listen for traffic and check nearby repeaters.'),
+          subtitle: const Text('Listen and check repeaters as you drive.'),
           trailing: const Icon(Icons.info_outline),
           onTap: () => _open(context, _Page.help),
         ),
@@ -52,7 +55,7 @@ class WardrivingSettingsPage extends StatelessWidget {
           leading: const Icon(Icons.pause_circle_outline),
           title: const Text('Auto Skip'),
           subtitle: Text(skip),
-          trailing: const Icon(Icons.chevron_right),
+          trailing: const Icon(Icons.info_outline),
           onTap: () => _open(context, _Page.filters),
         ),
       ]),
@@ -60,17 +63,16 @@ class WardrivingSettingsPage extends StatelessWidget {
         ListTile(
           leading: const Icon(Icons.route_outlined),
           title: const Text('Trace Mode'),
-          subtitle: Text(app.preferences.autoPingIntervalDisplay),
+          subtitle: Text('Every ${app.preferences.autoPingIntervalDisplay}'),
           trailing: const Icon(Icons.chevron_right),
-          enabled: !app.autoPingEnabled,
-          onTap: app.autoPingEnabled
-              ? null
-              : () => _showIntervalSelector(context, app),
+          onTap: () => _open(context, _Page.trace),
         ),
         ListTile(
           leading: const Icon(Icons.directions_car_outlined),
           title: const Text('CARpeaters'),
-          subtitle: Text(count == 0 ? 'Vehicle filters' : '$count regional'),
+          subtitle: Text(saved
+              ? '1 saved · ${app.preferences.ignoreCarpeater ? "Filtering" : "Off"}'
+              : 'Personal and regional filters'),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => _open(context, _Page.carpeaters),
         ),
@@ -79,9 +81,7 @@ class WardrivingSettingsPage extends StatelessWidget {
           title: const Text('Advanced'),
           subtitle: Text(active != null
               ? 'Scoped floods · #$active'
-              : app.preferences.includeScopedFloods
-                  ? 'Floods paused. Check scope and radio settings.'
-                  : 'Scoped floods and radio settings'),
+              : 'Scoped floods and radio settings'),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => _open(context, _Page.advanced),
         ),
@@ -114,13 +114,124 @@ class WardrivingSettingsPage extends StatelessWidget {
         ListTile(
           leading: const Icon(Icons.tune),
           title: const Text('Advanced'),
-          subtitle: Text('Minimum distance · ${app.preferences.minPingDistanceDisplay}'),
+          subtitle: Text(
+              'Minimum distance · ${app.preferences.minPingDistanceDisplay}'),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => _open(context, _Page.advanced),
         ),
       ]),
     ]);
   }
+
+  Widget _trace(BuildContext context, AppStateProvider app) {
+    int minimum() => app.isConnected ? app.minModeInterval : AutoPingInterval.fast;
+    return Column(children: [
+      SettingsSectionCard(title: 'Trace settings', children: [
+        _ChoiceTile(
+          icon: Icons.timer_outlined,
+          title: 'Trace interval',
+          value: app.preferences.autoPingIntervalDisplay,
+          onTap: app.autoPingEnabled || minimum() > AutoPingInterval.slow
+              ? null
+              : () async {
+                  final floor = minimum();
+                  if (floor > AutoPingInterval.slow || app.autoPingEnabled) return;
+                  final interval = await _chooseNumber(context,
+                      title: 'Trace interval',
+                      hint: 'Time between Trace requests.',
+                      selected: app.preferences.autoPingInterval,
+                      values: AutoPingInterval.values.where((n) => n >= floor).toList(),
+                      label: (n) => '$n seconds');
+                  if (!context.mounted ||
+                      interval == null ||
+                      interval < minimum() ||
+                      app.autoPingEnabled) {
+                    return;
+                  }
+                  app.updatePreferences(
+                      app.preferences.copyWith(autoPingInterval: interval));
+                },
+        ),
+        _widthRow(context, app, trace: true),
+        const _SettingsNote(
+            'Trace checks one repeater at a time. Its timing is independent of flood settings.'),
+      ]),
+      const SettingsSectionCard(title: 'On the map', children: [
+        ListTile(
+          leading: Icon(Icons.list),
+          title: Text('Select a repeater'),
+          subtitle: Text('Choose a repeater or enter its ID.'),
+        ),
+        ListTile(
+          leading: Icon(Icons.route_outlined),
+          title: Text('Tap Trace Mode'),
+          subtitle: Text('Track signal strength and quality as you move.'),
+        ),
+        ListTile(
+          leading: Icon(Icons.stop_circle_outlined),
+          title: Text('Stop Trace'),
+          subtitle: Text('End the trace before starting a drive.'),
+        ),
+      ]),
+    ]);
+  }
+
+  Widget _widthRow(BuildContext context, AppStateProvider app,
+      {required bool trace}) {
+    final title = trace ? 'Trace Bytes' : 'Path Bytes';
+    final enforced = !trace && app.isConnected && app.enforceHopBytes;
+    final supported = app.isConnected && app.supportsMultiBytePaths;
+    final value = trace
+        ? app.traceHopBytes
+        : enforced
+            ? app.effectiveHopBytes
+            : app.hopBytes;
+    final member = app.floodMember;
+    final editable = supported && !enforced && !app.autoPingEnabled;
+    return _ChoiceTile(
+      icon: trace ? Icons.route_outlined : Icons.linear_scale,
+      title: title,
+      subtitle: !app.isConnected
+          ? 'Available on connection'
+          : enforced
+              ? 'Set by your region'
+              : !supported
+                  ? 'Set by radio firmware'
+                  : trace
+                      ? null
+                      : 'Repeater ID size for this radio',
+      value: !app.isConnected ? null : _bytes(value),
+      onTap: !editable
+          ? null
+          : () async {
+              final radio = app.devicePublicKey;
+              final choice = await _chooseNumber(context,
+                  title: title,
+                  hint: trace
+                      ? 'Repeater ID size in a trace.'
+                      : 'Changes take effect on the connected radio.',
+                  selected: value,
+                  values: trace ? const [2, 4] : const [2, 3],
+                  label: _bytes);
+              if (!context.mounted ||
+                  choice == null ||
+                  !app.isConnected ||
+                  !app.supportsMultiBytePaths ||
+                  app.autoPingEnabled ||
+                  app.devicePublicKey != radio ||
+                  app.floodMember != member) {
+                return;
+              }
+              if (trace) {
+                app.setTraceHopBytes(choice);
+              } else if (!app.enforceHopBytes) {
+                app.setHopBytes(choice);
+              }
+            },
+    );
+  }
+
+  static String _bytes(int value) => value == 1 ? '1 byte' : '$value bytes';
 
   @override
   Widget build(BuildContext context) {
@@ -143,10 +254,11 @@ class WardrivingSettingsPage extends StatelessWidget {
           if (_page == _Page.help) _help(context, appState),
           if (isAutoMode && legacy) const AutoPingLockBanner(),
           if (advanced) const ScopedFloodSettings(),
+          if (_page == _Page.trace) _trace(context, appState),
 
           // Privacy
-          if (legacy || advanced)
-          SettingsSectionCard(title: 'Privacy', children: [
+          if (legacy || _page == _Page.privacy)
+          SettingsSectionCard(title: legacy ? 'Privacy' : 'Radio name', children: [
             SwitchListTile(
               secondary: const Icon(Icons.visibility_off),
               title: const Text('Anonymous Mode'),
@@ -196,7 +308,7 @@ class WardrivingSettingsPage extends StatelessWidget {
             if (legacy || advanced) ListTile(
               leading: const Icon(Icons.straighten),
               title: const Text('Min Ping Distance'),
-              subtitle: Text(prefs.minPingDistanceDisplay),
+              subtitle: Text(legacy ? prefs.minPingDistanceDisplay : '${prefs.minPingDistanceMeters} m'),
               trailing: const Icon(Icons.chevron_right),
               enabled: !isAutoMode,
               onTap: isAutoMode
@@ -271,7 +383,7 @@ class WardrivingSettingsPage extends StatelessWidget {
                             prefs.copyWith(smartPingFloodOnly: value));
                       },
               ),
-            if (appState.smartPingEnabled)
+            if (legacy && appState.smartPingEnabled)
               SwitchListTile(
                 secondary: const Icon(Icons.layers_outlined),
                 title: const Text('Show only recent coverage'),
@@ -281,7 +393,7 @@ class WardrivingSettingsPage extends StatelessWidget {
                 onChanged: (value) => appState.updatePreferences(
                     prefs.copyWith(smartPingRecentCoverageOnly: value)),
               ),
-            if (appState.smartPingEnabled)
+            if (legacy && appState.smartPingEnabled)
               SwitchListTile(
                 secondary: const Icon(Icons.circle_outlined),
                 title: const Text('Show Deferred Markers'),
@@ -419,7 +531,7 @@ class WardrivingSettingsPage extends StatelessWidget {
                   ? null
                   : () => _showRegionalCarpeaters(context, appState),
             ),
-            SwitchListTile(
+            if (legacy) SwitchListTile(
               secondary: const Icon(Icons.shield_outlined),
               title: const Text('Disable RSSI Filter'),
               subtitle: Text(prefs.disableRssiFilter
@@ -440,9 +552,9 @@ class WardrivingSettingsPage extends StatelessWidget {
           ]),
 
           // Modes
-          if (legacy || advanced)
-          SettingsSectionCard(title: ServerConfig.isAlpha ? 'Discovery' : 'Modes', children: [
-            if (!ServerConfig.isAlpha) ...[
+          if (legacy || _page == _Page.help)
+          SettingsSectionCard(title: legacy ? 'Modes' : 'Discovery results', children: [
+            if (legacy) ...[
             SwitchListTile(
               secondary: const Icon(Icons.waves),
               title: const Text('Flood Traffic'),
@@ -541,7 +653,24 @@ class WardrivingSettingsPage extends StatelessWidget {
           ]),
 
           // Radio Settings
-          if (legacy || advanced)
+          if (advanced)
+            SettingsSectionCard(title: 'Radio', children: [
+              _widthRow(context, appState, trace: false),
+              SwitchListTile(
+                secondary: const Icon(Icons.shield_outlined),
+                title: const Text('Strong Signal Filter'),
+                subtitle: const Text('Ignore signals of −30 dBm or stronger to avoid false coverage.'),
+                value: !prefs.disableRssiFilter,
+                onChanged: isAutoMode ? null : (on) {
+                  if (!on) {
+                    _showDisableRssiFilterConfirmation(context, appState);
+                  } else {
+                    appState.updatePreferences(prefs.copyWith(disableRssiFilter: false));
+                  }
+                },
+              ),
+            ]),
+          if (legacy)
           SettingsSectionCard(title: 'Radio', children: [
             ListTile(
               leading: const Icon(Icons.linear_scale),
@@ -659,7 +788,8 @@ class WardrivingSettingsPage extends StatelessWidget {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Disable RSSI Filter?'),
+        title: const Text(ServerConfig.isAlpha
+            ? 'Turn off Strong Signal Filter?' : 'Disable RSSI Filter?'),
         content: const Text(
           'By disabling this filter, you are confirming that you are not operating '
           'a carpeater (a repeater co-located with your device).\n\n'
@@ -1111,7 +1241,7 @@ class WardrivingSettingsPage extends StatelessWidget {
   }
 
   void _showIntervalSelector(BuildContext context, AppStateProvider appState) {
-    final minInterval = ServerConfig.isAlpha ? 15 : appState.minModeInterval;
+    final minInterval = appState.minModeInterval;
     var currentInterval = appState.preferences.autoPingInterval;
 
     // Auto-bump if current interval is below the admin minimum
@@ -1125,7 +1255,7 @@ class WardrivingSettingsPage extends StatelessWidget {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text(ServerConfig.isAlpha ? 'Trace interval' : 'Select Auto-Ping Interval'),
+        title: const Text('Select Auto-Ping Interval'),
         content: RadioGroup<int>(
           groupValue: currentInterval,
           onChanged: (value) {
@@ -1434,6 +1564,86 @@ Future<String?> _chooseScope(BuildContext context, String member,
   );
 }
 
+class _SettingsNote extends StatelessWidget {
+  const _SettingsNote(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+        leading: const Icon(Icons.info_outline, size: 21),
+        title: Text(text, style: ListTileTheme.of(context).subtitleTextStyle),
+      );
+}
+
+class _ChoiceTile extends StatelessWidget {
+  const _ChoiceTile(
+      {required this.icon,
+      required this.title,
+      this.subtitle,
+      required this.value,
+      required this.onTap});
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final String? value;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      leading: Icon(icon),
+      title: Text(title),
+      subtitle: subtitle == null ? null : Text(subtitle!),
+      trailing: value == null
+          ? null
+          : Row(mainAxisSize: MainAxisSize.min, children: [
+              Text(value!,
+                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant)),
+              if (onTap != null) const Icon(Icons.chevron_right),
+            ]),
+      onTap: onTap,
+    );
+  }
+}
+
+Future<int?> _chooseNumber(
+  BuildContext context, {
+  required String title,
+  required String hint,
+  required int selected,
+  required List<int> values,
+  required String Function(int) label,
+  String Function(int)? detail,
+}) {
+  return showModalBottomSheet<int>(
+    context: context,
+    showDragHandle: true,
+    useSafeArea: true,
+    isScrollControlled: true,
+    builder: (context) => SafeArea(
+      child: ListView(shrinkWrap: true, children: [
+        ListTile(
+          title: Text(title, style: Theme.of(context).textTheme.titleLarge),
+          subtitle: Text(hint),
+          trailing: const CloseButton(),
+        ),
+        for (final n in values)
+          ListTile(
+            selected: n == selected,
+            title: Text(label(n)),
+            subtitle: detail == null ? null : Text(detail(n)),
+            trailing: Icon(n == selected
+                ? Icons.radio_button_checked
+                : Icons.radio_button_unchecked),
+            onTap: () => Navigator.pop(context, n),
+          ),
+      ]),
+    ),
+  );
+}
+
 class ScopedFloodSettings extends StatefulWidget {
   const ScopedFloodSettings({super.key});
 
@@ -1444,18 +1654,22 @@ class ScopedFloodSettings extends StatefulWidget {
 class _ScopedFloodSettingsState extends State<ScopedFloodSettings> {
   bool _busy = false;
 
-  Future<void> _change(AppStateProvider app, bool enable, {bool edit = false}) async {
+  Future<void> _change(AppStateProvider app, bool enable,
+      {bool edit = false}) async {
     if (_busy || app.isTargetedModeRunning) return;
     final member = app.floodMember;
-    final personal = app.regionalFloodScope == null &&
-        app.canChooseFloodScope && member != null;
+    final personal = app.isConnected &&
+        app.regionalFloodScope == null &&
+        app.canChooseFloodScope &&
+        member != null;
     var name = personal ? app.preferences.personalFloodScopes[member] : null;
     setState(() => _busy = true);
     try {
       if (personal && (edit || (enable && name == null))) {
         name = await _chooseScope(context, member, name, enable);
         if (!mounted || name == null) return;
-        if (app.floodMember != member || app.regionalFloodScope != null ||
+        if (app.floodMember != member ||
+            app.regionalFloodScope != null ||
             !app.canChooseFloodScope ||
             app.isTargetedModeRunning) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -1468,10 +1682,12 @@ class _ScopedFloodSettingsState extends State<ScopedFloodSettings> {
           : await app.setScopedFloods(enable, scope: enable ? name : null);
       // A paused request already shows the reason beside its retry action.
       final shownInline = app.preferences.includeScopedFloods &&
-          !app.scopedFloodsActive && app.floodUnavailableReason != null;
+          !app.scopedFloodsActive &&
+          app.floodUnavailableReason != null;
       if (!saved && mounted && !shownInline) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text(app.floodUnavailableReason ?? 'Could not update scoped floods.')));
+            content: Text(app.floodUnavailableReason ??
+                'Could not update scoped floods.')));
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -1485,15 +1701,20 @@ class _ScopedFloodSettingsState extends State<ScopedFloodSettings> {
     final member = app.floodMember;
     final active = app.scopedFloodsActive;
     final requested = prefs.includeScopedFloods;
-    final paused = requested && !active;
-    final fixed = app.regionalFloodScope;
-    final personal = app.regionalFloodScope == null &&
-        app.canChooseFloodScope && member != null;
+    final paused = app.isConnected && requested && !active;
+    final fixed = app.isConnected ? app.regionalFloodScope : null;
+    final personal = app.isConnected &&
+        app.regionalFloodScope == null &&
+        app.canChooseFloodScope &&
+        member != null;
     final saved = personal ? prefs.personalFloodScopes[member] : null;
     final locked = _busy || app.isTargetedModeRunning;
     final reason = app.floodUnavailableReason;
-    final enable = app.isConnected && !app.floodDisabled && !app.offlineMode &&
-        (fixed != null || personal) && (reason == null || app.floodRetryAvailable);
+    final enable = app.isConnected &&
+        !app.floodDisabled &&
+        !app.offlineMode &&
+        (fixed != null || personal) &&
+        (reason == null || app.floodRetryAvailable);
     final minimum = app.minimumFloodInterval;
     final seconds = prefs.scopedFloodInterval.clamp(minimum, 120);
 
@@ -1501,59 +1722,88 @@ class _ScopedFloodSettingsState extends State<ScopedFloodSettings> {
       SwitchListTile(
         secondary: const Icon(Icons.sensors),
         title: const Text('Include Scoped Floods'),
-        subtitle: Text(app.isTargetedModeRunning
-            ? 'Stop Trace to change this setting.'
-            : paused
-                ? 'Floods paused. ${reason ?? "Discovery continues during a drive."}'
-                : reason ?? (active
-                    ? 'Discovery every 30 seconds, plus scoped floods.'
-                    : 'Discovery only. Checks nearby repeaters every 30 seconds.')),
+        subtitle: Text(requested
+            ? 'Send floods between direct checks.'
+            : 'Test the wider mesh with occasional flood pings.'),
         value: requested,
-        onChanged: !locked && (requested || enable)
-            ? (on) => _change(app, on)
-            : null,
+        onChanged:
+            !locked && (requested || enable) ? (on) => _change(app, on) : null,
       ),
       if (paused && enable && !locked)
         ListTile(
           leading: const Icon(Icons.play_circle_outline),
-          title: Text(personal && saved == null ? 'Set scope and resume' : 'Resume floods'),
+          title: Text(personal && saved == null
+              ? 'Set scope and resume'
+              : 'Resume floods'),
           onTap: () => _change(app, true),
         ),
-      if (fixed != null)
-        ListTile(
-          leading: const Icon(Icons.lock_outline),
-          title: Text('#$fixed'),
-          subtitle: Text('Set by $member'),
-        )
-      else if (personal)
-        ListTile(
-          leading: const Icon(Icons.tag),
-          title: Text(saved == null ? 'Set Scope' : '#$saved'),
-          subtitle: Text(saved == null
-              ? 'Save a name for $member without enabling floods.'
-              : 'Your scope for $member'),
-          enabled: !locked,
-          trailing: const Icon(Icons.edit_outlined),
-          onTap: !locked ? () => _change(app, active, edit: true) : null,
-        ),
+      ListTile(
+        leading: const Icon(Icons.tag),
+        title: const Text('Wardriving scope'),
+        subtitle: Text(fixed != null
+            ? '#$fixed · Set by $member'
+            : personal
+                ? (saved == null
+                    ? 'Set Scope'
+                    : '#$saved · Your scope for $member')
+                : (app.isConnected
+                    ? 'Unavailable in this region'
+                    : 'Checked on connection')),
+        trailing: fixed != null
+            ? const Icon(Icons.lock_outline)
+            : personal
+                ? const Icon(Icons.edit_outlined)
+                : null,
+        onTap:
+            personal && !locked ? () => _change(app, active, edit: true) : null,
+      ),
       if (active)
-        ListTile(
-          leading: const Icon(Icons.timer_outlined),
-          title: const Text('Flood interval'),
-          subtitle: Text('Minimum for this preset is $minimum seconds.'),
-          trailing: DropdownButton<int>(
-            value: seconds,
-            items: [
-              for (final n in const [30, 60, 120])
-                if (n >= minimum) DropdownMenuItem(value: n, child: Text('${n}s')),
-            ],
-            onChanged: locked || app.autoPingEnabled ? null : (value) {
-              if (value != null) {
-                app.updatePreferences(prefs.copyWith(scopedFloodInterval: value));
-              }
-            },
-          ),
+        _ChoiceTile(
+          icon: Icons.timer_outlined,
+          title: 'Flood interval',
+          value: '$seconds seconds',
+          onTap: locked || app.autoPingEnabled
+              ? null
+              : () async {
+                  final value = await _chooseNumber(
+                    context,
+                    title: 'Flood interval',
+                    hint: 'Discovery stays at 30 seconds.',
+                    selected: seconds,
+                    values: [
+                      for (final n in const [30, 60, 120])
+                        if (n >= minimum) n
+                    ],
+                    label: (n) => '$n seconds',
+                    detail: (n) => switch (n) {
+                      30 => 'Up to two floods per minute',
+                      60 => 'Default · One flood per minute',
+                      _ => 'One flood every two minutes',
+                    },
+                  );
+                  if (!mounted ||
+                      value == null ||
+                      app.autoPingEnabled ||
+                      app.isTargetedModeRunning ||
+                      !app.scopedFloodsActive ||
+                      app.floodMember != member ||
+                      value < app.minimumFloodInterval) {
+                    return;
+                  }
+                  app.updatePreferences(
+                      app.preferences.copyWith(scopedFloodInterval: value));
+                },
         ),
+      _SettingsNote(!app.isConnected
+          ? 'Connect to a radio to check flood availability.'
+          : app.isTargetedModeRunning
+              ? 'Stop Trace to change this setting.'
+              : paused
+                  ? 'Floods paused. ${reason ?? "Discovery continues during a drive."}'
+                  : reason ??
+                      (active
+                          ? 'Discovery runs every 30 seconds, even when floods pause.'
+                          : 'Floods need an available slot. Direct checks work without one.')),
     ]);
   }
 }

@@ -5,6 +5,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/app_state_provider.dart';
+import '../../services/server_config.dart';
 import '../../widgets/background_location_setup.dart';
 import 'settings_section_card.dart';
 
@@ -25,71 +26,113 @@ class GeneralSettingsPage extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
         children: [
-          SettingsSectionCard(title: 'Appearance', children: [
-            SwitchListTile(
-              secondary: Icon(
-                prefs.themeMode == 'dark' ? Icons.dark_mode : Icons.light_mode,
+          if (ServerConfig.isAlpha)
+            SettingsSectionCard(title: 'Appearance', children: [
+              _ChoiceRow(
+                title: 'Theme',
+                selected: prefs.themeMode,
+                options: const [
+                  (
+                    'system',
+                    'System',
+                    Icons.brightness_auto,
+                    'Follow your device appearance'
+                  ),
+                  ('light', 'Light', Icons.light_mode, null),
+                  ('dark', 'Dark', Icons.dark_mode, null),
+                ],
+                onChanged: appState.setThemeMode,
               ),
-              title: const Text('Theme'),
-              subtitle:
-                  Text(prefs.themeMode == 'dark' ? 'Dark mode' : 'Light mode'),
-              value: prefs.themeMode == 'dark',
-              onChanged: (isDark) {
-                appState.setThemeMode(isDark ? 'dark' : 'light');
-              },
-            ),
-            SwitchListTile(
-              secondary: Icon(
-                prefs.isImperial ? Icons.square_foot : Icons.straighten,
+              _ChoiceRow(
+                title: 'Units',
+                selected: prefs.unitSystem,
+                options: const [
+                  (
+                    'metric',
+                    'Metric',
+                    Icons.straighten,
+                    'Kilometres and metres'
+                  ),
+                  ('imperial', 'Imperial', Icons.square_foot, 'Miles and feet'),
+                ],
+                onChanged: appState.setUnitSystem,
               ),
-              title: const Text('Units'),
-              subtitle: Text(
-                  prefs.isImperial ? 'Imperial (mi, ft)' : 'Metric (km, m)'),
-              value: prefs.isImperial,
-              onChanged: (isImperial) {
-                appState.setUnitSystem(isImperial ? 'imperial' : 'metric');
-              },
-            ),
-          ]),
-
-          SettingsSectionCard(title: 'Sounds', children: [
-            SwitchListTile(
-              secondary: Icon(
-                  appState.isSoundEnabled ? Icons.volume_up : Icons.volume_off),
-              title: const Text('Sound Notifications'),
-              subtitle: Text(
-                  appState.isSoundEnabled ? 'Plays on ping events' : 'Silent'),
-              value: appState.isSoundEnabled,
-              onChanged: (_) => appState.toggleSoundEnabled(),
-            ),
-            if (appState.isSoundEnabled) ...[
+            ])
+          else
+            SettingsSectionCard(title: 'Appearance', children: [
               SwitchListTile(
-                secondary: const SizedBox(width: 24),
-                title: const Text('Ping Sent'),
-                subtitle: const Text('Sound when TX ping or discovery is sent'),
-                value: appState.isTxSoundEnabled,
-                onChanged: (value) => appState.setTxSoundEnabled(value),
-              ),
-              SwitchListTile(
-                secondary: const SizedBox(width: 24),
-                title: const Text('Response Received'),
-                subtitle:
-                    const Text('Sound when repeater echo or RX is received'),
-                value: appState.isRxSoundEnabled,
-                onChanged: (value) => appState.setRxSoundEnabled(value),
-              ),
-              SwitchListTile(
-                secondary: const SizedBox(width: 24),
-                title: const Text('Disconnect Alert'),
-                subtitle: const Text(
-                  'Triple beep when an automatic mode stops unexpectedly, '
-                  'such as when your radio disconnects',
+                secondary: Icon(
+                  prefs.themeMode == 'dark'
+                      ? Icons.dark_mode
+                      : Icons.light_mode,
                 ),
-                value: appState.isDisconnectAlertEnabled,
-                onChanged: (value) => appState.setDisconnectAlertEnabled(value),
+                title: const Text('Theme'),
+                subtitle: Text(
+                    prefs.themeMode == 'dark' ? 'Dark mode' : 'Light mode'),
+                value: prefs.themeMode == 'dark',
+                onChanged: (isDark) {
+                  appState.setThemeMode(isDark ? 'dark' : 'light');
+                },
               ),
-            ],
-          ]),
+              SwitchListTile(
+                secondary: Icon(
+                  prefs.isImperial ? Icons.square_foot : Icons.straighten,
+                ),
+                title: const Text('Units'),
+                subtitle: Text(
+                    prefs.isImperial ? 'Imperial (mi, ft)' : 'Metric (km, m)'),
+                value: prefs.isImperial,
+                onChanged: (isImperial) {
+                  appState.setUnitSystem(isImperial ? 'imperial' : 'metric');
+                },
+              ),
+            ]),
+
+          if (ServerConfig.isAlpha)
+            const _IndependentSounds()
+          else
+            SettingsSectionCard(title: 'Sounds', children: [
+              SwitchListTile(
+                secondary: Icon(appState.isSoundEnabled
+                    ? Icons.volume_up
+                    : Icons.volume_off),
+                title: const Text('Sound Notifications'),
+                subtitle: Text(appState.isSoundEnabled
+                    ? 'Plays on ping events'
+                    : 'Silent'),
+                value: appState.isSoundEnabled,
+                onChanged: (_) => appState.toggleSoundEnabled(),
+              ),
+              if (appState.isSoundEnabled) ...[
+                SwitchListTile(
+                  secondary: const SizedBox(width: 24),
+                  title: const Text('Ping Sent'),
+                  subtitle:
+                      const Text('Sound when TX ping or discovery is sent'),
+                  value: appState.isTxSoundEnabled,
+                  onChanged: (value) => appState.setTxSoundEnabled(value),
+                ),
+                SwitchListTile(
+                  secondary: const SizedBox(width: 24),
+                  title: const Text('Response Received'),
+                  subtitle:
+                      const Text('Sound when repeater echo or RX is received'),
+                  value: appState.isRxSoundEnabled,
+                  onChanged: (value) => appState.setRxSoundEnabled(value),
+                ),
+                SwitchListTile(
+                  secondary: const SizedBox(width: 24),
+                  title: const Text('Disconnect Alert'),
+                  subtitle: const Text(
+                    'Triple beep when an automatic mode stops unexpectedly, '
+                    'such as when your radio disconnects',
+                  ),
+                  value: appState.isDisconnectAlertEnabled,
+                  onChanged: (value) =>
+                      appState.setDisconnectAlertEnabled(value),
+                ),
+              ],
+            ]),
 
           // Only iOS has a background location permission to manage. Android
           // keeps GPS running through the session service, which needs none,
@@ -105,7 +148,9 @@ class GeneralSettingsPage extends StatelessWidget {
             SettingsSectionCard(title: 'Live Activity', children: [
               SwitchListTile(
                 secondary: const Icon(Icons.badge),
-                title: const Text('Repeater Names on Live Activity'),
+                title: const Text(ServerConfig.isAlpha
+                    ? 'Show Repeater Names'
+                    : 'Repeater Names on Live Activity'),
                 subtitle: Text(prefs.liveActivityShowNames
                     ? 'Named rows on CarPlay and watch'
                     : 'Compact grid fits more repeaters'),
@@ -134,6 +179,171 @@ class GeneralSettingsPage extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+class _ChoiceRow extends StatelessWidget {
+  final String title;
+  final String selected;
+  final List<(String, String, IconData, String?)> options;
+  final ValueChanged<String> onChanged;
+
+  const _ChoiceRow({
+    required this.title,
+    required this.selected,
+    required this.options,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final current = options.firstWhere((option) => option.$1 == selected,
+        orElse: () => options.first);
+    return ListTile(
+      leading: Icon(current.$3),
+      title: Text(title),
+      trailing: _SelectionLabel(current.$2),
+      onTap: () => showModalBottomSheet<void>(
+        context: context,
+        showDragHandle: true,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (context) => SafeArea(
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  title: Text(title,
+                      style: Theme.of(context).textTheme.titleLarge),
+                  trailing: const CloseButton(),
+                ),
+                RadioGroup<String>(
+                  groupValue: current.$1,
+                  onChanged: (value) {
+                    if (value != null && value != selected) onChanged(value);
+                    Navigator.pop(context);
+                  },
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final (value, label, icon, detail) in options)
+                        RadioListTile<String>(
+                          controlAffinity: ListTileControlAffinity.trailing,
+                          secondary: Icon(icon),
+                          title: Text(label),
+                          subtitle: detail == null ? null : Text(detail),
+                          value: value,
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SelectionLabel extends StatelessWidget {
+  final String label;
+  final bool status;
+  final bool action;
+
+  const _SelectionLabel(this.label, {this.status = false, this.action = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(label,
+            style: (status
+                    ? theme.textTheme.labelSmall
+                    : theme.textTheme.labelLarge)
+                ?.copyWith(
+              color: action
+                  ? theme.colorScheme.primary
+                  : theme.colorScheme.onSurfaceVariant,
+              fontWeight: FontWeight.bold,
+            )),
+        const SizedBox(width: 4),
+        const Icon(Icons.chevron_right, size: 20),
+      ],
+    );
+  }
+}
+
+enum _Sound { ping, response, disconnect }
+
+class _IndependentSounds extends StatefulWidget {
+  const _IndependentSounds();
+
+  @override
+  State<_IndependentSounds> createState() => _IndependentSoundsState();
+}
+
+class _IndependentSoundsState extends State<_IndependentSounds> {
+  bool _saving = false;
+
+  Future<void> _change(AppStateProvider app, _Sound sound, bool enabled) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      if (!app.isSoundEnabled) {
+        // The old master may hide enabled sounds. Only the sound selected
+        // by the user should start playing when leaving a muted state.
+        await app.setTxSoundEnabled(sound == _Sound.ping);
+        await app.setRxSoundEnabled(sound == _Sound.response);
+        await app.setDisconnectAlertEnabled(sound == _Sound.disconnect);
+        await app.setSoundEnabled(true);
+      } else {
+        switch (sound) {
+          case _Sound.ping:
+            await app.setTxSoundEnabled(enabled);
+          case _Sound.response:
+            await app.setRxSoundEnabled(enabled);
+          case _Sound.disconnect:
+            await app.setDisconnectAlertEnabled(enabled);
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final app = context.watch<AppStateProvider>();
+    return SettingsSectionCard(title: 'Sounds', children: [
+      SwitchListTile(
+        secondary: const Icon(Icons.cell_tower),
+        title: const Text('Ping Sent'),
+        subtitle: const Text('When you send a ping or Discovery request'),
+        value: app.isSoundEnabled && app.isTxSoundEnabled,
+        onChanged: _saving ? null : (value) => _change(app, _Sound.ping, value),
+      ),
+      SwitchListTile(
+        secondary: const Icon(Icons.hearing),
+        title: const Text('Response Received'),
+        subtitle: const Text('When you hear a reply or other mesh traffic'),
+        value: app.isSoundEnabled && app.isRxSoundEnabled,
+        onChanged:
+            _saving ? null : (value) => _change(app, _Sound.response, value),
+      ),
+      SwitchListTile(
+        secondary: const Icon(Icons.bluetooth_disabled),
+        title: const Text('Disconnect Alert'),
+        subtitle: const Text('Three beeps if mapping stops unexpectedly'),
+        value: app.isSoundEnabled && app.isDisconnectAlertEnabled,
+        onChanged:
+            _saving ? null : (value) => _change(app, _Sound.disconnect, value),
+      ),
+    ]);
   }
 }
 
@@ -187,7 +397,7 @@ class _BackgroundModeToggleState extends State<_BackgroundModeToggle>
   Future<void> _requestPermission() async {
     setState(() => _isLoading = true);
     await setUpBackgroundLocation(context, widget.appState);
-    await _checkPermission();
+    if (mounted) await _checkPermission();
   }
 
   void _showDisableDialog() {
@@ -218,6 +428,27 @@ class _BackgroundModeToggleState extends State<_BackgroundModeToggle>
 
   @override
   Widget build(BuildContext context) {
+    if (ServerConfig.isAlpha) {
+      return ListTile(
+        leading: Icon(Icons.location_on,
+            color: _hasAlwaysPermission
+                ? Theme.of(context).colorScheme.primary
+                : null),
+        title: const Text('Background Location'),
+        subtitle: _hasAlwaysPermission || _isLoading
+            ? null
+            : const Text('Required for background mapping'),
+        trailing: _isLoading
+            ? const Text('Checking…')
+            : _SelectionLabel(_hasAlwaysPermission ? 'Allowed' : 'Set Up',
+                status: true, action: !_hasAlwaysPermission),
+        onTap: _isLoading
+            ? null
+            : _hasAlwaysPermission
+                ? Geolocator.openAppSettings
+                : _requestPermission,
+      );
+    }
     return SwitchListTile(
       secondary: Icon(
         Icons.location_on,

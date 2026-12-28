@@ -360,7 +360,11 @@ class _ThemedAppState extends State<_ThemedApp> {
             ? appState.preferences.themeMode
             : widget.initialThemeMode;
 
-        final isDarkMode = effectiveThemeMode == 'dark';
+        final themeMode = switch (effectiveThemeMode) {
+          'system' when ServerConfig.isAlpha => ThemeMode.system,
+          'dark' => ThemeMode.dark,
+          _ => ThemeMode.light,
+        };
 
         appState.verificationPrompt = (failure, action, update) async {
           final navigator = _navigator.currentState;
@@ -438,7 +442,7 @@ class _ThemedAppState extends State<_ThemedApp> {
             ),
             useMaterial3: true,
           ),
-          themeMode: isDarkMode ? ThemeMode.dark : ThemeMode.light,
+          themeMode: themeMode,
           home: const MainScaffold(),
           debugShowCheckedModeBanner: false,
         );

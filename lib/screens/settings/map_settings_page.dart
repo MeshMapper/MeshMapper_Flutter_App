@@ -7,10 +7,17 @@ import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 
 import '../../models/user_preferences.dart';
 import '../../providers/app_state_provider.dart';
+import '../../services/offline_map_service.dart';
+import '../../services/server_config.dart';
+import '../../utils/coverage_tile_palette.dart';
 import '../../utils/gps_marker_colors.dart';
+import '../../utils/ping_colors.dart';
 import '../offline_maps_screen.dart';
 import 'repeater_nicknames_page.dart';
 import 'settings_section_card.dart';
+
+part 'map_settings_options.dart';
+part 'map_settings_preview.dart';
 
 /// Settings folder: Map.
 class MapSettingsPage extends StatelessWidget {
@@ -19,6 +26,7 @@ class MapSettingsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final appState = context.watch<AppStateProvider>();
+    if (ServerConfig.isAlpha) return _mapOverview(context, appState);
     final prefs = appState.preferences;
     final nicknameCount = appState.repeaterNicknameCount;
 
@@ -196,7 +204,109 @@ class MapSettingsPage extends StatelessWidget {
     );
   }
 
-  String _markerStyleLabel(String style) {
+  Widget _mapOverview(BuildContext context, AppStateProvider app) {
+    final prefs = app.preferences;
+    final count = app.repeaterNicknameCount;
+    final days = app.smartPingDays;
+    final grid = prefs.coverageGridSize == 100
+        ? 'Detailed · 100 m'
+        : 'Simplified · 300 m';
+    final palette = _paletteName(prefs.colorVisionType);
+    final style = prefs.gpsMarkerStyle;
+    final gpsColor = _gpsColorName(style, prefs.gpsMarkerColor);
+
+    return _MapPage(title: 'Map', children: [
+      SettingsSectionCard(title: 'Map Tiles', children: [
+        if (kIsWeb)
+          const DownloadedTilesSwitch()
+        else
+          Selector<OfflineMapService, int>(
+            selector: (_, service) => service.regions.length,
+            builder: (_, areas, __) => _MapLink(
+              Icons.download_for_offline,
+              'Offline Maps',
+              !prefs.mapTilesEnabled
+                  ? 'Offline tiles only'
+                  : switch (areas) {
+                      0 => 'No saved areas',
+                      1 => '1 saved area',
+                      _ => '$areas saved areas',
+                    },
+              const OfflineMapsScreen(),
+            ),
+          ),
+      ]),
+      SettingsSectionCard(title: 'Coverage Overlay', children: [
+        if (!prefs.mapTilesEnabled)
+          const ListTile(
+            leading: Icon(Icons.layers_clear),
+            title: Text(kIsWeb
+                ? 'Coverage is hidden.'
+                : 'Coverage is hidden while using offline tiles.'),
+          )
+        else ...[
+          SwitchListTile(
+            secondary: const Icon(Icons.layers_outlined),
+            title: const Text('Recent Only'),
+            subtitle: Text(!app.smartPingEnabled
+                ? 'Turn on Auto Skip to filter recent coverage.'
+                : days == 1
+                    ? 'Show coverage from the last day.'
+                    : 'Show coverage from the last $days days.'),
+            value: app.smartPingEnabled && prefs.smartPingRecentCoverageOnly,
+            onChanged: !app.smartPingEnabled
+                ? null
+                : (value) => app.updatePreferences(
+                    prefs.copyWith(smartPingRecentCoverageOnly: value)),
+          ),
+          ListTile(
+            leading: const Icon(Icons.grid_on),
+            title: const Text('Grid Mode'),
+            subtitle: Text('$grid\nAuto Skip uses this grid.'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _showCoverageGridSelector(context, app),
+          ),
+        ],
+        _MapLink(
+            Icons.visibility,
+            'Coverage Appearance',
+            '$palette · ${(prefs.coverageOverlayOpacity * 100).round()}%',
+            _CoverageAppearance(prefs)),
+      ]),
+      SettingsSectionCard(title: 'Markers', children: [
+        SwitchListTile(
+          secondary: const Icon(Icons.circle_outlined),
+          title: const Text('Show Deferred Markers'),
+          subtitle: Text(app.autoPingEnabled
+              ? 'Stop auto-ping to change this setting.'
+              : 'Show hollow circles where Auto Skip held a ping.'),
+          value: prefs.showDeferredMarkers,
+          onChanged: app.autoPingEnabled
+              ? null
+              : (value) => app.updatePreferences(
+                  prefs.copyWith(showDeferredMarkers: value)),
+        ),
+        _MapLink(Icons.my_location, 'GPS Marker',
+            '${_gpsMarkerLabel(style)} · $gpsColor', const _GpsMarkerPage()),
+        _MapLink(
+            Icons.cell_tower,
+            'Top Heard',
+            prefs.showTopRepeaters ? 'On · ${prefs.topHeardRows} rows' : 'Off',
+            const _TopHeardPage()),
+        _MapLink(
+            Icons.label_outline,
+            'Repeater Nicknames',
+            switch (count) {
+              0 => 'Manage your repeater nicknames.',
+              1 => '1 nickname',
+              _ => '$count nicknames',
+            },
+            const RepeaterNicknamesPage()),
+      ]),
+    ]);
+  }
+
+  static String _markerStyleLabel(String style) {
     switch (style) {
       case 'circle':
         return 'Outlined Dot';
@@ -210,7 +320,7 @@ class MapSettingsPage extends StatelessWidget {
     }
   }
 
-  String _gpsMarkerLabel(String style) {
+  static String _gpsMarkerLabel(String style) {
     switch (style) {
       case 'car':
         return 'Car';
