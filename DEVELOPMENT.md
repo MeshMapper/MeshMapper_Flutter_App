@@ -745,7 +745,7 @@ After admission, Alpha allows six seconds for the named scope write and its own 
 
 General offers System, Light and Dark themes, units, independent sounds and platform controls. The first sound enabled after a muted upgrade leaves the other two silent. System follows device appearance at launch and while the app is open.
 
-Map groups offline tiles, coverage and markers. The sample previews use local data. Coverage Appearance stages palette and opacity until Apply. GPS Marker and Top Heard use the existing display preferences. On phones the downloaded-only switch and storage limit are in Offline Maps. Recent Only uses the effective Smart Pinging window.
+Map groups offline tiles, coverage and markers. The previews draw a local sample neighbourhood with the same repeater chips, GPS silhouettes and ping markers as the map. They need no location or tile requests. Coverage Appearance stages palette, opacity, coverage lines and ping shape until Apply. Its sample reads the selected palette directly so a preview cannot change the active map colours. GPS Marker and Top Heard use the existing display preferences. On phones the downloaded-only switch and storage limit are in Offline Maps. Recent Only uses the effective Smart Pinging window.
 
 Wardriving groups mapping help, Auto Skip, Trace Mode, CARpeaters and Advanced. Advanced contains scoped floods, minimum distance, Path Bytes and Strong Signal Filter. Trace Mode holds Trace interval and Trace Bytes. Radio Privacy in Account & Access controls Anonymous Mode on the companion. It does not change profile visibility. Data contains API Endpoints, Upload Queue, Clear Ping Markers and Offline Sessions. Dev keeps custom forwarding suspended.
 

@@ -275,21 +275,24 @@ const double _sheetChipBoxHeight = 44;
 const double _sheetChipScale = _sheetChipBoxHeight /
     (RepeaterMarkerStyle.chipHeight + repeaterChipGlowMargin * 2);
 
-/// Draws one repeater chip in the map's marker style, at [_sheetChipScale].
+/// Draws one repeater chip in the map's marker style, at the requested scale.
 ///
 /// Deliberately a thin wrapper over [paintRepeaterChip] and
 /// [paintRepeaterChipLabel], the same functions that bake the map's bitmaps.
 /// A palette change, a geometry change or a new state then moves the marker
 /// and this chip together; a hand-rolled copy would drift the moment either
 /// side was touched, which is exactly what the old solid-fill pill did.
-class _RepeaterChip extends StatelessWidget {
-  const _RepeaterChip({
+class MapRepeaterChip extends StatelessWidget {
+  const MapRepeaterChip({
+    super.key,
+    this.scale = _sheetChipScale,
     required this.hex,
     required this.accent,
     required this.bodyRadius,
     required this.isNew,
   });
 
+  final double scale;
   final String hex;
   final Color accent;
   final double bodyRadius;
@@ -306,7 +309,6 @@ class _RepeaterChip extends StatelessWidget {
       chip.width + repeaterChipGlowMargin * 2,
       chip.height + repeaterChipGlowMargin * 2,
     );
-    const scale = _sheetChipScale;
     return SizedBox(
       width: logical.width * scale,
       height: logical.height * scale,
@@ -4495,17 +4497,8 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
 
       // 4. GPS marker variants: 7 styles × every colour choice
       const gpsSize = Size(48, 48);
-      final gpsPainters = <String, CustomPainter Function(GpsMarkerColors)>{
-        'arrow': _ArrowPainter.new,
-        'car': _CarMarkerPainter.new,
-        'bike': _BikeMarkerPainter.new,
-        'boat': _BoatMarkerPainter.new,
-        'walk': _WalkMarkerPainter.new,
-        'dog': _DogMarkerPainter.new,
-        'chomper': _ChomperMarkerPainter.new,
-      };
       var gpsImageCount = 0;
-      for (final entry in gpsPainters.entries) {
+      for (final entry in gpsMarkerPainters.entries) {
         for (final color in GpsMarkerColors.choices) {
           final name = _MapImages.gps(entry.key, color);
           final painter =
@@ -4541,7 +4534,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     const coverageSize = Size(40, 40);
     for (final type in _MapImages.coverageTypes) {
       for (final success in [true, false]) {
-        final painter = _CoverageMarkerPainter(
+        final painter = CoverageMarkerPainter(
           style: type == 'deferred' ? 'outline' : styleName,
           color: _coverageStatusColor(type, success),
         );
@@ -11020,7 +11013,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
               // away from, so the two no longer matched.
               Row(
                 children: [
-                  _RepeaterChip(
+                  MapRepeaterChip(
                     hex: repeater.displayHexId(),
                     accent: iconColor,
                     bodyRadius: RepeaterMarkerStyle.chipCornerRadius,
@@ -11556,6 +11549,17 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     return '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}:${time.second.toString().padLeft(2, '0')}';
   }
 }
+
+/// Shared by the map image registry and the offline GPS settings sample.
+const gpsMarkerPainters = <String, CustomPainter Function(GpsMarkerColors)>{
+  'arrow': _ArrowPainter.new,
+  'car': _CarMarkerPainter.new,
+  'bike': _BikeMarkerPainter.new,
+  'boat': _BoatMarkerPainter.new,
+  'walk': _WalkMarkerPainter.new,
+  'dog': _DogMarkerPainter.new,
+  'chomper': _ChomperMarkerPainter.new,
+};
 
 /// Paints a crisp directional arrow pointing up
 class _ArrowPainter extends CustomPainter {
@@ -12157,11 +12161,11 @@ class _RepeaterShapePainter extends CustomPainter {
 /// Paints a coverage ping marker (TX/RX/DISC/Trace) in one of the four user
 /// styles. Used at startup to generate bitmap variants for native MapLibre
 /// symbols. Reuses _PinMarkerPainter and _DiamondMarkerPainter for those styles.
-class _CoverageMarkerPainter extends CustomPainter {
+class CoverageMarkerPainter extends CustomPainter {
   final String style; // 'circle' / 'pin' / 'diamond' / 'dot'
   final Color color;
 
-  const _CoverageMarkerPainter({required this.style, required this.color});
+  const CoverageMarkerPainter({required this.style, required this.color});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -12235,7 +12239,7 @@ class _CoverageMarkerPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _CoverageMarkerPainter old) =>
+  bool shouldRepaint(covariant CoverageMarkerPainter old) =>
       old.style != style || old.color != color;
 }
 

@@ -5,6 +5,10 @@ import 'package:mesh_mapper/providers/app_state_provider.dart';
 import 'package:mesh_mapper/screens/settings/map_settings_page.dart';
 import 'package:mesh_mapper/services/offline_map_service.dart';
 import 'package:mesh_mapper/services/server_config.dart';
+import 'package:mesh_mapper/utils/gps_marker_colors.dart';
+import 'package:mesh_mapper/utils/ping_colors.dart';
+import 'package:mesh_mapper/widgets/map_widget.dart'
+    show CoverageMarkerPainter, MapRepeaterChip, gpsMarkerPainters;
 import 'package:provider/provider.dart';
 
 class _State extends ChangeNotifier implements AppStateProvider {
@@ -149,6 +153,45 @@ void main() {
     expect(find.text('Grid Mode'), findsOneWidget);
   });
 
+  testWidgets('all map samples use the live repeater chip', (tester) async {
+    await _open(tester, width: 320);
+    for (final page in ['Coverage Appearance', 'GPS Marker', 'Top Heard']) {
+      await _tap(tester, page);
+      final chips =
+          tester.widgetList<MapRepeaterChip>(find.byType(MapRepeaterChip));
+      expect(chips.map((c) => c.hex),
+          page == 'Coverage Appearance' ? ['3F921A', '8BA7C4'] : ['3F921A']);
+      expect(chips.first.accent, ColorPalettes.none.repeaterActive);
+      await _back(tester);
+    }
+  });
+
+  testWidgets('preview uses staged colors and ping shape without saving',
+      (tester) async {
+    final state = await _open(tester);
+    final active = PingColors.repeaterActive;
+    await _tap(tester, 'Coverage Appearance');
+    await _tap(tester, 'Protanopia');
+    await _tap(tester, 'Dot');
+    await _tap(tester, 'Diamond');
+    await tester.drag(find.byType(ListView), const Offset(0, 550));
+    await tester.pumpAndSettle();
+    expect(
+        tester
+            .widget<MapRepeaterChip>(find.byType(MapRepeaterChip).first)
+            .accent,
+        ColorPalettes.protanopia.repeaterActive);
+    final markers = tester
+        .widgetList<CustomPaint>(find.byType(CustomPaint))
+        .map((paint) => paint.painter)
+        .whereType<CoverageMarkerPainter>();
+    expect(markers.first.style, 'diamond');
+    expect(markers.first.color, ColorPalettes.protanopia.rx);
+    expect(PingColors.repeaterActive, active);
+    expect(state.preferences.markerStyle, 'dot');
+    expect(state.preferences.colorVisionType, 'none');
+  });
+
   testWidgets('coverage changes stay local until Apply', (tester) async {
     final state = await _open(tester, width: 320);
     for (final apply in [false, true]) {
@@ -173,6 +216,15 @@ void main() {
       (tester) async {
     final state = await _open(tester);
     await _tap(tester, 'GPS Marker');
+    await _tap(tester, 'Dog');
+    final dog = gpsMarkerPainters['dog']!(GpsMarkerColors.blue);
+    final sample = find.byWidgetPredicate(
+        (w) => w is CustomPaint && w.painter.runtimeType == dog.runtimeType);
+    expect(sample, findsNWidgets(2)); // Shape row and map.
+    final original = tester.renderObject(sample.first);
+    await _tap(tester, 'Green');
+    expect(tester.renderObject(sample.first), isNot(same(original)));
+    await _tap(tester, 'Default · Blue');
     await _tap(tester, 'Chomper');
     expect(find.text('Default · Cyan'), findsOneWidget);
     await _tap(tester, 'Green');

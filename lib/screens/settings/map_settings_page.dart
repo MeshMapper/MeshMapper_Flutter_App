@@ -12,6 +12,9 @@ import '../../services/server_config.dart';
 import '../../utils/coverage_tile_palette.dart';
 import '../../utils/gps_marker_colors.dart';
 import '../../utils/ping_colors.dart';
+import '../../utils/repeater_marker_style.dart';
+import '../../widgets/map_widget.dart'
+    show CoverageMarkerPainter, MapRepeaterChip, gpsMarkerPainters;
 import '../offline_maps_screen.dart';
 import 'repeater_nicknames_page.dart';
 import 'settings_section_card.dart';

@@ -55,16 +55,19 @@ class _GpsMarkerPage extends StatelessWidget {
     final prefs = app.preferences;
     final style = prefs.gpsMarkerStyle;
     final color = GpsMarkerColors.normalize(prefs.gpsMarkerColor);
-    Widget icon(String shape) => IconTheme.merge(
-          data:
-              IconThemeData(color: GpsMarkerColors.forStyle(shape, color).body),
-          child: MapSettingsPage._gpsMarkerIcon(shape),
+    Widget icon(String shape) => CustomPaint(
+          // Map bitmaps are immutable. Recreate on colour changes too.
+          key: ValueKey((shape, color)),
+          size: const Size.square(32),
+          painter: (gpsMarkerPainters[shape] ?? gpsMarkerPainters['arrow']!)(
+              GpsMarkerColors.forStyle(shape, color)),
         );
 
     return _MapPage(title: 'GPS Marker', children: [
       _MapSample(
         height: 144,
-        overlay: Center(child: _PreviewMarker(child: icon(style))),
+        prefs: prefs,
+        overlay: Center(child: icon(style)),
       ),
       SettingsSectionCard(title: 'Shape', children: [
         RadioGroup<String>(
@@ -154,7 +157,16 @@ class _CoverageAppearanceState extends State<_CoverageAppearance> {
   Widget build(BuildContext context) {
     final percent = '${(opacity * 100).round()}%';
     return _MapPage(title: 'Coverage Appearance', children: [
-      _MapSample(height: 185, palette: palette, opacity: opacity),
+      _MapSample(
+        height: 185,
+        prefs: widget.initial.copyWith(
+          colorVisionType: palette,
+          coverageOverlayOpacity: opacity,
+          markerStyle: shape,
+          showRepeaterCoverageLines: lines,
+        ),
+        showPings: true,
+      ),
       _SampleLegend(palette),
       SettingsSectionCard(children: [
         Padding(
@@ -254,7 +266,7 @@ class _TopHeardPage extends StatelessWidget {
         app.updatePreferences(prefs.copyWith(topHeardRows: rows + delta));
 
     return _MapPage(title: 'Top Heard', children: [
-      _MapSample(height: 330, overlay: _TopHeardSample(prefs)),
+      _MapSample(height: 330, prefs: prefs, overlay: _TopHeardSample(prefs)),
       SettingsSectionCard(children: [
         SwitchListTile(
           secondary: const Icon(Icons.cell_tower),

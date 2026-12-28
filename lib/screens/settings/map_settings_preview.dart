@@ -1,17 +1,35 @@
 part of 'map_settings_page.dart';
 
-// A fixed, local illustration. No tile requests, GPS access or live map state.
+// A fixed, local neighbourhood. No tile requests, GPS access or live map state.
 class _MapSample extends StatelessWidget {
-  const _MapSample(
-      {required this.height, this.overlay, this.palette, this.opacity = .7});
+  const _MapSample({
+    required this.height,
+    required this.prefs,
+    this.overlay,
+    this.showPings = false,
+  });
+
   final double height;
+  final UserPreferences prefs;
   final Widget? overlay;
-  final String? palette;
-  final double opacity;
+  final bool showPings;
 
   @override
   Widget build(BuildContext context) {
-    final appearance = palette != null;
+    final palette = prefs.colorVisionType;
+    final colors = ColorPalettes.forType(ColorVisionType.values.firstWhere(
+        (type) => type.name == palette,
+        orElse: () => ColorVisionType.none));
+    final topHeard = overlay is _TopHeardSample;
+
+    Widget chip(String hex, Color accent) => MapRepeaterChip(
+          hex: hex,
+          accent: accent,
+          isNew: false,
+          scale: RepeaterMarkerStyle.iconScale,
+          bodyRadius: RepeaterMarkerStyle.chipCornerRadius,
+        );
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: ClipRRect(
@@ -19,19 +37,43 @@ class _MapSample extends StatelessWidget {
         child: SizedBox(
           height: height,
           child: Stack(fit: StackFit.expand, children: [
-            CustomPaint(painter: _SampleStreets(palette, opacity)),
-            const Align(
-              alignment: Alignment(-.76, -.58),
-              child: _PreviewMarker(
-                  child: Icon(Icons.cell_tower,
-                      color: Color(0xff76e3bb), size: 18)),
+            const RepaintBoundary(
+                child: CustomPaint(painter: _SampleStreets())),
+            CustomPaint(
+              painter: _SampleCoverage(palette, prefs.coverageOverlayOpacity,
+                  showPings && prefs.showRepeaterCoverageLines),
             ),
-            if (appearance)
-              const Align(
-                alignment: Alignment(.62, .44),
-                child: _PreviewMarker(
-                    child: Icon(Icons.cell_tower,
-                        color: Color(0xffffcc65), size: 18)),
+            if (showPings)
+              for (final (offset, color) in [
+                (const Offset(-98, 36), colors.rx),
+                (const Offset(-36, 14), colors.discSuccess),
+                (const Offset(32, -9), colors.txSuccess),
+                (const Offset(95, -31), colors.txFail),
+              ])
+                Center(
+                  child: Transform.translate(
+                    offset: offset,
+                    child: CustomPaint(
+                      size: const Size.square(40),
+                      painter: CoverageMarkerPainter(
+                          style: prefs.markerStyle, color: color),
+                    ),
+                  ),
+                ),
+            Align(
+              alignment:
+                  topHeard ? const Alignment(.85, -.68) : Alignment.center,
+              child: Transform.translate(
+                offset: topHeard ? Offset.zero : _SampleCoverage.repeater,
+                child: chip('3F921A', colors.repeaterActive),
+              ),
+            ),
+            if (showPings)
+              Center(
+                child: Transform.translate(
+                  offset: const Offset(76, 33),
+                  child: chip('8BA7C4', colors.repeaterBackbone),
+                ),
               ),
             if (overlay != null) overlay!,
             const Positioned(
@@ -58,22 +100,9 @@ class _MapSample extends StatelessWidget {
   }
 }
 
-class _PreviewMarker extends StatelessWidget {
-  const _PreviewMarker({required this.child});
-  final Widget child;
-  @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.all(5),
-        decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: const Color(0xff142233),
-            border: Border.all(color: Colors.white, width: 1.5)),
-        child: child,
-      );
-}
-
-Color _tileColor(String palette, int status) {
-  final hex = CoverageTilePalette.colorsForStatus(palette, status).first;
+Color _tileColor(String palette, int status, {bool border = false}) {
+  final hex =
+      CoverageTilePalette.colorsForStatus(palette, status)[border ? 1 : 0];
   return Color(int.parse('ff${hex.substring(1)}', radix: 16));
 }
 
@@ -103,71 +132,157 @@ class _SampleLegend extends StatelessWidget {
       );
 }
 
+// A light street map stays visible through the squares even in dark mode.
 class _SampleStreets extends CustomPainter {
-  const _SampleStreets(this.palette, this.opacity);
-  final String? palette;
-  final double opacity;
+  const _SampleStreets();
 
   @override
   void paint(Canvas canvas, Size size) {
-    final w = size.width, h = size.height;
-    final paint = Paint()..color = const Color(0xff202a37);
-    canvas.drawRect(Offset.zero & size, paint);
     canvas.save();
-    canvas.rotate(.27);
-    paint.color = const Color(0xff303b47);
-    for (double x = 0; x < w + h; x += 32) {
-      for (double y = -w; y < h; y += 24) {
-        canvas.drawRect(Rect.fromLTWH(x, y, 28, 20), paint);
+    canvas.translate(size.width / 2, size.height / 2);
+    canvas.rotate(-.34);
+    final extent = size.longestSide;
+    final fill = Paint();
+    canvas.drawColor(const Color(0xfff1efe9), BlendMode.srcOver);
+    final streets = Path();
+    for (double x = -(extent / 80).ceil() * 80.0; x < extent; x += 80) {
+      streets.moveTo(x, -extent);
+      streets.lineTo(x, extent);
+      for (double y = -216; y < extent; y += 54) {
+        if (x == 0 && y == -54) {
+          canvas.drawRect(Rect.fromLTWH(x, y, 80, 54),
+              fill..color = const Color(0xffc3e8b7));
+          continue;
+        }
+        for (var i = 0; i < 5; i++) {
+          final left = x + 7 + i * 14;
+          fill.color = const Color(0xffdedad5);
+          canvas.drawRect(Rect.fromLTWH(left, y + 8, 10, 10 + i % 3), fill);
+          canvas.drawRect(Rect.fromLTWH(left, y + 34, 9, 12 - i % 3), fill);
+        }
       }
     }
+    for (double y = -216; y < extent; y += 54) {
+      streets.moveTo(-extent, y);
+      streets.lineTo(extent, y);
+    }
+    final road = Paint()..style = PaintingStyle.stroke;
+    void drawRoad(Path path, double width, Color color) {
+      canvas.drawPath(
+          path,
+          road
+            ..strokeWidth = width + 1.5
+            ..color = const Color(0xffccc7be));
+      canvas.drawPath(
+          path,
+          road
+            ..strokeWidth = width
+            ..color = color);
+    }
+
+    drawRoad(streets, 5, Colors.white);
+    drawRoad(
+        Path()
+          ..moveTo(-extent, 0)
+          ..lineTo(extent, 0),
+        11,
+        Colors.white);
+    drawRoad(
+        Path()
+          ..moveTo(-170, -extent)
+          ..cubicTo(-170, -65, -96, -60, -96, 15)
+          ..lineTo(-96, extent),
+        12,
+        const Color(0xffffe3a0));
+
+    void label(String name, double x, double y) {
+      final text = TextPainter(
+        text: TextSpan(
+            text: name,
+            style: const TextStyle(fontSize: 10, color: Color(0xff596056))),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      text.paint(canvas, Offset(x - text.width / 2, y - text.height / 2));
+      text.dispose();
+    }
+
+    label('Cedar Hill Park', 40, -27);
+    label('Lake Avenue', 80, 0);
+    label('Pine Street', -36, 54);
+    label('Grove Lane', -40, -54);
     canvas.restore();
-    final river = Path()
-      ..moveTo(0, .22 * h)
-      ..cubicTo(.18 * w, .83 * h, .6 * w, .28 * h, .6 * w, h);
-    final road = Path()
-      ..moveTo(0, h)
-      ..cubicTo(.42 * w, .56 * h, .75 * w, .71 * h, .9 * w, 0)
-      ..moveTo(.38 * w, 0)
-      ..quadraticBezierTo(.3 * w, .72 * h, w, .85 * h);
-    paint.style = PaintingStyle.stroke;
-    canvas.drawPath(
-        river,
-        paint
-          ..color = const Color(0xff164766)
-          ..strokeWidth = 32);
-    canvas.drawPath(
-        road,
-        paint
-          ..color = const Color(0xff111b26)
-          ..strokeWidth = 7);
-    canvas.drawPath(
-        road,
-        paint
-          ..color = const Color(0xff72818f)
-          ..strokeWidth = 3);
-    final side = w / 20;
-    for (var i = 0; i < 20; i++) {
-      final status =
-          palette == null ? (i < 13 ? 1 : 2) : const [6, 4, 3, 2, 1][i ~/ 4];
-      final offset = Offset((i + .5) * side, h * (.9 - .8 * (i ~/ 2) / 9));
-      final cell =
-          Rect.fromCenter(center: offset, width: side - 1, height: side - 1);
-      paint.style = PaintingStyle.fill;
-      paint.color =
-          _tileColor(palette ?? 'none', status).withValues(alpha: opacity);
-      canvas.drawRRect(
-          RRect.fromRectAndRadius(cell, const Radius.circular(2)), paint);
-      if (palette != null && i % 4 == 1) {
-        canvas.drawCircle(offset, 6, paint..color = Colors.white);
-        canvas.drawCircle(offset, 4.5, paint..color = const Color(0xff142233));
+  }
+
+  @override
+  bool shouldRepaint(_SampleStreets old) => false;
+}
+
+class _SampleCoverage extends CustomPainter {
+  const _SampleCoverage(this.palette, this.opacity, this.lines);
+  final String palette;
+  final double opacity;
+  final bool lines;
+
+  // CoverageTilePalette status numbers. Zero leaves the street map exposed.
+  static const _cells = [
+    '0001111200010',
+    '0011211110111',
+    '0211111411110',
+    '1111011111622',
+    '1111111122660',
+    '1121111111100',
+    '1144211111110',
+    '0441113310111',
+    '0111103311111',
+    '1112000100114',
+    '1120000111111',
+  ];
+  static const repeater = Offset(-80, -38);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // Repeat horizontally on tablets so the same rows remain visible.
+    const side = 32.0;
+    final columns = (size.width / (2 * side)).ceil();
+    final origin = size.center(Offset.zero);
+    final fill = Paint()..isAntiAlias = false;
+    final border = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = .5;
+    for (int y = 0; y < _cells.length; y++) {
+      for (int x = -columns; x <= columns; x++) {
+        final status = int.parse(_cells[y][(x + 6) % _cells[y].length]);
+        if (status == 0) continue;
+        final center = origin + Offset(x * side, (y - 5) * side);
+        final cell = Rect.fromCenter(center: center, width: side, height: side);
+        if (!cell.overlaps(Offset.zero & size)) continue;
+        fill.color = _tileColor(palette, status).withValues(alpha: opacity);
+        border.color = _tileColor(palette, status, border: true)
+            .withValues(alpha: opacity * .65);
+        canvas.drawRect(cell, fill);
+        canvas.drawRect(cell, border);
+      }
+    }
+    if (lines) {
+      final dash = Paint()
+        ..strokeWidth = 1.5
+        ..strokeCap = StrokeCap.round;
+      for (final (x, y) in const [(1, -2), (2, 0), (0, 2), (-2, 2)]) {
+        final target = Offset(x * side, y * side);
+        final delta = target - repeater;
+        dash.color = _tileColor(palette, int.parse(_cells[y + 5][x + 6]));
+        final unit = delta / delta.distance;
+        for (double d = 0; d < delta.distance; d += 9) {
+          final start = origin + repeater + unit * d;
+          canvas.drawLine(start, start + unit * 3, dash);
+        }
       }
     }
   }
 
   @override
-  bool shouldRepaint(_SampleStreets old) =>
-      old.opacity != opacity || old.palette != palette;
+  bool shouldRepaint(_SampleCoverage old) =>
+      old.opacity != opacity || old.palette != palette || old.lines != lines;
 }
 
 class _TopHeardSample extends StatelessWidget {
