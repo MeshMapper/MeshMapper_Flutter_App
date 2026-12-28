@@ -70,6 +70,55 @@ void main() {
     });
   });
 
+  test('repeated named scope writes wait for delayed TCP confirmations', () {
+    connected((async, radio, conn) {
+      final scope = CryptoService.deriveScopeKey('yow');
+      // Observed grant-to-OK delays on an iPhone with a TCP companion.
+      for (final delay in [2322, 5168, 4369, 1527]) {
+        final before = radio.writes.length;
+        bool? applied;
+        conn.applyWardrivingScope(scope).then((v) => applied = v);
+        async.flushMicrotasks();
+        async.elapse(Duration(milliseconds: delay));
+        expect(applied, isNull, reason: 'waiting for OK at ${delay}ms');
+        expect(conn.isScopeRadioBusy, isTrue);
+        expect(radio.writes.skip(before).toList(), [
+          [setScope, 0, ...scope],
+        ]);
+        radio.emit([ResponseCodes.ok]);
+        async.flushMicrotasks();
+        expect(applied, isTrue);
+        expect(conn.isScopeRadioBusy, isFalse);
+        expect(conn.repliesOwedCount, 0);
+      }
+      expect(radio.count(setScope), 4);
+      expect(radio.count(CommandCodes.sendRawPacket), 0);
+    });
+  });
+
+  test('an OK after the named scope deadline cannot approve a retry', () {
+    connected((async, radio, conn) {
+      bool? first;
+      bool? retry;
+      conn.applyWardrivingScope(key(1)).then((v) => first = v);
+      async.elapse(const Duration(seconds: 6));
+      expect(first, isFalse);
+      expect(conn.repliesOwedCount, 1);
+      conn.applyWardrivingScope(key(2)).then((v) => retry = v);
+      async.flushMicrotasks();
+      expect(radio.count(setScope), 1);
+      radio.emit([ResponseCodes.ok]);
+      async.elapse(const Duration(milliseconds: 25));
+      expect(retry, isNull);
+      expect(radio.writes.last, [setScope, 0, ...key(2)]);
+      radio.emit([ResponseCodes.ok]);
+      async.flushMicrotasks();
+      expect(retry, isTrue);
+      expect(radio.count(setScope), 2);
+      expect(radio.count(CommandCodes.sendRawPacket), 0);
+    });
+  });
+
   test('a late config OK cannot confirm the next scope', () {
     connected((async, radio, conn) {
       conn.setFloodScope(key(1));
@@ -110,7 +159,7 @@ void main() {
         async.flushMicrotasks();
         if (kind == 'error') radio.emit([ResponseCodes.err, 1]);
         if (kind == 'disconnect') conn.disconnect();
-        async.elapse(const Duration(seconds: 4));
+        async.elapse(const Duration(seconds: 6));
         expect(ok, isFalse);
         if (kind == 'timeout') radio.emit([ResponseCodes.ok]);
         async.flushMicrotasks();

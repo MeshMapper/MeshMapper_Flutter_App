@@ -9,7 +9,7 @@ import 'buffer_utils.dart';
 import 'connection.dart' show ContactRecord;
 import 'protocol_constants.dart';
 
-/// How long one lease may hold the radio, counted from the grant. Covers
+/// How long a discovery lease may hold the radio, counted from the grant. Covers
 /// everything the lease does: earlier restores, the lookup, the borrow, the
 /// send, SENT and this ask's restore.
 const Duration kScopeLeaseHold = Duration(seconds: 4);
@@ -192,11 +192,11 @@ final class _WriteFailed extends _Reply {
 /// The radio's OK, ERR, CONTACT and SENT replies carry no correlation, so
 /// while a lease is held every other command waits at a gate and every reply
 /// is the lease's. The lease writes one command at a time and waits for its
-/// reply before the next. It ends at [kScopeLeaseHold] after the grant
+/// reply before the next. It ends at its deadline (default [kScopeLeaseHold])
 /// whatever is in flight (a stalled transport write included), on cancel, on
 /// disconnect, or when [requestScopes] has its SENT and restore in.
 ///
-/// Created only by `MeshCoreConnection.acquireScopeLease`.
+/// Created only by `MeshCoreConnection`.
 class ScopeLease implements ScopeLeaseHandle {
   final ScopeLeaseHost _host;
   final ScopeCancelToken _cancel;
@@ -532,8 +532,7 @@ class ScopeLease implements ScopeLeaseHandle {
 
   void _onDeadline() {
     if (!_active) return;
-    debugWarn('[SCOPES] Lease hit its ${kScopeLeaseHold.inSeconds}s deadline, '
-        'releasing');
+    debugWarn('[SCOPES] Lease hit its deadline, releasing');
     _end(_LeaseEnd.holdCap, listen: _tagArmed);
   }
 

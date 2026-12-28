@@ -28,6 +28,10 @@ const Duration kPollDrainTimeout = Duration(seconds: 6);
 /// How long a reply stays owed in the reply ledger after its write returns.
 const Duration kReplyOwedExpiry = Duration(seconds: 10);
 
+// A TCP companion can take over five seconds to confirm a named scope.
+// Keep the write and its exclusive hold bounded below the reply expiry.
+const Duration _namedScopeTimeout = Duration(seconds: 6);
+
 /// How long a contact stream may go without a frame before scope discovery
 /// is suspended for the rest of the connection.
 const Duration kContactsStreamSilence = Duration(seconds: 60);
@@ -1658,7 +1662,14 @@ class MeshCoreConnection {
   /// the connection goes away, or scope discovery is suspended.
   Future<ScopeLease?> acquireScopeLease(
       {required Duration admissionWait,
-      required ScopeCancelToken cancel}) async {
+      required ScopeCancelToken cancel}) =>
+      _acquireScopeLease(
+          admissionWait: admissionWait, cancel: cancel, hold: kScopeLeaseHold);
+
+  Future<ScopeLease?> _acquireScopeLease(
+      {required Duration admissionWait,
+      required ScopeCancelToken cancel,
+      required Duration hold}) async {
     final epoch = _scopeEpoch;
     final refused = _scopeHardRefusal(cancel, epoch);
     if (refused != null) {
@@ -1682,7 +1693,7 @@ class MeshCoreConnection {
           return null;
         }
         final busy = _scopeBusyReason();
-        if (busy == null) return _grantScopeLease(cancel);
+        if (busy == null) return _grantScopeLease(cancel, hold);
         if (deadline.isCompleted) {
           debugLog('[SCOPES] Lease not admitted within '
               '${admissionWait.inMilliseconds}ms: $busy');
@@ -1723,14 +1734,14 @@ class MeshCoreConnection {
     return null;
   }
 
-  ScopeLease _grantScopeLease(ScopeCancelToken cancel) {
+  ScopeLease _grantScopeLease(ScopeCancelToken cancel, Duration hold) {
     // Never const: each lease needs its own token, compared by identity.
     // ignore: prefer_const_constructors
     final token = _AdminCommandToken('scopeLease');
     _adminCommandInFlight = token;
     _leaseToken = token;
     _leaseGate = Completer<void>();
-    final lease = ScopeLease(host: _scopeHost, cancel: cancel);
+    final lease = ScopeLease(host: _scopeHost, cancel: cancel, hold: hold);
     _lease = lease;
     debugLog('[SCOPES] Lease granted');
     _reportScopeRadioBusy();
@@ -2666,8 +2677,7 @@ class MeshCoreConnection {
   /// check by then. Awaiting this first moves the wait to a point where
   /// abandoning is still free and leaves no half-built transmission behind.
   ///
-  /// A held scope lease parks writes the same way (for at most its 4 s
-  /// deadline), so it is waited out here too.
+  /// Scope leases also park writes until release or their deadline.
   Future<void> awaitWritableState() async {
     while (true) {
       final gate = _signGate;
@@ -2884,8 +2894,10 @@ class MeshCoreConnection {
       return false;
     }
     final key = Uint8List.fromList(transportKey);
-    final lease = await acquireScopeLease(
-        admissionWait: ownReplyTimeout, cancel: ScopeCancelToken());
+    final lease = await _acquireScopeLease(
+        admissionWait: ownReplyTimeout,
+        cancel: ScopeCancelToken(),
+        hold: _namedScopeTimeout);
     if (lease == null) return false;
     try {
       if (!current() || !lease.active) return false;
@@ -2897,7 +2909,7 @@ class MeshCoreConnection {
       final results = await Future.wait([
         _scopeHost.writeForLease(lease, frame),
         reply.future,
-      ], eagerError: true).timeout(ownReplyTimeout);
+      ], eagerError: true).timeout(_namedScopeTimeout);
       if (!lease.active || results.contains(false)) return false;
     } catch (_) {
       debugWarn('[CONN] Named scope write was not confirmed');

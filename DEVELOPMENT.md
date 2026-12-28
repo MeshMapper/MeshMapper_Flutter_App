@@ -739,6 +739,8 @@ Discovery pings use the MeshCore control data protocol to directly query nearby 
 
 During an Alpha session refresh, cancel the optional background scope lookup and prevent a closing Discovery window from starting a new lookup. A repeater answer wait can hold the radio for seven seconds, longer than the three seconds available to begin programming the named scope. Leave the reply ledger, outstanding command cleanup and acknowledgement checks intact.
 
+After admission, Alpha allows six seconds for the named scope write and its own OK. A TCP companion took 5.17 seconds to confirm a scope during testing. Keep other writers out for that same window and release early on success. A timeout keeps floods paused. An overdue OK can only settle the previous command. Background scope discovery retains its four-second hold.
+
 In Alpha, Wardriving → Advanced contains scoped floods, minimum distance and radio settings. The paused message opens Advanced directly. The map header holds the antenna selection. The compact drive bar shows the active scope or paused state, keeps Stop accessible and disables manual sends without a current grant. Auto Skip retains the existing Smart Pinging settings.
 
 ### Auto-Ping Modes
