@@ -2,6 +2,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
@@ -24,9 +25,21 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  for (final target in [TargetPlatform.android, TargetPlatform.iOS]) {
+    registerUpgrade(target);
+  }
+}
+
+void registerUpgrade(TargetPlatform target) {
   const build = String.fromEnvironment('MESH_MAPPER_BUILD');
-  test('$build restores and replays only its own server data', () async {
-    final phone = Directory(Platform.environment['MM_TEST_PHONE']!);
+  test('$build restores and replays only its own server data on ${target.name}',
+      () async {
+    addTearDown(ServerConfig.resetForTest);
+    debugDefaultTargetPlatformOverride = target;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final phone =
+        Directory("${Platform.environment['MM_TEST_PHONE']!}/${target.name}");
+    await phone.create(recursive: true);
     final previous = int.parse(Platform.environment['MM_PREVIOUS_ROW']!);
     final next = int.parse(Platform.environment['MM_NEXT_ROW']!);
     final first = previous == 0;
@@ -74,11 +87,15 @@ void main() {
       expect(await store.readToken(), isNull);
       await store.writeToken(token);
     }
+    var offline = true;
+    final hosts = <String>[];
     final portal = PortalAccountService(
         store: store,
         client: MockClient((request) async {
+          hosts.add(request.url.host);
           expect(request.url.host, 'portal.${own.domain}');
           expect(request.headers['X-MM-App-Token'], token);
+          if (offline) throw const SocketException('Offline');
           return http.Response(
               jsonEncode({
                 'ok': true,
@@ -89,7 +106,13 @@ void main() {
         }));
     addTearDown(portal.dispose);
     await portal.init();
-    await portal.refreshMe(force: true);
+    expect(await portal.refreshMe(force: true), isFalse);
+    expect(portal.isSignedIn, isTrue);
+    expect(portal.uploadAccount, isNull);
+    expect(await store.readToken(), token);
+    offline = false;
+    expect(await portal.refreshMe(force: true), isTrue);
+    expect(hosts, List.filled(2, 'portal.${own.domain}'));
     expect(portal.account?.username, own.name);
     await keys.clear();
     await keys.putAll(await const FlutterSecureStorage().readAll());
@@ -120,21 +143,35 @@ void main() {
     final installation = await AuthStore.open(ServerConfig.siteUrl,
         storage: _Storage(await Hive.openBox<String>('test_installations')));
     addTearDown(installation.close);
+    final apple = target == TargetPlatform.iOS;
+    final provider = apple ? AuthProvider.apple : AuthProvider.android;
     if (first) {
       expect(installation.state, isNull);
       await installation.replace(InstallationState(
         requestKeyAlias:
             NativeKeyAlias.reserve(own.audience, NativeKeyKind.request),
-        provider: AuthProvider.android,
+        provider: provider,
+        appleKeyAlias: apple
+            ? NativeKeyAlias.reserve(own.audience, NativeKeyKind.apple)
+            : null,
+        appleKeyId: apple ? base64.encode(List.filled(32, 2)) : null,
         installId: authBase64Url(List.filled(16, 1)),
         generation: 1,
       ));
+    }
+    expect(installation.state!.provider, provider);
+    expect(
+        NativeKeyAlias.parse(installation.state!.requestKeyAlias).server, own);
+    if (apple) {
+      expect(
+          NativeKeyAlias.parse(installation.state!.appleKeyAlias!).server, own);
     }
     final auth = _Coordinator(_Grant(installation));
     final sent = <int>[];
     final gateway =
         MappingAuthorization(() => auth, send: (grant, route, body, _) async {
       expect(grant.audience, own.audience);
+      expect(grant.provider, provider);
       if (route == 'wardrive') sent.add(body['data'].single['timestamp']);
       return http.Response(
           jsonEncode({
