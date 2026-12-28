@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import '../models/flood_scope.dart';
+import 'flood_permission.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show SystemNavigator;
 import 'package:flutter/widgets.dart'
@@ -710,7 +713,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   // Ping state
   PingStats _pingStats = const PingStats();
   bool _autoPingEnabled = false;
-  AutoMode _autoMode = AutoMode.active;
+  AutoMode _autoMode = ServerConfig.isAlpha ? AutoMode.passive : AutoMode.active;
   DateTime? _idleAutoStopReference;
   static const Duration _autoStopIdleTimeout = Duration(minutes: 30);
   // Anchor walk backing the idle auto-stop, mirroring the server's stationary
@@ -2823,10 +2826,172 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _preferences.discDropEnabled || _apiService.enforceDiscDrop;
 
   /// Whether the current region forbids flood traffic (region override).
-  bool get floodDisabled => _apiService.floodDisabled;
+  final _floodPermission = FloodPermission();
+  bool _changingFloods = false;
+  String? _floodProblem;
+  String? _admittedMember;
+
+  String? get floodMember => zoneCode;
+  String? get regionalFloodScope {
+    final name = _currentZone?['wardriving_scope'];
+    return name is String ? normalizeFloodScope(name) : null;
+  }
+
+  bool get _scopeKnown => regionalFloodScope != null ||
+      (_currentZone?.containsKey('wardriving_scope') == true &&
+          _currentZone?['wardriving_scope'] == null);
+  bool get floodRetryAvailable => isConnected && !offlineMode &&
+      !_changingFloods && !_isZoneTransferInProgress && !_groupHandoffOwnsRecoverySlot &&
+      !_apiService.mappingHeld && !floodDisabled && _scopeKnown &&
+      _admittedMember == floodMember && floodMember != null;
+  int get minimumFloodInterval {
+    final reported = _currentZone?['min_flood_interval'];
+    return reported is int && const {30, 60, 120}.contains(reported)
+        ? math.max(reported, _apiService.minFloodInterval)
+        : _apiService.minFloodInterval;
+  }
+  int get floodCooldownSeconds => (_manualPingCooldownTimer.remainingMs / 1000).ceil();
+  bool get wardrivingManualReady => scopedFloodsActive &&
+      (_pingService?.wardrivingManualReady ?? false);
+  bool get canChooseFloodScope => isConnected && !offlineMode &&
+      !floodDisabled && _scopeKnown &&
+      regionalFloodScope == null && _admittedMember == floodMember &&
+      floodMember != null;
+  bool get scopedFloodsActive =>
+      ServerConfig.isAlpha && !offlineMode && isConnected &&
+      _preferences.includeScopedFloods && !floodDisabled &&
+      _floodPermission.request(_preferences, _currentZone)?.name == _apiService.floodScope &&
+      _admittedMember == floodMember &&
+      _floodPermission.active(floodMember, _apiService.floodScope);
+  String? get currentFloodScope => scopedFloodsActive ? _apiService.floodScope : null;
+  String? get floodUnavailableReason {
+    if (offlineMode) return 'Scoped floods need an online connection.';
+    if (!isConnected) return 'Connect to a radio first.';
+    if (_changingFloods) return 'Updating flood permission…';
+    if (isTargetedModeRunning) return 'Stop Trace to change scoped floods.';
+    if (_isZoneTransferInProgress || _groupHandoffOwnsRecoverySlot ||
+        _admittedMember != floodMember) {
+      return 'Checking the current region.';
+    }
+    if (floodDisabled) return 'Floods are off for this radio preset.';
+    if (!_scopeKnown) return 'No usable scope policy for this region.';
+    if (_apiService.mappingHeld) return 'This radio cannot send mapping pings.';
+    if (_floodProblem != null) return _floodProblem;
+    if (_apiService.floodReason == 'zone_full') return 'No flood slots available.';
+    return null;
+  }
+
+  bool? get _requestFlood => ServerConfig.isAlpha
+      ? _floodPermission.request(_preferences, _currentZone) != null
+      : null;
+  String? get _personalScope => ServerConfig.isAlpha
+      ? _floodPermission.request(_preferences, _currentZone)?.choice
+      : null;
+
+  Future<bool> savePersonalFloodScope(String name) async {
+    final member = floodMember;
+    if (!ServerConfig.isAlpha || !canChooseFloodScope || member == null ||
+        _changingFloods || scopedFloodsActive || isTargetedModeRunning) {
+      return false;
+    }
+    try {
+      final scopes = _preferences.personalFloodScopes.withScope(member, name);
+      updatePreferences(_preferences.copyWith(personalFloodScopes: scopes));
+      return true;
+    } on FormatException {
+      return false;
+    }
+  }
+
+  Future<bool> setScopedFloods(bool enabled, {String? scope}) async {
+    final member = floodMember;
+    if (!ServerConfig.isAlpha || _changingFloods || isTargetedModeRunning ||
+        _liveSessionRecoveryInFlight != null || _isZoneTransferInProgress ||
+        _isAutoReconnecting || _isConnecting || _isSwitchingMode ||
+        _userRequestedDisconnect || isPendingDisable) {
+      return false;
+    }
+    if (enabled && (!floodRetryAvailable ||
+        member == null || _admittedMember != member)) {
+      return false;
+    }
+    var scopes = _preferences.personalFloodScopes;
+    if (enabled && regionalFloodScope == null) {
+      if (scope != null) {
+        try {
+          scopes = scopes.withScope(member!, scope);
+        } on FormatException {
+          return false;
+        }
+      }
+      if (scopes[member!] == null) return false;
+    }
+    _changingFloods = true;
+    _floodProblem = null;
+    _floodPermission.resume();
+    _scope = null;
+    updatePreferences(_preferences.copyWith(
+        includeScopedFloods: enabled, personalFloodScopes: scopes));
+    _pingService?.refreshWardrivingPermission();
+    try {
+      if (isConnected && !offlineMode && hasApiSession) {
+        // Reuse the serialized session recovery lane and its pending TX drain.
+        final status = await _recoverExpiredLiveSession();
+        if (_isDisposed || member != floodMember) return false;
+        if (status != SessionRecoveryResult.recovered) {
+          _floodPermission.pause();
+          _floodProblem = 'Could not refresh flood permission. Try again.';
+        }
+      }
+      return !enabled || scopedFloodsActive;
+    } finally {
+      _changingFloods = false;
+      if (!_isDisposed) notifyListeners();
+    }
+  }
+
+  Future<void> _applyGrantedFloodScope(
+      MeshCoreConnection connection, bool Function() owns) async {
+    _scope = null;
+    _floodPermission.invalidate();
+    _pingService?.refreshWardrivingPermission();
+    if (offlineMode || !_preferences.includeScopedFloods ||
+        _floodPermission.paused || !owns()) {
+      return;
+    }
+    final generation = _apiService.driveGeneration;
+    final member = _admittedMember;
+    final grant = _apiService.floodScope;
+    final request = _floodPermission.request(_preferences, _currentZone);
+    if (member == null || member != floodMember || grant == null ||
+        request == null || request.name != grant) {
+      _floodPermission.pause();
+      return;
+    }
+    bool current() => owns() && !_isDisposed && !_userRequestedDisconnect &&
+        identical(connection, _meshCoreConnection) && !offlineMode &&
+        _preferences.includeScopedFloods && _apiService.driveGeneration == generation &&
+        _apiService.floodScope == grant && member == floodMember;
+    final applied = await _floodPermission.apply(member, grant,
+        () => connection.applyWardrivingScope(CryptoService.deriveScopeKey(grant)),
+        current);
+    if (!current()) return;
+    if (applied) {
+      _scope = '#$grant';
+      _floodProblem = null;
+    } else {
+      _floodProblem = 'The radio did not confirm the scope. Try again.';
+    }
+    _pingService?.refreshWardrivingPermission();
+  }
+
+  bool get floodDisabled => ServerConfig.isAlpha
+      ? (_currentZone?['flood_disabled'] != false)
+      : _apiService.floodDisabled;
 
   /// Effective flood-traffic visibility: region veto wins over user pref.
   bool get floodTrafficEnabled =>
+      ServerConfig.isAlpha ? scopedFloodsActive :
       !_apiService.floodDisabled && _preferences.floodTrafficEnabled;
 
   int get minModeInterval => _apiService.minModeInterval;
@@ -3384,6 +3549,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   AutoMode get _resolvedWatchSessionMode {
+    if (ServerConfig.isAlpha) return AutoMode.passive;
     // Phone buttons each carry an explicit mode, but the wrist has one generic
     // Start button and `_autoMode` begins as Active before any phone choice has
     // established intent. In a passive-only region inheriting that default
@@ -3395,7 +3561,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   List<WatchStartMode> get _availableWatchStartModes =>
-      resolveAvailableWatchStartModes(
+      ServerConfig.isAlpha ? const [WatchStartMode.passive] : resolveAvailableWatchStartModes(
         isConnected: isConnected,
         txAllowed: txAllowed,
         offlineMode: offlineMode,
@@ -3614,6 +3780,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// separate copies let a stale or racing wrist action enter a state the phone
   /// button itself would never offer.
   SessionStartAvailability sessionStartAvailability(AutoMode mode) {
+    if (ServerConfig.isAlpha && mode.needsFloodSlot) {
+      return (allowed: false, reason: const ExternalCommandReason.other('Use Start Wardriving'));
+    }
     if (listeningOnly) {
       return (
         allowed: false,
@@ -4547,6 +4716,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     _apiService.onSessionExpiredRecovery = _recoverExpiredLiveSession;
     _apiService.onMappingWithdrawn = () {
+      if (ServerConfig.isAlpha && !_isDisposed) {
+        _floodPermission.pause();
+        _scope = null;
+        _pingService?.refreshWardrivingPermission();
+      }
       if (_isDisposed || !isConnected || offlineMode) return;
       if (_autoPingEnabled && _autoMode.needsFloodSlot && !isPendingDisable) {
         unawaited(toggleAutoPing(_autoMode));
@@ -4555,6 +4729,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           severity: ErrorSeverity.warning, autoSwitch: false);
     };
     _apiService.onTransmitChanged = () {
+      if (ServerConfig.isAlpha && !_isDisposed) {
+        _pingService?.refreshWardrivingPermission();
+      }
       if (!_isDisposed) notifyListeners();
     };
     _apiService.onDriveStorageError = () {
@@ -5377,6 +5554,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       final result = await _admit(
         () => _apiService.requestAuth(
           reason: 'connect',
+          requestFlood: _requestFlood,
+          floodScope: _personalScope,
           // An answer that lands after an abandon must not install a session
           // the disconnected app would then think it holds.
           shouldStoreSession: () => !superseded(),
@@ -5464,6 +5643,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       final registerResult = await _admit(
         () => _apiService.requestAuth(
           reason: 'register',
+          requestFlood: _requestFlood,
+          floodScope: _personalScope,
           publicKey: publicKey,
           shouldStoreSession: () => !superseded(),
           contactUri: contactUri,
@@ -6613,20 +6794,22 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           '${allowedChannelsData.values.map((c) => c.channelName).join(', ')}');
     }
 
-    final apiScopes = _apiService.scopes;
-    final firstScope = apiScopes.isNotEmpty ? apiScopes.first : null;
-    final isWildcard =
-        firstScope == null || firstScope == '*' || firstScope == '#*';
-    if (!isWildcard) {
-      final scopeName = firstScope;
-      _scope = scopeName.startsWith('#') ? scopeName : '#$scopeName';
-      final scopeKey = CryptoService.deriveScopeKey(scopeName);
-      debugLog('[CONN] Setting flood scope: $scopeName');
-      await _meshCoreConnection!.setFloodScope(scopeKey);
-      debugLog('[CONN] Flood scope set successfully');
-    } else {
-      _scope = null;
-      debugLog('[CONN] No regional scope, using the companion default');
+    if (!ServerConfig.isAlpha) {
+      final apiScopes = _apiService.scopes;
+      final firstScope = apiScopes.isNotEmpty ? apiScopes.first : null;
+      final isWildcard =
+          firstScope == null || firstScope == '*' || firstScope == '#*';
+      if (!isWildcard) {
+        final scopeName = firstScope;
+        _scope = scopeName.startsWith('#') ? scopeName : '#$scopeName';
+        final scopeKey = CryptoService.deriveScopeKey(scopeName);
+        debugLog('[CONN] Setting flood scope: $scopeName');
+        await _meshCoreConnection!.setFloodScope(scopeKey);
+        debugLog('[CONN] Flood scope set successfully');
+      } else {
+        _scope = null;
+        debugLog('[CONN] No regional scope, using the companion default');
+      }
     }
 
     // Snapshot user's preferences before zone admin overrides (single baseline)
@@ -6693,7 +6876,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     final shouldEnableFlood = !_apiService.floodDisabled;
-    if (_preferences.floodTrafficEnabled != shouldEnableFlood) {
+    if (!ServerConfig.isAlpha && _preferences.floodTrafficEnabled != shouldEnableFlood) {
       _preferences =
           _preferences.copyWith(floodTrafficEnabled: shouldEnableFlood);
       debugLog(shouldEnableFlood
@@ -6710,6 +6893,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     await _configurePathHashMode();
 
     final mappingConnection = _meshCoreConnection!;
+    if (ServerConfig.isAlpha) {
+      await _applyGrantedFloodScope(mappingConnection,
+          () => identical(_meshCoreConnection, mappingConnection) && !_isDisposed);
+      if (!identical(_meshCoreConnection, mappingConnection) || _isDisposed) return;
+    }
     mappingConnection.serverCodec = () => _apiService.mappingCodec;
     mappingConnection.onMappingUnsupported = () {
       if (identical(mappingConnection, _meshCoreConnection)) {
@@ -6749,6 +6937,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           _regionalCarpeaterFilter.matchesKey(pubkeyHex),
     );
 
+    if (ServerConfig.isAlpha) {
+      _pingService!.wardrivingMinimumSeconds = () => scopedFloodsActive
+          ? math.max(_preferences.scopedFloodInterval, minimumFloodInterval)
+          : null;
+    }
     _pingService!.unifiedRxHandler = _unifiedRxHandler;
     _pingService!.scopeRunnerFactory = _buildScopeRunner;
 
@@ -6771,7 +6964,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _pingService!.getSessionId = () => _apiService.sessionId;
     _pingService!.reserveTag = _apiService.reserveTag;
     _pingService!.finishTag = _apiQueueService.finishTag;
-    _pingService!.getBroadcastCoords = () => _preferences.broadcastCoords;
+    _pingService!.getBroadcastCoords = () => !ServerConfig.isAlpha && _preferences.broadcastCoords;
     _pingService!.getPingCounter = () => _apiService.pingCounter;
     _pingService!.onSessionLimitReached = () async {
       if (!_userRequestedDisconnect &&
@@ -9022,6 +9215,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
       // Clear zone transfer state
       _sessionZoneCode = null;
+      _admittedMember = null;
+      _floodPermission.invalidate();
+      _floodProblem = null;
       _sessionGroupCode = null;
       _isZoneTransferInProgress = false;
       _zoneTransferFrom = null;
@@ -9102,6 +9298,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     final service = _pingService;
     final connection = _meshCoreConnection;
     _siriGpsStart.cancel();
+    if (ServerConfig.isAlpha && !wardrivingManualReady) return false;
     if (offlineMode ||
         listeningOnly ||
         _autoPingStarting ||
@@ -9155,7 +9352,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         return false;
       }
       // Reset idle disconnect timer (user is actively pinging)
-      _startIdleDisconnectTimer();
+      if (!_autoPingEnabled) _startIdleDisconnectTimer();
 
       debugLog('[PING] Sending manual TX ping');
       ownsLiveActivity = !_liveActivitySessionActive;
@@ -9280,7 +9477,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         // otherwise mint in the new member with _sessionZoneCode still on the
         // old one, and the next tick's handoff would release that fresh
         // session and mint again.
-        iataCode: _sessionZoneCode ?? zoneCode ?? _preferences.iataCode,
+        iataCode: (ServerConfig.isAlpha ? zoneCode : _sessionZoneCode) ??
+            zoneCode ?? _preferences.iataCode,
         owns: () => _ownsSessionRecovery(generation, connection, publicKey),
         tag: '[SESSION]',
         what: 'live session refresh',
@@ -9337,6 +9535,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     try {
       result = await _apiService.requestAuth(
         reason: 'connect',
+        requestFlood: _requestFlood,
+        floodScope: _personalScope,
         publicKey: publicKey,
         who: deviceName,
         appVersion: _appVersion,
@@ -9467,21 +9667,23 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           '[SESSION] PacketValidator refreshed with ${allowed.length} channels');
     }
 
-    final scope = _apiService.scopes.isEmpty ? null : _apiService.scopes.first;
-    final isWildcard = scope == null || scope == '*' || scope == '#*';
-    if (isWildcard) {
-      if (_scope != null) {
-        await connection.clearFloodScope();
+    if (!ServerConfig.isAlpha) {
+      final scope = _apiService.scopes.isEmpty ? null : _apiService.scopes.first;
+      final isWildcard = scope == null || scope == '*' || scope == '#*';
+      if (isWildcard) {
+        if (_scope != null) {
+          await connection.clearFloodScope();
+          if (!owns()) return false;
+        }
+        _scope = null;
+      } else {
+        final scopeName = scope;
+        final bareScope =
+            scopeName.startsWith('#') ? scopeName.substring(1) : scopeName;
+        await connection.setFloodScope(CryptoService.deriveScopeKey(bareScope));
         if (!owns()) return false;
+        _scope = '#$bareScope';
       }
-      _scope = null;
-    } else {
-      final scopeName = scope;
-      final bareScope =
-          scopeName.startsWith('#') ? scopeName.substring(1) : scopeName;
-      await connection.setFloodScope(CryptoService.deriveScopeKey(bareScope));
-      if (!owns()) return false;
-      _scope = '#$bareScope';
     }
 
     var updated = _preferences;
@@ -9505,7 +9707,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (_apiService.enforceDiscDrop) {
       updated = updated.copyWith(discDropEnabled: true);
     }
-    updated = updated.copyWith(floodTrafficEnabled: !_apiService.floodDisabled);
+    if (!ServerConfig.isAlpha) {
+      updated = updated.copyWith(floodTrafficEnabled: !_apiService.floodDisabled);
+    }
     if (updated.autoPingInterval < _apiService.minModeInterval) {
       updated = updated.copyWith(autoPingInterval: _apiService.minModeInterval);
     }
@@ -9518,6 +9722,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       return false;
     }
     if (!owns()) return false;
+    if (ServerConfig.isAlpha) {
+      await _applyGrantedFloodScope(connection, owns);
+      if (!owns()) return false;
+    }
     _syncRecentCoverage();
     if (!owns()) return false;
     return true;
@@ -9737,7 +9945,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       if (!owns()) return SessionRecoveryResult.superseded;
 
       final previousId = _apiService.sessionId;
-      if (_apiService.hasSession) {
+      // Signed Alpha admission transfers the member while retaining the session holder.
+      if (_apiService.hasSession &&
+          !(ServerConfig.isAlpha && _apiService.installation != null)) {
         // keepPolicy: the UI reads txAllowed, the channels and the enforce
         // flags on every notify, and a plain release zeroes them for the two
         // round trips until the mint stores its answer (the Active button
@@ -10453,6 +10663,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _siriGpsStart.cancel();
     if (_pingService == null) return false;
 
+    if (ServerConfig.isAlpha && mode.needsFloodSlot) return false;
     final isPassive = mode == AutoMode.passive;
     final isHybrid = mode == AutoMode.hybrid;
     final isTargeted = mode == AutoMode.targeted;
@@ -11216,6 +11427,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       var result = await _admit(
         () => _apiService.requestAuth(
           reason: 'connect',
+          requestFlood: _requestFlood,
+          floodScope: _personalScope,
           shouldStoreSession: stillAuthorized,
           configureBeforeTransmit: true,
           publicKey: _devicePublicKey!,
@@ -11289,6 +11502,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         final registerResult = await _admit(
           () => _apiService.requestAuth(
             reason: 'register',
+            requestFlood: _requestFlood,
+            floodScope: _personalScope,
             publicKey: _devicePublicKey,
             shouldStoreSession: stillAuthorized,
             configureBeforeTransmit: true,
@@ -12301,6 +12516,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         'externalAntenna=${preferences.externalAntenna}, autoPowerSet=${preferences.autoPowerSet}');
 
     _preferences = preferences;
+    if (ServerConfig.isAlpha) _pingService?.refreshWardrivingPermission();
     _scopeLifecycle.onGateChanged(_scopeGateInputs,
         passiveOrHybridRunning: _isPassiveOrHybridModeRunning,
         startRepeaterRefresh: _startScopeRepeaterRefreshForRunningMode);
@@ -13895,7 +14111,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         // another member of the session's own region group is handed off
         // without the user seeing it; anything else is the visible transfer.
         final move = classifyZoneMove(
-          sessionZone: _sessionZoneCode,
+          sessionZone: ServerConfig.isAlpha ? _admittedMember : _sessionZoneCode,
           sessionGroup: _sessionGroupCode,
           newZone: newZoneCode,
           newGroup: parseZoneGroup(newZone)?.code,
@@ -13911,6 +14127,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           _invalidateRepeatersForContext();
           _nearestZone = null;
           _syncRecentCoverage();
+          if (ServerConfig.isAlpha) {
+            _floodPermission.invalidate();
+            _scope = null;
+            _pingService?.refreshWardrivingPermission();
+          }
           if (move == ZoneMove.hiddenHandoff) {
             // A later tick while the handoff runs still reads the old
             // session zone, so it lands here again and must not start a
@@ -13929,6 +14150,13 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
         final previousGroup = zoneGroupCode;
         _currentZone = newZone;
+        if (ServerConfig.isAlpha && isConnected && !offlineMode &&
+            _floodPermission.active(_admittedMember, _apiService.floodScope) &&
+            !scopedFloodsActive) {
+          _floodPermission.pause();
+          _scope = null;
+        }
+        if (ServerConfig.isAlpha) _pingService?.refreshWardrivingPermission();
         _noteZoneGroupChange(previousGroup);
         _invalidateRepeatersForContext();
         _nearestZone = null;
@@ -14013,7 +14241,20 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     // Radio availability says nothing about regional capacity.
-    if (authResult['reason'] == 'rx_only') {
+    if (ServerConfig.isAlpha) {
+      final zone = authResult['zone'];
+      _admittedMember = zone is Map ? zone['code'] as String? : null;
+      if (_admittedMember == zoneCode) {
+        if (_apiService.wardrivingScopeKnown) {
+          _currentZone!['wardriving_scope'] = _apiService.wardrivingScope;
+        } else {
+          _currentZone!.remove('wardriving_scope');
+        }
+      }
+    }
+    if (authResult['reason'] == 'rx_only' ||
+        (ServerConfig.isAlpha && authResult['tx_allowed'] != true &&
+            authResult['reason'] != 'zone_full')) {
       _slotEstimate.admit(_currentZone!, authResult);
       notifyListeners();
       return;
@@ -14406,6 +14647,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           'Unknown';
       var result = await _apiService.requestAuth(
         reason: 'connect',
+        requestFlood: _requestFlood,
+        floodScope: _personalScope,
         shouldStoreSession: owns,
         publicKey: _devicePublicKey!,
         who: deviceName,
@@ -14465,6 +14708,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
           final registerResult = await _apiService.requestAuth(
             reason: 'register',
+            requestFlood: _requestFlood,
+            floodScope: _personalScope,
             publicKey: radio,
             shouldStoreSession: owns,
             contactUri: contactUri,
@@ -14552,31 +14797,34 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
 
       // 14. Update flood scope from new auth response
-      final apiScopes = _apiService.scopes;
-      final firstScope = apiScopes.isNotEmpty ? apiScopes.first : null;
-      final isWildcard =
-          firstScope == null || firstScope == '*' || firstScope == '#*';
-      if (!isWildcard) {
-        final scopeName = firstScope;
-        _scope = scopeName.startsWith('#') ? scopeName : '#$scopeName';
-        final scopeKey = CryptoService.deriveScopeKey(scopeName);
-        debugLog('[ZONE] Setting flood scope: $scopeName');
-        await _meshCoreConnection!.setFloodScope(scopeKey);
-        if (!owns()) return;
-      } else {
-        if (_scope != null) {
-          try {
-            await _meshCoreConnection?.clearFloodScope();
-            if (!owns()) return;
-          } catch (e) {
-            debugLog('[ZONE] Failed to clear flood scope: $e');
+      if (!ServerConfig.isAlpha) {
+        final apiScopes = _apiService.scopes;
+        final firstScope = apiScopes.isNotEmpty ? apiScopes.first : null;
+        final isWildcard =
+            firstScope == null || firstScope == '*' || firstScope == '#*';
+        if (!isWildcard) {
+          final scopeName = firstScope;
+          _scope = scopeName.startsWith('#') ? scopeName : '#$scopeName';
+          final scopeKey = CryptoService.deriveScopeKey(scopeName);
+          debugLog('[ZONE] Setting flood scope: $scopeName');
+          await _meshCoreConnection!.setFloodScope(scopeKey);
+          if (!owns()) return;
+        } else {
+          if (_scope != null) {
+            try {
+              await _meshCoreConnection?.clearFloodScope();
+              if (!owns()) return;
+            } catch (e) {
+              debugLog('[ZONE] Failed to clear flood scope: $e');
+            }
           }
+          _scope = null;
+          debugLog('[ZONE] No regional scope, using the companion default');
         }
-        _scope = null;
-        debugLog('[ZONE] No regional scope, using the companion default');
+
+        // 15. Restore user's original preferences, then apply new zone's policies
       }
 
-      // 15. Restore user's original preferences, then apply new zone's policies
       if (_userOriginalAutoPingInterval != null) {
         _preferences = _preferences.copyWith(
             autoPingInterval: _userOriginalAutoPingInterval!);
@@ -14605,7 +14853,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         debugLog('[ZONE] Discovery drop force-enabled by new zone admin');
       }
       final shouldEnableFlood = !_apiService.floodDisabled;
-      if (_preferences.floodTrafficEnabled != shouldEnableFlood) {
+      if (!ServerConfig.isAlpha && _preferences.floodTrafficEnabled != shouldEnableFlood) {
         _preferences =
             _preferences.copyWith(floodTrafficEnabled: shouldEnableFlood);
         debugLog(shouldEnableFlood
@@ -14624,6 +14872,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       // 16. Reconfigure path hash mode if new zone requires different hop bytes
       await _configurePathHashMode();
       if (!owns()) return;
+      if (ServerConfig.isAlpha) {
+        await _applyGrantedFloodScope(_meshCoreConnection!, owns);
+        if (!owns()) return;
+      }
       if (_pingService != null) {
         _pingService!.hopBytes = effectiveHopBytes;
         _pingService!.traceHopBytes = _traceHopBytes;

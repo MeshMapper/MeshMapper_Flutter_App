@@ -2866,6 +2866,51 @@ class MeshCoreConnection {
     }
   }
 
+  /// Apply a named wardriving scope. The firmware returns a bare OK for
+  /// command 54, so drain older replies and keep other writers out until
+  /// both the write and its own OK have completed. A failed or pending
+  /// change must never send under the previous key or the radio default.
+  Future<bool> applyWardrivingScope(Uint8List transportKey) async {
+    final revision = ++_mappingRevision;
+    _mappingScope = Uint8List(0);
+    bool current() =>
+        !_disposed &&
+        revision == _mappingRevision &&
+        currentStep == ConnectionStep.connected &&
+        _transport.connectionStatus == ConnectionStatus.connected;
+    if (!current() ||
+        transportKey.length != 16 ||
+        transportKey.every((byte) => byte == 0)) {
+      return false;
+    }
+    final key = Uint8List.fromList(transportKey);
+    final lease = await acquireScopeLease(
+        admissionWait: ownReplyTimeout, cancel: ScopeCancelToken());
+    if (lease == null) return false;
+    try {
+      if (!current() || !lease.active) return false;
+      final reply = Completer<bool>();
+      _scopeHost.setLeaseReplyWaiter(lease, (frame) {
+        reply.complete(frame.length == 1 && frame.first == ResponseCodes.ok);
+      });
+      final frame = Uint8List.fromList([CommandCodes.setFloodScope, 0, ...key]);
+      final results = await Future.wait([
+        _scopeHost.writeForLease(lease, frame),
+        reply.future,
+      ], eagerError: true).timeout(ownReplyTimeout);
+      if (!lease.active || results.contains(false)) return false;
+    } catch (_) {
+      debugWarn('[CONN] Named scope write was not confirmed');
+      return false;
+    } finally {
+      await lease.release();
+    }
+    if (!current()) return false;
+    _mappingScope = key;
+    _mappingRevision++;
+    return true;
+  }
+
   /// Set flood scope for regional packet filtering
   /// TransportKey is 16-byte SHA-256 derived key from scope name
   Future<void> setFloodScope(Uint8List transportKey) async {
@@ -3029,6 +3074,7 @@ class MeshCoreConnection {
         identical(mappingCodec, ping.codec));
     guarded.check();
     final scope = _mappingScope ?? await _readDefaultScope();
+    if (scope != null && scope.isEmpty) throw const TransmissionPaused();
     final command = ping.command(hopBytes: hopBytes, scopeKey: scope);
     final claim = _OwnReplyClaim(_OwnReplyKind.tx);
     try {

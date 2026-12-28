@@ -3,9 +3,19 @@ import 'package:provider/provider.dart';
 
 import '../models/connection_state.dart';
 import '../providers/app_state_provider.dart';
+import '../services/server_config.dart';
 import '../utils/compact_count.dart';
 import '../utils/distance_formatter.dart';
 import '../utils/ping_colors.dart';
+
+/// Direct drives do not request a slot. The badge still shows regional
+/// availability, while the TX counter requires an actual current grant.
+bool zoneHasTxCapacity(AppStateProvider app) => ServerConfig.isAlpha
+    ? !app.listeningOnly && (app.txAllowed || (app.zoneSlotsAvailable ?? 1) > 0)
+    : app.txAllowed;
+
+bool showTxCounter(AppStateProvider app) => !ServerConfig.isAlpha ||
+    (app.scopedFloodsActive && !app.isTargetedModeRunning);
 
 /// What the status bar's shared Trace/Scope slot shows.
 enum StatusBarSlot { trace, scope, hidden }
@@ -184,15 +194,19 @@ class _StatusBarState extends State<StatusBar> {
           if (appState.floodDisabled) {
             return (
               '${appState.displayZoneName ?? appState.shortZoneCode} Zone',
-              'Your regional admin has turned off flood traffic here, so manual pings, Active and Hybrid are unavailable. Discovery and Trace still work.',
+              ServerConfig.isAlpha
+                  ? 'This preset has floods turned off. Discovery and Trace still work.'
+                  : 'Your regional admin has turned off flood traffic here, so manual pings, Active and Hybrid are unavailable. Discovery and Trace still work.',
               Icons.flight,
               Colors.blue
             );
           }
-          if (!appState.txAllowed) {
+          if (!zoneHasTxCapacity(appState)) {
             return (
               '${appState.displayZoneName ?? appState.shortZoneCode} Zone',
-              appState.mappingHoldMessage,
+              ServerConfig.isAlpha
+                  ? appState.floodUnavailableReason ?? 'No flood slots are open. Discovery and Trace still work.'
+                  : appState.mappingHoldMessage,
               Icons.flight,
               Colors.red
             );
@@ -305,7 +319,7 @@ class _StatusBarState extends State<StatusBar> {
           color = appState.isConnected
               ? (appState.floodDisabled
                   ? Colors.blue // Flood disabled by the region
-                  : appState.txAllowed
+                  : zoneHasTxCapacity(appState)
                       ? Colors.green
                       : Colors.red)
               : Colors
@@ -365,16 +379,17 @@ class _StatusBarState extends State<StatusBar> {
       key: const ValueKey('status-bar-stats'),
       mainAxisSize: MainAxisSize.min,
       children: [
-        // TX count chip (animated)
-        _AnimatedStatChip(
-          icon: Icons.arrow_upward,
-          value: stats.txCount,
-          color: PingColors.txSuccess,
-          onTap: () => _showInfoPopup(context, 'tx'),
-        ),
+        if (showTxCounter(appState)) ...[
+          // TX count chip (animated)
+          _AnimatedStatChip(
+            icon: Icons.arrow_upward,
+            value: stats.txCount,
+            color: PingColors.txSuccess,
+            onTap: () => _showInfoPopup(context, 'tx'),
+          ),
 
-        const SizedBox(width: _chipGap),
-
+          const SizedBox(width: _chipGap),
+        ],
         // RX count chip (animated)
         _AnimatedStatChip(
           icon: Icons.arrow_downward,

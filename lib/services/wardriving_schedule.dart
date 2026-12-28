@@ -58,7 +58,10 @@ class WardrivingSchedule {
   int get scopeBudgetMs {
     final due = nextDueMs;
     final now = nowMs();
-    if (due == null || _pending != null || _inFlight != null || now < _listenUntil) {
+    if (due == null ||
+        _pending != null ||
+        _inFlight != null ||
+        now < _listenUntil) {
       return 0;
     }
     return math.max(0, due - now);
@@ -163,10 +166,17 @@ class WardrivingSchedule {
     return replaced ? null : _reserve(RadioAction.autoFlood);
   }
 
+  bool get manualReady =>
+      _pending == null &&
+      _inFlight == null &&
+      _eligible(RadioAction.manualFlood);
+
   WardrivingAttempt? manual() => _reserve(RadioAction.manualFlood);
 
   WardrivingAttempt? _reserve(RadioAction action) {
-    if (_pending != null || _inFlight != null || !_eligible(action)) return null;
+    if (_pending != null || _inFlight != null || !_eligible(action)) {
+      return null;
+    }
     return _pending = WardrivingAttempt._(action);
   }
 
@@ -229,10 +239,10 @@ class WardrivingSchedule {
   }
 
   /// Account for a transmission even if its original slot has passed.
-  void sent(WardrivingAttempt attempt) {
+  void sent(WardrivingAttempt attempt, {int? submittedAtMs}) {
     if (!identical(_inFlight, attempt)) return;
     _inFlight = null;
-    final now = nowMs();
+    final now = submittedAtMs ?? nowMs();
     if (attempt.action == RadioAction.direct) {
       _listenUntil = now + _discoveryListenMs;
       return;

@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../debug/store_capture.dart';
 import '../models/connection_state.dart';
 import '../providers/app_state_provider.dart';
+import '../services/server_config.dart';
 import '../utils/distance_formatter.dart';
 import '../utils/ping_colors.dart';
 import '../widgets/app_toast.dart';
@@ -14,6 +15,7 @@ import '../widgets/map_widget.dart';
 import '../widgets/ping_controls.dart';
 import '../widgets/status_bar.dart';
 import 'settings/server_settings_card.dart';
+import 'settings/wardriving_settings_page.dart';
 
 /// Main wardrive interface
 /// Single unified layout with full-screen map and collapsible bottom control panel
@@ -230,14 +232,16 @@ class _HomeScreenState extends State<HomeScreen> {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        // TX count
-        _buildAppBarStatChip(
-          Icons.arrow_upward,
-          appState.pingStats.txCount,
-          PingColors.txSuccess,
-          onTap: withTapHandlers ? () => _showInfoPopup('tx', appState) : null,
-        ),
-        const SizedBox(width: 8),
+        if (showTxCounter(appState)) ...[
+          // TX count
+          _buildAppBarStatChip(
+            Icons.arrow_upward,
+            appState.pingStats.txCount,
+            PingColors.txSuccess,
+            onTap: withTapHandlers ? () => _showInfoPopup('tx', appState) : null,
+          ),
+          const SizedBox(width: 8),
+        ],
         // RX count
         _buildAppBarStatChip(
           Icons.arrow_downward,
@@ -408,15 +412,19 @@ class _HomeScreenState extends State<HomeScreen> {
           if (appState.floodDisabled) {
             return (
               '${appState.displayZoneName ?? appState.shortZoneCode} Zone',
-              'Your regional admin has turned off flood traffic here, so manual pings, Active and Hybrid are unavailable. Discovery and Trace still work.',
+              ServerConfig.isAlpha
+                  ? 'This preset has floods turned off. Discovery and Trace still work.'
+                  : 'Your regional admin has turned off flood traffic here, so manual pings, Active and Hybrid are unavailable. Discovery and Trace still work.',
               Icons.flight,
               Colors.blue
             );
           }
-          if (!appState.txAllowed) {
+          if (!zoneHasTxCapacity(appState)) {
             return (
               '${appState.displayZoneName ?? appState.shortZoneCode} Zone',
-              appState.mappingHoldMessage,
+              ServerConfig.isAlpha
+                  ? appState.floodUnavailableReason ?? 'No flood slots are open. Discovery and Trace still work.'
+                  : appState.mappingHoldMessage,
               Icons.flight,
               Colors.red
             );
@@ -778,11 +786,11 @@ class _HomeScreenState extends State<HomeScreen> {
                 Material(
                   color: Colors.transparent,
                   child: InkWell(
-                    onTap: () => _showControlsHelp(context),
+                    onTap: () => ServerConfig.isAlpha ? openWardrivingSettings(context) : _showControlsHelp(context),
                     borderRadius: BorderRadius.circular(20),
                     child: Padding(
                       padding: const EdgeInsets.all(8),
-                      child: Icon(Icons.help_outline,
+                      child: Icon(ServerConfig.isAlpha ? Icons.tune : Icons.help_outline,
                           size: 22, color: Colors.grey.shade400),
                     ),
                   ),
@@ -822,7 +830,7 @@ class _HomeScreenState extends State<HomeScreen> {
           Padding(
             padding: const EdgeInsets.all(10),
             child: LandscapePingControls(
-              onShowHelp: () => _showControlsHelp(context),
+              onShowHelp: () => ServerConfig.isAlpha ? openWardrivingSettings(context) : _showControlsHelp(context),
             ),
           ),
         ],
@@ -903,7 +911,7 @@ class _HomeScreenState extends State<HomeScreen> {
             color = appState.isConnected
                 ? (appState.floodDisabled
                     ? Colors.blue // Flood disabled by the region
-                    : appState.txAllowed
+                    : zoneHasTxCapacity(appState)
                         ? Colors.green
                         : Colors.red)
                 : Colors.grey;
@@ -1217,9 +1225,9 @@ class _HomeScreenState extends State<HomeScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 IconButton(
-                  icon: const Icon(Icons.help_outline),
-                  onPressed: () => _showControlsHelp(context),
-                  tooltip: 'Help',
+                  icon: const Icon(ServerConfig.isAlpha ? Icons.tune : Icons.help_outline),
+                  onPressed: () => ServerConfig.isAlpha ? openWardrivingSettings(context) : _showControlsHelp(context),
+                  tooltip: ServerConfig.isAlpha ? 'Wardriving settings' : 'Help',
                 ),
                 IconButton(
                   icon: const Icon(Icons.close_fullscreen),

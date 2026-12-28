@@ -5,7 +5,9 @@ import 'package:provider/provider.dart';
 import '../models/repeater.dart';
 import '../providers/app_state_provider.dart';
 import '../screens/settings/installation_status_page.dart';
+import '../screens/settings/wardriving_settings_page.dart';
 import '../services/ping_service.dart';
+import '../services/server_config.dart';
 import '../services/repeater_admin/manage_target.dart';
 import '../services/repeater_admin/repeater_admin_models.dart';
 import '../services/status/ping_control_labels.dart';
@@ -285,6 +287,7 @@ class PingControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (ServerConfig.isAlpha) return const _WardrivingControls();
     // Rebuild only when control-relevant state changes — NOT on every GPS /
     // noise-floor / battery notify. Countdown values update via the inner
     // ListenableBuilder(timerListenable) below, so they're excluded here.
@@ -1139,6 +1142,7 @@ class _CompactPingControlsState extends State<CompactPingControls> {
 
   @override
   Widget build(BuildContext context) {
+    if (ServerConfig.isAlpha) return const _WardrivingControls(compact: true);
     // Rebuild only when control-relevant state changes (not on GPS/noise/battery).
     context.select<AppStateProvider, _ControlsDeps>(_controlsDepsOf);
     final appState = context.read<AppStateProvider>();
@@ -1532,6 +1536,7 @@ class LandscapePingControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (ServerConfig.isAlpha) return const _WardrivingControls(landscape: true);
     // Rebuild only when control-relevant state changes (not on GPS/noise/battery).
     context.select<AppStateProvider, _ControlsDeps>(_controlsDepsOf);
     final appState = context.read<AppStateProvider>();
@@ -2237,5 +2242,166 @@ class _CompactPingActionButtonState extends State<CompactPingActionButton> {
           scopesBadgeSemanticsLabel(widget.label ?? '', widget.showScopesBadge),
       child: button,
     );
+  }
+}
+
+/// The same drive and Stop action survive rotation and minimization. The
+/// provider makes the final radio and session checks at dispatch.
+class _WardrivingControls extends StatelessWidget {
+  const _WardrivingControls({this.compact = false, this.landscape = false});
+  final bool compact;
+  final bool landscape;
+
+  @override
+  Widget build(BuildContext context) {
+    context.select<AppStateProvider, _ControlsDeps>(_controlsDepsOf);
+    context.select<AppStateProvider, Object>((s) => (
+      s.scopedFloodsActive, s.currentFloodScope, s.floodUnavailableReason,
+      s.wardrivingManualReady, s.canChooseFloodScope, s.floodMember,
+      s.preferences.includeScopedFloods,
+    ));
+    final app = context.read<AppStateProvider>();
+    return ListenableBuilder(
+      listenable: app.timerListenable,
+      builder: (context, _) {
+        final trace = app.isTargetedModeRunning;
+        final started = app.autoPingEnabled && !trace;
+        if (!started && !trace && app.listeningOnly) return listeningControls(app);
+        final stopping = app.isPendingDisable;
+        final canStart = !app.isRepeaterAdminActive &&
+            app.sessionStartAvailability(AutoMode.passive).allowed;
+        final scope = app.currentFloodScope;
+        final scoped = app.scopedFloodsActive && !trace;
+        final manual = scoped && started;
+        final hint = blockingHint(_hintFactsOf(app), app.pingValidation);
+        final drive = FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: started ? Colors.red.shade700 : const Color(0xFF4F46E5),
+            foregroundColor: Colors.white,
+            minimumSize: const Size(36, 44),
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+          ),
+          onPressed: stopping || (!started && !canStart) ? null : () {
+            HapticFeedback.lightImpact();
+            app.toggleAutoPing(AutoMode.passive);
+          },
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(started ? Icons.stop : Icons.play_arrow, size: 21),
+              const SizedBox(width: 4),
+              Text(stopping && started
+                  ? 'Stopping…'
+                  : started
+                      ? (compact ? 'Stop' : 'Stop Wardriving')
+                      : 'Start Wardriving',
+                  maxLines: 1),
+            ]),
+          ),
+        );
+        final row = Row(children: [
+          if (manual && compact) ...[
+            _ManualFloodButton(app, compact: true),
+            const SizedBox(width: 6),
+          ],
+          Expanded(flex: 3, child: drive),
+          if (manual && !compact) ...[
+            const SizedBox(width: 6),
+            Expanded(flex: 2, child: _ManualFloodButton(app)),
+          ],
+        ]);
+        if (compact) {
+          if (trace) {
+            return FilledButton.icon(
+                onPressed: stopping ? null : () => app.toggleAutoPing(AutoMode.targeted),
+                icon: const Icon(Icons.stop),
+                label: const Text('Stop Trace'));
+          }
+          return row;
+        }
+        final prompt = app.preferences.includeScopedFloods && !scoped && !trace;
+        final note = started
+            ? (scoped && scope != null ? 'Scoped floods · #$scope' : 'Discovery every 30s')
+            : hint?.text ?? (scoped && scope != null ? 'Scoped floods · #$scope' : null);
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (landscape) ...[
+              _LandscapeAntennaSelector(
+                externalAntenna: app.preferences.externalAntenna,
+                externalAntennaSet: app.preferences.externalAntennaSet,
+                onChanged: (v) => app.updatePreferences(app.preferences.copyWith(
+                    externalAntenna: v, externalAntennaSet: true)),
+              ),
+              const SizedBox(height: 6),
+            ],
+            if (!trace) row,
+            if (prompt)
+              TextButton(
+                onPressed: () => openWardrivingSettings(context),
+                child: Text(app.floodUnavailableReason ??
+                    (app.canChooseFloodScope ? 'Set Scope' : 'Resume floods'),
+                    maxLines: 2, overflow: TextOverflow.ellipsis),
+              )
+            else if (!trace && note != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(note, textAlign: TextAlign.center,
+                    maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall),
+              ),
+            if (!started) ...[
+              const SizedBox(height: 6),
+              _TargetedPingSection(isAnyModeRunning: false, compact: landscape),
+            ],
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _ManualFloodButton extends StatelessWidget {
+  const _ManualFloodButton(this.app, {this.compact = false});
+
+  final AppStateProvider app;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final cooldown = app.floodCooldownSeconds;
+    final listen = app.discoveryWindowTimer.isRunning
+        ? app.discoveryWindowTimer.remainingSec
+        : app.rxWindowTimer.remainingSec;
+    final label = app.isPingSending
+        ? 'Sending…'
+        : listen > 0
+            ? 'Listening ${listen}s'
+            : cooldown > 0 ? 'Ready in ${cooldown}s' : 'Send Ping';
+    final ready = app.wardrivingManualReady && !app.isPendingDisable &&
+        !app.isPingSending && listen == 0 && cooldown == 0;
+    final action = ready ? () {
+      HapticFeedback.mediumImpact();
+      app.sendPing();
+    } : null;
+    if (compact) {
+      return IconButton.filledTonal(
+        tooltip: label,
+        onPressed: action,
+        icon: Stack(alignment: Alignment.center, children: [
+          const Icon(Icons.sensors),
+          if (cooldown > 0)
+            SizedBox.square(dimension: 32,
+              child: CircularProgressIndicator(value: 1 - cooldown / 15, strokeWidth: 2)),
+        ]),
+      );
+    }
+    return FilledButton.tonal(
+        onPressed: action,
+        style: FilledButton.styleFrom(
+            minimumSize: const Size(36, 44),
+            padding: const EdgeInsets.symmetric(horizontal: 6)),
+        child: FittedBox(fit: BoxFit.scaleDown, child: Text(label, maxLines: 1)));
   }
 }

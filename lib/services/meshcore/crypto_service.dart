@@ -73,8 +73,7 @@ class CryptoService {
     final bytes = utf8.encode(name);
     final digest = sha256.convert(bytes);
     final scopeKey = Uint8List.fromList(digest.bytes.sublist(0, 16));
-    debugLog(
-        '[CRYPTO] Scope key derived for "$name" (${scopeKey.length} bytes)');
+    debugLog('[CRYPTO] Scope key derived (${scopeKey.length} bytes)');
     return scopeKey;
   }
 

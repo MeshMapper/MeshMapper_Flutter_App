@@ -27,6 +27,7 @@ import 'meshcore/unified_rx_handler.dart';
 import 'recent_coverage_service.dart';
 import 'scope_discovery/scope_runner.dart';
 import 'wakelock_service.dart';
+import 'wardriving_schedule.dart';
 
 /// Teardown must not wait on a sign, plugin lock or transport reply. Until
 /// submission the invalidated permit makes cancellation definitive. After
@@ -323,6 +324,104 @@ class PingService {
 
   bool Function()? getBroadcastCoords;
 
+  /// Wired only by the Alpha drive. Null from this callback means direct
+  /// requests only. The provider owns admission and confirmed radio scope.
+  int? Function()? wardrivingMinimumSeconds;
+  final int Function() wardrivingClock;
+  int? _effectiveSeconds;
+  bool get _wardriving =>
+      wardrivingMinimumSeconds != null && _passiveModeEnabled;
+
+  late final _schedule = WardrivingSchedule(
+    nowMs: wardrivingClock,
+    // The provider supplies the longer of the regional and user intervals.
+    preferredFloodSeconds: 30,
+    allowed: (action) =>
+        _wardriving &&
+        !_disposed &&
+        !_pendingDisable &&
+        !_sessionRecoveryInProgress &&
+        (action == RadioAction.direct ||
+            (_effectiveSeconds != null &&
+                wardrivingMinimumSeconds?.call() == _effectiveSeconds &&
+                checkTxAllowed?.call() != false)),
+  );
+
+  bool get wardrivingManualReady =>
+      _wardriving &&
+      !_pingInProgress &&
+      !isDiscoveryListening &&
+      !isScopeRunnerActive &&
+      _schedule.manualReady;
+
+  /// Re-evaluate after a transfer, revocation, confirmed scope or interval
+  /// change. The Discovery deadline and actual on-air cooldown survive.
+  void refreshWardrivingPermission() {
+    if (!_wardriving || !_autoPingEnabled || _pendingDisable) return;
+    final interval = wardrivingMinimumSeconds!();
+    if (interval == _effectiveSeconds) return;
+    cancelScopeRunner('flood permission changed');
+    if (_bankedPing == BankedPingType.tx) clearBankedPing();
+    _effectiveSeconds = interval;
+    if (interval == null) {
+      _schedule.pauseFloods();
+    } else {
+      _schedule.resumeFloods(minimumFloodSeconds: interval);
+    }
+    _armWardrivingTimer();
+  }
+
+  void _armWardrivingTimer() {
+    _discoveryTimer?.cancel();
+    final next = _schedule.nextDueMs;
+    if (next == null || !_wardriving || _pendingDisable || _disposed) return;
+    final now = wardrivingClock();
+    if (now < 0) return;
+    final delay = Duration(milliseconds: next > now ? next - now : 0);
+    _earliestNextDiscoveryAt = clock.now().add(delay);
+    _discoveryTimer = Timer(delay, _wardrivingTick);
+    onAutoPingScheduled?.call(delay.inMilliseconds, _skipReason);
+  }
+
+  Future<void> _wardrivingTick({bool Function()? abort}) async {
+    if (!_wardriving || !_autoPingEnabled || _pendingDisable || _disposed) {
+      return;
+    }
+    final attempt = _schedule.due();
+    _bankedPing = null;
+    _skipReason = null;
+    _armWardrivingTimer();
+    if (attempt == null) return;
+    await _runWardrivingAttempt(attempt, abort: abort);
+  }
+
+  Future<bool> _runWardrivingAttempt(WardrivingAttempt attempt,
+      {bool Function()? abort}) async {
+    try {
+      if (_pingInProgress ||
+          isDiscoveryListening ||
+          !_schedule.canDispatch(attempt)) {
+        return false;
+      }
+      cancelScopeRunner('wardriving send');
+      if (attempt.action == RadioAction.direct) {
+        await _sendDiscoveryRequest(
+            attempt: attempt, shouldAbortBeforeTransmit: abort);
+        return true;
+      }
+      return await _sendTxPing(
+        manual: attempt.action == RadioAction.manualFlood,
+        shouldAbortBeforeTransmit: abort,
+        attempt: attempt,
+      );
+    } finally {
+      // No-op for a held or completed attempt. Early returns never leave a
+      // pending reservation behind, even on GPS or tag failure.
+      _schedule.cancel(attempt);
+      _schedule.failed(attempt);
+    }
+  }
+
   /// Peek the current per-session ping counter, and react when it is exhausted
   /// (wire tag's 11-bit cap) — AppStateProvider disconnects with a session-limit message.
   int Function()? getPingCounter;
@@ -389,6 +488,7 @@ class PingService {
 
   PingService({
     required this.radioPermit,
+    this.wardrivingClock = elapsedMilliseconds,
     required GpsService gpsService,
     required MeshCoreConnection connection,
     required ApiQueueService apiQueue,
@@ -555,6 +655,15 @@ class PingService {
       return false;
     }
     if (!_bankedDistanceSatisfied(banked, position)) return false;
+    if (_wardriving) {
+      if (isDiscoveryListening || isScopeRunnerActive) return false;
+      final attempt = _schedule.releaseHeld();
+      if (attempt == null) return false;
+      _bankedPing = null;
+      _skipReason = null;
+      unawaited(_runWardrivingAttempt(attempt));
+      return true;
+    }
 
     _bankedPing = null;
     _skipReason = null;
@@ -767,7 +876,7 @@ class PingService {
 
     // 15-second manual cooldown check - use remainingMs for real-time accuracy
     // (isRunning depends on 500ms timer callback, remainingMs checks actual time)
-    if (_manualPingCooldownTimer.remainingMs > 0) {
+    if (isInManualCooldown()) {
       return PingValidation.manualCooldownActive;
     }
 
@@ -865,12 +974,16 @@ class PingService {
 
   /// Check if currently in manual ping cooldown period
   bool isInManualCooldown() {
-    return _manualPingCooldownTimer.remainingMs > 0;
+    return wardrivingMinimumSeconds == null
+        ? _manualPingCooldownTimer.remainingMs > 0
+        : _schedule.cooldownMs > 0;
   }
 
   /// Get remaining manual cooldown seconds
   int getRemainingManualCooldownSeconds() {
-    return _manualPingCooldownTimer.remainingSec;
+    return wardrivingMinimumSeconds == null
+        ? _manualPingCooldownTimer.remainingSec
+        : (_schedule.cooldownMs / 1000).ceil();
   }
 
   /// Set when a deadline gate refused a transmission.
@@ -904,6 +1017,21 @@ class PingService {
   Future<bool> sendTxPing({
     bool manual = true,
     bool Function()? shouldAbortBeforeTransmit,
+  }) async {
+    if (wardrivingMinimumSeconds != null) {
+      if (!manual || !wardrivingManualReady) return false;
+      final attempt = _schedule.manual();
+      if (attempt == null) return false;
+      return _runWardrivingAttempt(attempt, abort: shouldAbortBeforeTransmit);
+    }
+    return _sendTxPing(
+        manual: manual, shouldAbortBeforeTransmit: shouldAbortBeforeTransmit);
+  }
+
+  Future<bool> _sendTxPing({
+    required bool manual,
+    bool Function()? shouldAbortBeforeTransmit,
+    WardrivingAttempt? attempt,
   }) async {
     debugLog('[PING] sendTxPing called (manual=$manual)');
     _transmitAbortedByDeadline = false;
@@ -1048,13 +1176,14 @@ class PingService {
           // every notify. Once per real attempt, matching the manual path.
           debugLog('[PING] Auto ping blocked by validation: $validation');
           // For auto mode, schedule next attempt if distance check failed
-          if (_autoPingEnabled && !_passiveModeEnabled) {
+          if (_autoPingEnabled && (!_passiveModeEnabled || attempt != null)) {
             if (validation == PingValidation.tooCloseToLastPing) {
               _skipReason = 'too close';
             } else if (validation == PingValidation.recentlyCovered) {
               _skipReason = skipReasonRecentlyCovered;
               // Hold the ping rather than drop it. Released by
               // maybeSendBankedPing() on the first fix in a fresh square.
+              if (attempt != null) _schedule.hold(attempt);
               _bankedPing = BankedPingType.tx;
               debugLog('[PING] TX ping deferred, banked for a clear square');
               final held = _gpsService.lastPosition;
@@ -1068,7 +1197,9 @@ class PingService {
               // Live Activity.
               _skipReason = null;
             }
-            if (_hybridModeEnabled) {
+            if (attempt != null) {
+              _armWardrivingTimer();
+            } else if (_hybridModeEnabled) {
               _scheduleNextHybridPing();
             } else {
               _scheduleNextAutoPing();
@@ -1104,9 +1235,8 @@ class PingService {
       if (codec == null || width < 1 || width > 3) {
         throw const TransmissionPaused();
       }
-      final coordsStr =
-          '${position.latitude.toStringAsFixed(5)},${position.longitude.toStringAsFixed(5)}';
-      final broadcastCoords = getBroadcastCoords?.call() ?? false;
+      final broadcastCoords =
+          attempt == null && (getBroadcastCoords?.call() ?? false);
       if (sessionId == null || sessionId.isEmpty || !permit.allowed()) {
         throw const TransmissionPaused();
       }
@@ -1144,7 +1274,10 @@ class PingService {
       if (txPingCounter == 2047) _exhaustedSession = sessionId;
       final txWireTag = reserved.bare;
       final packet = codec.encode(
-          broadcastCoords ? '$txWireTag:$coordsStr' : txWireTag, timestamp);
+          broadcastCoords
+              ? '$txWireTag:${position.latitude.toStringAsFixed(5)},${position.longitude.toStringAsFixed(5)}'
+              : txWireTag,
+          timestamp);
 
       // Everything below runs in [goingOut], which the connection calls once
       // the frame is past every write gate (a sign, a scope lease) and just
@@ -1259,15 +1392,27 @@ class PingService {
         _audioService?.playTransmitSound();
       }
 
+      int? submittedAt;
       final guarded = permit
           .requiring(() =>
               getSessionId?.call() == sessionId &&
               checkTxAllowed?.call() != false &&
-              (getBroadcastCoords?.call() ?? false) == broadcastCoords &&
+              (attempt == null
+                  ? (getBroadcastCoords?.call() ?? false) == broadcastCoords
+                  : (dispatch.submitted || _schedule.canDispatch(attempt)) &&
+                      !isDiscoveryListening &&
+                      (manual ? canPingManual() : canPing()) ==
+                          PingValidation.valid) &&
               _hopBytes == width &&
               _isCurrentFix(position) &&
               identical(codec, _connection.mappingCodec))
           .trackingSubmission(() {
+        if (attempt != null) {
+          if (!_schedule.beginDispatch(attempt)) {
+            throw const TransmissionPaused();
+          }
+          submittedAt = wardrivingClock();
+        }
         goingOut();
         dispatch.submitted = true;
       });
@@ -1285,6 +1430,11 @@ class PingService {
         debugWarn('[PING] Delivery uncertain after submission');
       }
 
+      if (attempt != null) {
+        _schedule.sent(attempt, submittedAtMs: submittedAt);
+        if (!_disposed) _manualPingCooldownTimer.start(_schedule.cooldownMs);
+      }
+
       // A force teardown can land while BLE is awaiting its sent confirmation.
       // The radio may have accepted the packet, but this stale send must not
       // create a listening window or enqueue its old wire tag afterwards.
@@ -1300,16 +1450,16 @@ class PingService {
       }
 
       // Mark ping time and position
-      _lastTxTime = clock.now();
+      if (attempt == null) _lastTxTime = clock.now();
       _gpsService.markPingPosition(position);
 
-      // Start appropriate cooldown timer
-      if (manual) {
-        // Manual ping: 15-second cooldown, no distance check
-        _manualPingCooldownTimer.start(_manualPingCooldown.inMilliseconds);
-      } else {
-        // Auto ping: 5-second cooldown
-        _cooldownTimer.start(_autoPingCooldown.inMilliseconds);
+      // Scoped sends have already started the shared cooldown at submission.
+      if (attempt == null) {
+        if (manual) {
+          _manualPingCooldownTimer.start(_manualPingCooldown.inMilliseconds);
+        } else {
+          _cooldownTimer.start(_autoPingCooldown.inMilliseconds);
+        }
       }
 
       // Store TX context for queueing after RX window ends
@@ -1695,6 +1845,12 @@ class PingService {
       return false;
     }
 
+    if (wardrivingMinimumSeconds != null &&
+        !targetedMode &&
+        (!passiveMode || hybridMode)) {
+      return false;
+    }
+
     // Targeted mode requires a repeater ID
     if (targetedMode &&
         (targetRepeaterId == null || targetRepeaterId.isEmpty)) {
@@ -1844,7 +2000,7 @@ class PingService {
 
     // If ping is in progress (sending or listening), queue the disable
     // Let the RX window complete naturally, then disable + start cooldown
-    if (_pingInProgress) {
+    if (_pingInProgress || (_wardriving && isDiscoveryListening)) {
       debugLog('[PING] Ping in progress, queuing disable for after RX window');
       _automaticEpoch++;
       _pendingDisable = true;
@@ -1934,8 +2090,10 @@ class PingService {
       _stopTargetedMode();
     }
     // Start cooldown immediately
-    _cooldownTimer.start(_autoPingCooldown.inMilliseconds);
-    debugLog('[PING] Pending disable complete, cooldown started');
+    if (wardrivingMinimumSeconds == null || wasTargeted) {
+      _cooldownTimer.start(_autoPingCooldown.inMilliseconds);
+    }
+    debugLog('[PING] Pending disable complete');
     // Notify AppStateProvider to update its state and cleanup. Several callers
     // run from void tracker callbacks or timer-driven send paths where nothing
     // awaits this method, so an escaping error here would go unhandled. The
@@ -2089,6 +2247,12 @@ class PingService {
       }
     });
 
+    if (_wardriving) {
+      _effectiveSeconds = wardrivingMinimumSeconds!();
+      _schedule.start(minimumFloodSeconds: _effectiveSeconds);
+      await _wardrivingTick(abort: shouldAbortBeforeTransmit);
+      return;
+    }
     // Send first discovery request immediately
     await _sendDiscoveryRequest(
       shouldAbortBeforeTransmit: shouldAbortBeforeTransmit,
@@ -2115,6 +2279,10 @@ class PingService {
   /// is exactly what the 25 m rule is there to refuse.
   void _stopDiscoveryMode({bool keepDistanceAnchor = false}) {
     debugLog('[DISC] Stopping discovery mode');
+    if (wardrivingMinimumSeconds != null) {
+      _schedule.stop();
+      _effectiveSeconds = null;
+    }
 
     // The countdown is normally stopped by _handleDiscoveryWindowComplete,
     // which a teardown never reaches: DiscTracker.dispose() below goes through
@@ -2147,6 +2315,7 @@ class PingService {
   /// discovery. Later requests come from timers and belong to the session
   /// itself, so no external deadline applies to them.
   Future<void> _sendDiscoveryRequest({
+    WardrivingAttempt? attempt,
     bool Function()? shouldAbortBeforeTransmit,
   }) async {
     // Guard: don't send discovery during reconnect (race with timer queue)
@@ -2287,6 +2456,7 @@ class PingService {
           debugLog('[DISC] Square recently covered, discovery deferred, '
               'banked TX ping kept');
         } else {
+          if (attempt != null) _schedule.hold(attempt);
           _bankedPing = BankedPingType.discovery;
           debugLog(
               '[DISC] Square recently covered, discovery deferred and banked');
@@ -2382,8 +2552,30 @@ class PingService {
         cancelScopeRunner('next discovery');
 
         // Send discovery request and get tag
+        var submitted = false;
+        final guarded = attempt == null
+            ? permit
+            : permit
+                .requiring(() =>
+                    (submitted || _schedule.canDispatch(attempt)) &&
+                    _isCurrentFix(position) &&
+                    _gpsService.isAccuracyAcceptableForPing(position) &&
+                    _bankedDistanceSatisfied(
+                        BankedPingType.discovery, position) &&
+                    checkRecentCoverage?.call(position.latitude,
+                            position.longitude, BankedPingType.discovery) !=
+                        RecentCoverage.covered)
+                .trackingSubmission(() {
+                if (submitted) return;
+                if (!_schedule.beginDispatch(attempt)) {
+                  throw const TransmissionPaused();
+                }
+                submitted = true;
+              });
         final sent =
-            await permit.dispatch(() => _connection.sendDiscoveryRequest());
+            await guarded.dispatch(() => _connection.sendDiscoveryRequest());
+        if (attempt != null) _schedule.sent(attempt);
+        if (_disposed || epoch != _sendEpoch) return;
 
         // Start tracking with the tag, timing own replies from the send
         _discTracker?.startTracking(
@@ -2606,6 +2798,10 @@ class PingService {
   /// Uses fixed 30-second interval (repeaters only respond 4 times per 2 minutes)
   void _scheduleNextDiscovery() {
     if (_disposed) return;
+    if (_wardriving) {
+      _armWardrivingTimer();
+      return;
+    }
     // In hybrid mode, route to hybrid scheduler instead
     if (_hybridModeEnabled) {
       _scheduleNextHybridPing();

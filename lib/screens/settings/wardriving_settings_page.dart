@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/connection_state.dart';
+import '../../models/flood_scope.dart';
+import '../../services/server_config.dart';
 import '../../models/user_preferences.dart';
 import '../../providers/app_state_provider.dart';
 import '../../widgets/carpeater_setup_dialog.dart';
@@ -28,6 +30,8 @@ class WardrivingSettingsPage extends StatelessWidget {
         children: [
           if (isAutoMode) const AutoPingLockBanner(),
 
+          if (ServerConfig.isAlpha) const ScopedFloodSettings(),
+
           // Privacy
           SettingsSectionCard(title: 'Privacy', children: [
             SwitchListTile(
@@ -52,7 +56,7 @@ class WardrivingSettingsPage extends StatelessWidget {
                       }
                     },
             ),
-            SwitchListTile(
+            if (!ServerConfig.isAlpha) SwitchListTile(
               secondary: const Icon(Icons.my_location),
               title: const Text('Broadcast My Coordinates'),
               subtitle: Text(prefs.broadcastCoords
@@ -64,10 +68,10 @@ class WardrivingSettingsPage extends StatelessWidget {
           ]),
 
           // Auto-ping timing
-          SettingsSectionCard(title: 'Auto-Ping', children: [
+          SettingsSectionCard(title: ServerConfig.isAlpha ? 'Timing and filters' : 'Auto-Ping', children: [
             ListTile(
               leading: const Icon(Icons.timer),
-              title: const Text('Auto-Ping Interval'),
+              title: const Text(ServerConfig.isAlpha ? 'Trace interval' : 'Auto-Ping Interval'),
               subtitle: Text(prefs.autoPingIntervalDisplay),
               trailing: const Icon(Icons.chevron_right),
               enabled: !isAutoMode,
@@ -319,7 +323,8 @@ class WardrivingSettingsPage extends StatelessWidget {
           ]),
 
           // Modes
-          SettingsSectionCard(title: 'Modes', children: [
+          SettingsSectionCard(title: ServerConfig.isAlpha ? 'Discovery' : 'Modes', children: [
+            if (!ServerConfig.isAlpha) ...[
             SwitchListTile(
               secondary: const Icon(Icons.waves),
               title: const Text('Flood Traffic'),
@@ -375,6 +380,7 @@ class WardrivingSettingsPage extends StatelessWidget {
                           prefs.copyWith(hybridModeEnabled: value));
                     },
             ),
+            ],
             SwitchListTile(
               secondary: const Icon(Icons.signal_wifi_off),
               title: Row(
@@ -986,7 +992,7 @@ class WardrivingSettingsPage extends StatelessWidget {
   }
 
   void _showIntervalSelector(BuildContext context, AppStateProvider appState) {
-    final minInterval = appState.minModeInterval;
+    final minInterval = ServerConfig.isAlpha ? 15 : appState.minModeInterval;
     var currentInterval = appState.preferences.autoPingInterval;
 
     // Auto-bump if current interval is below the admin minimum
@@ -1000,7 +1006,7 @@ class WardrivingSettingsPage extends StatelessWidget {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Select Auto-Ping Interval'),
+        title: const Text(ServerConfig.isAlpha ? 'Trace interval' : 'Select Auto-Ping Interval'),
         content: RadioGroup<int>(
           groupValue: currentInterval,
           onChanged: (value) {
@@ -1270,4 +1276,167 @@ String _carpeaterLabel(AppStateProvider appState, String key) {
   final name = appState.repeaterNameForKey(key);
   final short = key.substring(0, 8);
   return name != null ? '$name ($short)' : short;
+}
+
+/// A personal choice is bound to the member that opened this dialog.
+Future<String?> _chooseScope(BuildContext context, String member,
+    String? initial, bool enable) {
+  var value = initial;
+  return showDialog<String>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, refresh) => AlertDialog(
+        scrollable: true,
+        title: Text('Choose a scope for $member'),
+        content: TextFormField(
+          autofocus: true,
+          autocorrect: false,
+          enableSuggestions: false,
+          initialValue: initial,
+          decoration: const InputDecoration(
+            labelText: 'Scope name',
+            prefixText: '#',
+            helperText: 'Use one name. No spaces or wildcards.',
+            helperMaxLines: 2,
+          ),
+          onChanged: (raw) => refresh(() => value = normalizeFloodScope(raw)),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel')),
+          FilledButton(
+            onPressed: value == null ? null : () => Navigator.pop(context, value),
+            child: Text(enable ? 'Save and enable' : 'Save'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+class ScopedFloodSettings extends StatefulWidget {
+  const ScopedFloodSettings({super.key});
+
+  @override
+  State<ScopedFloodSettings> createState() => _ScopedFloodSettingsState();
+}
+
+class _ScopedFloodSettingsState extends State<ScopedFloodSettings> {
+  bool _busy = false;
+
+  Future<void> _change(AppStateProvider app, bool enable, {bool edit = false}) async {
+    if (_busy || app.isTargetedModeRunning) return;
+    final member = app.floodMember;
+    final personal = app.regionalFloodScope == null &&
+        app.canChooseFloodScope && member != null;
+    var name = personal ? app.preferences.personalFloodScopes[member] : null;
+    setState(() => _busy = true);
+    try {
+      if (personal && (edit || (enable && name == null))) {
+        name = await _chooseScope(context, member, name, enable);
+        if (!mounted || name == null) return;
+        if (app.floodMember != member || app.regionalFloodScope != null ||
+            !app.canChooseFloodScope ||
+            app.isTargetedModeRunning) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('Region changed. Check the current scope.')));
+          return;
+        }
+      }
+      final saved = edit && !enable
+          ? await app.savePersonalFloodScope(name!)
+          : await app.setScopedFloods(enable, scope: enable ? name : null);
+      if (!saved && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(app.floodUnavailableReason ?? 'Could not update scoped floods.')));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final app = context.watch<AppStateProvider>();
+    final prefs = app.preferences;
+    final member = app.floodMember;
+    final active = app.scopedFloodsActive;
+    final requested = prefs.includeScopedFloods;
+    final paused = requested && !active;
+    final fixed = app.regionalFloodScope;
+    final personal = app.regionalFloodScope == null &&
+        app.canChooseFloodScope && member != null;
+    final saved = personal ? prefs.personalFloodScopes[member] : null;
+    final locked = _busy || app.isTargetedModeRunning;
+    final reason = app.floodUnavailableReason;
+    final enable = app.isConnected && !app.floodDisabled && !app.offlineMode &&
+        (fixed != null || personal) && (reason == null || app.floodRetryAvailable);
+    final minimum = app.minimumFloodInterval;
+    final seconds = prefs.scopedFloodInterval.clamp(minimum, 120);
+
+    return SettingsSectionCard(title: 'Wardriving', children: [
+      SwitchListTile(
+        secondary: const Icon(Icons.sensors),
+        title: const Text('Include Scoped Floods'),
+        subtitle: Text(app.isTargetedModeRunning
+            ? 'Stop Trace to change this setting.'
+            : paused
+                ? 'Floods paused. ${reason ?? "Discovery continues during a drive."}'
+                : reason ?? (active
+                    ? 'Discovery every 30 seconds, plus scoped floods.'
+                    : 'Discovery only. Checks nearby repeaters every 30 seconds.')),
+        value: requested,
+        onChanged: !locked && (requested || enable)
+            ? (on) => _change(app, on)
+            : null,
+      ),
+      if (paused && enable && !locked)
+        ListTile(
+          leading: const Icon(Icons.play_circle_outline),
+          title: Text(personal && saved == null ? 'Set scope and resume' : 'Resume floods'),
+          onTap: () => _change(app, true),
+        ),
+      if (fixed != null)
+        ListTile(
+          leading: const Icon(Icons.lock_outline),
+          title: Text('#$fixed'),
+          subtitle: Text('Set by $member'),
+        )
+      else if (personal)
+        ListTile(
+          leading: const Icon(Icons.tag),
+          title: Text(saved == null ? 'Set Scope' : '#$saved'),
+          subtitle: Text(saved == null
+              ? 'Save a name for $member without enabling floods.'
+              : 'Your scope for $member'),
+          enabled: !locked,
+          trailing: const Icon(Icons.edit_outlined),
+          onTap: !locked ? () => _change(app, active, edit: true) : null,
+        ),
+      if (active)
+        ListTile(
+          leading: const Icon(Icons.timer_outlined),
+          title: const Text('Flood interval'),
+          subtitle: Text('Minimum for this preset is $minimum seconds.'),
+          trailing: DropdownButton<int>(
+            value: seconds,
+            items: [
+              for (final n in const [30, 60, 120])
+                if (n >= minimum) DropdownMenuItem(value: n, child: Text('${n}s')),
+            ],
+            onChanged: locked || app.autoPingEnabled ? null : (value) {
+              if (value != null) {
+                app.updatePreferences(prefs.copyWith(scopedFloodInterval: value));
+              }
+            },
+          ),
+        ),
+    ]);
+  }
+}
+
+void openWardrivingSettings(BuildContext context) {
+  Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => const WardrivingSettingsPage()));
 }

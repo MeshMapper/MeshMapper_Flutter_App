@@ -120,6 +120,9 @@ class UserPreferences {
   /// opt a mapper in, and this switch alone grants no permission to send.
   final bool includeScopedFloods;
 
+  /// Scheduled floods only. Discovery, Trace and manual sends have separate clocks.
+  final int scopedFloodInterval;
+
   final PersonalFloodScopes personalFloodScopes;
 
   /// Legacy preference kept for storage compatibility. No radio slot is touched.
@@ -239,6 +242,7 @@ class UserPreferences {
     this.discDropEnabled = false,
     this.floodTrafficEnabled = false,
     this.includeScopedFloods = false,
+    this.scopedFloodInterval = 60,
     this.personalFloodScopes = const PersonalFloodScopes(),
     this.deleteChannelOnDisconnect = true,
     this.minPingDistanceMeters = 25,
@@ -319,6 +323,11 @@ class UserPreferences {
       discDropEnabled: read<bool>('discDropEnabled') ?? false,
       floodTrafficEnabled: read<bool>('floodTrafficEnabled') ?? false,
       includeScopedFloods: read<bool>('includeScopedFloods') ?? false,
+      scopedFloodInterval: switch (read<int>('scopedFloodInterval')) {
+        30 => 30,
+        120 => 120,
+        _ => 60,
+      },
       personalFloodScopes:
           PersonalFloodScopes.fromJson(json['personalFloodScopes']),
       deleteChannelOnDisconnect:
@@ -431,6 +440,7 @@ class UserPreferences {
       'discDropEnabled': discDropEnabled,
       'floodTrafficEnabled': floodTrafficEnabled,
       'includeScopedFloods': includeScopedFloods,
+      'scopedFloodInterval': scopedFloodInterval,
       'personalFloodScopes': personalFloodScopes.toJson(),
       'deleteChannelOnDisconnect': deleteChannelOnDisconnect,
       'minPingDistanceMeters': minPingDistanceMeters,
@@ -494,6 +504,7 @@ class UserPreferences {
     bool? discDropEnabled,
     bool? floodTrafficEnabled,
     bool? includeScopedFloods,
+    int? scopedFloodInterval,
     PersonalFloodScopes? personalFloodScopes,
     bool? deleteChannelOnDisconnect,
     int? minPingDistanceMeters,
@@ -559,6 +570,7 @@ class UserPreferences {
       discDropEnabled: discDropEnabled ?? this.discDropEnabled,
       floodTrafficEnabled: floodTrafficEnabled ?? this.floodTrafficEnabled,
       includeScopedFloods: includeScopedFloods ?? this.includeScopedFloods,
+      scopedFloodInterval: scopedFloodInterval ?? this.scopedFloodInterval,
       personalFloodScopes: personalFloodScopes ?? this.personalFloodScopes,
       deleteChannelOnDisconnect:
           deleteChannelOnDisconnect ?? this.deleteChannelOnDisconnect,
@@ -646,6 +658,7 @@ class UserPreferences {
         other.discDropEnabled == discDropEnabled &&
         other.floodTrafficEnabled == floodTrafficEnabled &&
         other.includeScopedFloods == includeScopedFloods &&
+        other.scopedFloodInterval == scopedFloodInterval &&
         other.personalFloodScopes == personalFloodScopes &&
         other.deleteChannelOnDisconnect == deleteChannelOnDisconnect &&
         other.minPingDistanceMeters == minPingDistanceMeters &&
@@ -704,6 +717,7 @@ class UserPreferences {
       discDropEnabled,
       floodTrafficEnabled,
       includeScopedFloods,
+      scopedFloodInterval,
       personalFloodScopes,
       deleteChannelOnDisconnect,
       minPingDistanceMeters,

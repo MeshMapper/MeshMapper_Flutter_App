@@ -7,6 +7,24 @@ import 'package:mesh_mapper/models/flood_scope.dart';
 import 'package:mesh_mapper/models/user_preferences.dart';
 
 void main() {
+  test('flood interval is independent of Trace and defaults to 60s', () {
+    for (final old in [null, 0, 15, 90, '120']) {
+      final prefs = UserPreferences.fromJson({
+        'autoPingInterval': 15,
+        'scopedFloodInterval': old,
+      });
+      expect(prefs.scopedFloodInterval, 60);
+      expect(prefs.autoPingInterval, 15);
+    }
+    for (final value in [30, 60, 120]) {
+      final prefs = const UserPreferences(autoPingInterval: 15)
+          .copyWith(scopedFloodInterval: value);
+      expect(prefs.toJson()['scopedFloodInterval'], value);
+      expect(UserPreferences.fromJson(prefs.toJson()), prefs);
+      expect(prefs.autoPingInterval, 15);
+    }
+  });
+
   test('fresh installs start direct, with no personal scope', () {
     const prefs = UserPreferences();
     expect(prefs.includeScopedFloods, isFalse);
