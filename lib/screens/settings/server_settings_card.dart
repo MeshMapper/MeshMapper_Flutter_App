@@ -226,7 +226,9 @@ class _Note extends StatelessWidget {
 class DevServerBanner extends StatelessWidget {
   final String serverName;
 
-  const DevServerBanner({super.key, required this.serverName});
+  final VoidCallback? onUpdate;
+
+  const DevServerBanner({super.key, required this.serverName, this.onUpdate});
 
   // Landscape has no app bar to clear the system status area.
   static double reservedHeight(BuildContext context) =>
@@ -236,41 +238,71 @@ class DevServerBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final inset = MediaQuery.paddingOf(context);
     final top = ServerConfig.isAlpha ? inset.top : 0.0;
-    return Semantics(
-      liveRegion: true,
-      excludeSemantics: true,
-      label: ServerConfig.isAlpha
-          ? 'Alpha. Development server only. Your drives will not update the live map.'
-          : 'Dev server $serverName. Nothing recorded now goes to the live map.',
-      child: Container(
-        width: double.infinity,
-        height: ServerConfig.isAlpha ? reservedHeight(context) : null,
-        color: ServerConfig.isAlpha ? const Color(0xFFC62828) : Colors.deepOrange,
-        padding: EdgeInsets.fromLTRB(inset.left + 12, top + 5, inset.right + 12, 5),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.science, size: 16, color: Colors.white),
+    const style = TextStyle(
+      color: Colors.white,
+      fontSize: 13,
+      fontWeight: FontWeight.bold,
+      letterSpacing: 0.3,
+    );
+    return Container(
+      width: double.infinity,
+      height: ServerConfig.isAlpha ? reservedHeight(context) : null,
+      color: ServerConfig.isAlpha ? const Color(0xFFC62828) : Colors.deepOrange,
+      padding: EdgeInsets.fromLTRB(inset.left + 12, top, inset.right + 12, 0),
+      child: Row(
+        children: [
+          Expanded(
+            child: Semantics(
+              container: true,
+              liveRegion: true,
+              excludeSemantics: true,
+              label: ServerConfig.isAlpha
+                  ? 'Alpha. Development server only. Your drives will not update the live map.'
+                  : 'Dev server $serverName. Nothing recorded now goes to the live map.',
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 5),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(Icons.science, size: 16, color: Colors.white),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          ServerConfig.isAlpha
+                              ? 'ALPHA · DEV SERVER ONLY'
+                              : 'DEV SERVER  $serverName',
+                          maxLines: 1,
+                          style: style,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (ServerConfig.isAlpha && onUpdate != null) ...[
             const SizedBox(width: 6),
-            Flexible(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  ServerConfig.isAlpha
-                      ? 'ALPHA · DEV SERVER ONLY'
-                      : 'DEV SERVER  $serverName',
-                  maxLines: 1,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 13,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 0.3,
+            Semantics(
+              button: true,
+              child: InkWell(
+                onTap: onUpdate,
+                child: const SizedBox(
+                  width: 80,
+                  height: 28,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('Update ↑',
+                        semanticsLabel: 'Download the latest MeshMapper Alpha',
+                        style: style),
                   ),
                 ),
               ),
             ),
           ],
-        ),
+        ],
       ),
     );
   }

@@ -70,7 +70,9 @@ String verificationMessage(AuthStatus status,
             'Sign in to request personal uploads for this installation.',
       AuthStatus.buildBlocked ||
       AuthStatus.updateRequired =>
-        'Update MeshMapper through your original app source to continue.',
+        ServerConfig.isAlpha
+            ? 'Install a newer MeshMapper Alpha to continue.'
+            : 'Update MeshMapper through your original app source to continue.',
       AuthStatus.proofInvalid => clockOff
           ? "Check the phone's date and time. They differ from the server by more than a minute, "
               'so uploads cannot be verified. Turn on automatic date and time in your phone settings, then try again.'
@@ -222,6 +224,10 @@ class _VerificationDialogState extends State<VerificationDialog> {
     final keyRetry = widget.failure.androidKeyRetry;
     final step = widget.personalStep;
     final message = switch (status) {
+      AuthStatus.updateRequired || AuthStatus.buildBlocked
+          when ServerConfig.isAlpha && widget.update == null =>
+        'The required Alpha download is unavailable. Try again later. '
+            'Your saved drives stay on this device.',
       _ when step != null =>
         personalUploadMessage(status, step, detail: widget.failure.detail),
       AuthStatus.verificationUnavailable when keyRetry != null =>

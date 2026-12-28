@@ -61,11 +61,18 @@ class UpdateRequiredPanel extends StatelessWidget {
                 ),
               ),
               SizedBox(height: isLandscape ? 12 : 24),
-              ElevatedButton.icon(
-                onPressed: () => onUpdate(requirement.link),
-                icon: const Icon(Icons.open_in_new),
-                label: Text(requirement.link.label),
-              ),
+              if (requirement.link case final link?)
+                ElevatedButton.icon(
+                  onPressed: () => onUpdate(link),
+                  icon: const Icon(Icons.open_in_new),
+                  label: Text(link.label),
+                )
+              else
+                const Text(
+                  'The Alpha download is unavailable. Try again later. '
+                  'Your saved drives stay on this device.',
+                  textAlign: TextAlign.center,
+                ),
               const SizedBox(height: 8),
               TextButton(
                 onPressed: onBack,

@@ -115,6 +115,7 @@ import '../services/scope_discovery/scope_discovery_rules.dart';
 import '../services/scope_discovery/scope_lifecycle.dart';
 import '../services/scope_discovery/scope_provider_support.dart';
 import '../services/scope_discovery/scope_runner.dart';
+import '../services/alpha_updates.dart';
 import '../services/server_config.dart';
 import '../services/server_probe.dart';
 import '../services/server_settings_store.dart';
@@ -648,6 +649,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   String? _connectionError;
   String? _authErrorReason;
   bool _isNetworkError = false; // Track if connection failed due to network
+  final _alphaUpdates = AlphaUpdates();
   AppUpdateRequirement? _appUpdateRequirement; // Set when /auth said outofdate
 
   /// How the app was installed (`PackageInfo.installerStore`), read only when
@@ -1696,6 +1698,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       return false;
     }
     _connectionStep = step;
+    if (step == ConnectionStep.connected) unawaited(_refreshAlphaUpdate());
     return true;
   }
 
@@ -1917,6 +1920,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _syncGpsWithPolicy('app ${state.name}');
     if (state == AppLifecycleState.resumed) {
       debugLog('[APP] App resumed from background');
+      unawaited(_refreshAlphaUpdate());
       if (isConnected && !offlineMode) _apiService.onWake();
       if (BackgroundServiceManager.followsConnection) {
         // Back on screen: a start that failed earlier gets one more try.
@@ -4708,6 +4712,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // Load user preferences
     debugLog('[INIT] Loading preferences...');
     await _loadPreferences();
+    unawaited(_refreshAlphaUpdate());
     // The saved last position comes straight after preferences: the map waits
     // for it before it is created, so it can open on the user's area (or a
     // world view) instead of a placeholder city.
@@ -5609,11 +5614,29 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// Works out the update panel's version line and store link after the
-  /// server refused this build. The installer read never throws: a failure
-  /// falls back to the store listing for the platform.
+  StoreLink? get alphaUpdate => _alphaUpdates.optional;
+
+  Future<void> _refreshAlphaUpdate() async {
+    if (!ServerConfig.isAlpha || _isDisposed || offlineMode) return;
+    if (await _alphaUpdates.refresh(_appVersion) && !_isDisposed) {
+      notifyListeners();
+    }
+  }
+
+  /// Alpha distribution is independent of the installer and store receipts.
   Future<AppUpdateRequirement> _buildAppUpdateRequirement(
       String errorMessage, String? serverMessage) async {
+    final required = parseRequiredAppVersion(serverMessage);
+    if (ServerConfig.isAlpha) {
+      final hadOffer = alphaUpdate != null;
+      final link = _alphaUpdates.afterRefusal(_appVersion, required);
+      if (hadOffer && !_isDisposed) notifyListeners();
+      return AppUpdateRequirement(
+        errorMessage: errorMessage,
+        versionLine: appUpdateVersionLine(_appVersion, required),
+        link: await link,
+      );
+    }
     // Prefer the current distributor over a missing or stale iOS receipt.
     String? installerStore;
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
@@ -5631,7 +5654,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     final link = StoreLinks.resolve(defaultTargetPlatform, installerStore,
         isBetaBuild: AppConstants.isDevelopmentBuild);
-    final required = parseRequiredAppVersion(serverMessage);
     debugLog('[APP] App out of date: have $_appVersion, server needs '
         '${required ?? 'unknown'}, installer ${installerStore ?? 'unknown'}, '
         'update via ${link.uri}');
@@ -10886,6 +10908,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     } else {
       // Stop auto-save timer when leaving offline mode
       _stopOfflineAutoSaveTimer();
+      unawaited(_refreshAlphaUpdate());
       // Re-check zone status when exiting offline mode
       if (_currentPosition != null) {
         debugLog(
@@ -11017,7 +11040,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // decides once it is over.
     _scopeLifecycle.beginModeSwitch(ScopeStopEvent.onlineSwitch);
     try {
-      return await _switchToOnlineModeSteps();
+      final result = await _switchToOnlineModeSteps();
+      if (result.success) unawaited(_refreshAlphaUpdate());
+      return result;
     } finally {
       _scopeLifecycle.endModeSwitch();
     }

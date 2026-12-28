@@ -32,6 +32,15 @@ cd "$(dirname "$0")"
 
 # Archive path: argument > .last_build metadata > default flutter output location
 ARCHIVE_PATH="$1"
+SCAN_ARGS=()
+if [ -f .last_build ] && grep -qx 'RELEASE_TYPE=alpha' .last_build; then
+    SAVED_ARCHIVE="$(sed -n 's/^ARCHIVE_PATH=//p' .last_build)"
+    if [ -z "$SAVED_ARCHIVE" ] || { [ -n "$ARCHIVE_PATH" ] && [ "$SAVED_ARCHIVE" != "$ARCHIVE_PATH" ]; }; then
+        echo "No matching iOS archive for this Alpha build. Nothing uploaded." >&2
+        exit 1
+    fi
+    SCAN_ARGS=(--build-type alpha)
+fi
 if [ -z "$ARCHIVE_PATH" ] && [ -f .last_build ]; then
     ARCHIVE_PATH=$(grep '^ARCHIVE_PATH=' .last_build | cut -d= -f2-)
 fi
@@ -49,9 +58,18 @@ if [ -z "${MESHMAPPER_SCAN_SECRETS_FILE:-}" ] && [ -f "$RELEASE_ENV" ]; then
 fi
 export MESHMAPPER_SCAN_SECRETS_FILE
 
-if ! python3 tool/check_app_artifacts.py scan --official "$ARCHIVE_PATH"; then
+if ! python3 tool/check_app_artifacts.py scan --official "$ARCHIVE_PATH" "${SCAN_ARGS[@]}"; then
     echo "Error: $ARCHIVE_PATH failed the release artifact check. Nothing was uploaded."
     exit 1
+fi
+
+if [ "${#SCAN_ARGS[@]}" -gt 0 ]; then
+    BUILD="$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleVersion' "$ARCHIVE_PATH/Info.plist")"
+    if [ "$BUILD" != "$(sed -n 's/^NATIVE_BUILD=//p' .last_build)" ]; then
+        echo "Wrong archive build number for Alpha. Nothing uploaded." >&2
+        exit 1
+    fi
+    python3 -m tool.alpha_release
 fi
 
 # Local release secrets (optional, never committed; lives outside the repo)

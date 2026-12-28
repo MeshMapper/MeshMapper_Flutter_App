@@ -7,14 +7,18 @@ void main() {
   const warning =
       alpha ? 'ALPHA · DEV SERVER ONLY' : 'DEV SERVER  dev.meshmapper.net';
   Future<void> pump(WidgetTester tester,
-      {double width = 390, double height = 800}) async {
+      {double width = 390,
+      double height = 800,
+      Brightness brightness = Brightness.light,
+      VoidCallback? onUpdate}) async {
     tester.view.physicalSize = Size(width, height);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(const MaterialApp(
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(brightness: brightness),
       home: Scaffold(
         body: Column(children: [
-          DevServerBanner(serverName: 'dev.meshmapper.net'),
+          DevServerBanner(serverName: 'dev.meshmapper.net', onUpdate: onUpdate),
         ]),
       ),
     ));
@@ -25,6 +29,35 @@ void main() {
     expect(find.text(warning), findsOneWidget);
     expect(find.bySemanticsLabel(RegExp('live map')), findsOneWidget);
   });
+
+  for (final brightness in Brightness.values) {
+    for (final size in [const Size(280, 600), const Size(844, 390)]) {
+      testWidgets('only Alpha adds a trailing action at $size in $brightness',
+          (tester) async {
+        var taps = 0;
+        await pump(tester,
+            width: size.width,
+            height: size.height,
+            brightness: brightness,
+            onUpdate: () => taps++);
+        expect(find.text(warning), findsOneWidget);
+        final action = find.text('Update ↑');
+        expect(action, alpha ? findsOneWidget : findsNothing);
+        if (!alpha) return;
+        expect(find.bySemanticsLabel('Download the latest MeshMapper Alpha'),
+            findsOneWidget);
+        expect(find.bySemanticsLabel(RegExp('Development server only')),
+            findsOneWidget);
+        expect(tester.getSize(find.byType(DevServerBanner)), Size(size.width, 28));
+        expect(tester.getRect(action).left,
+            greaterThan(tester.getRect(find.text(warning)).right));
+        await tester.tap(action);
+        expect(taps, 1);
+        expect(find.text(warning), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
 
   if (alpha) {
     testWidgets('landscape warning clears system bars and the notch',

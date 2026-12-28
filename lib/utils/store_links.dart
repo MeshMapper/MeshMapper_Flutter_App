@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import '../services/server_config.dart';
+
 /// Where the "update the app" button sends the user, and what it says.
 @immutable
 class StoreLink {
@@ -66,6 +68,22 @@ class StoreLinks {
     'com.google.android.feedback',
   };
 
+  /// Alpha uses its own distribution, independent of the installer receipt.
+  /// The Dev manifest is the only source for the dedicated TestFlight group.
+  static StoreLink? alpha(TargetPlatform platform, String url) {
+    if (platform == TargetPlatform.android &&
+        url == 'https://${ServerConfig.devDomain}/alpha/latest.apk') {
+      return StoreLink(Uri.parse(url), 'Download Alpha APK');
+    }
+    if (platform == TargetPlatform.iOS &&
+        RegExp(r'^https://testflight\.apple\.com/join/[a-zA-Z0-9]{8}$')
+            .hasMatch(url) &&
+        !url.toLowerCase().endsWith('/pxxfr5jr')) {
+      return StoreLink(Uri.parse(url), 'Update Alpha in TestFlight');
+    }
+    return null;
+  }
+
   /// `isBetaBuild` is true for an `APP-<epoch>` build (dev and beta lanes),
   /// which only ever ships as a GitHub pre-release.
   static StoreLink resolve(TargetPlatform platform, String? installerStore,
@@ -94,7 +112,8 @@ class AppUpdateRequirement {
   /// One small line, e.g. "Your version: 1.3.0 · Needed: 1.4.0".
   final String versionLine;
 
-  final StoreLink link;
+  /// Absent if Dev cannot offer a compatible Alpha for this platform.
+  final StoreLink? link;
 
   const AppUpdateRequirement({
     required this.errorMessage,

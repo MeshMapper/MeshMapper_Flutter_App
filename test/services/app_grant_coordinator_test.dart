@@ -7930,6 +7930,117 @@ void main() {
     expect(api.sessionId, isNull);
   });
 
+  if (ServerConfig.isAlpha) {
+    test('optional Alpha publication leaves an active drive connected', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      const id = 'ZZZ-20261217-0001';
+      final app = await provider((_, __, ___, ____) async => reply({
+            'success': true,
+            'session_id': id,
+            'zone': {'code': 'ZZZ'},
+            'grp_data_app_id': 0x01D0,
+            'tx_allowed': true,
+            'rx_allowed': true,
+            'expires_at': time + 300
+          }));
+      app.verificationPrompt = (_, __, ___) async => fail('no prompt');
+      expect(await app.authorizeConnection(ServerConfig.revision.value), true);
+      expect((await app.createAuthCallback()())?['success'], true);
+      final response = Completer<http.Response>();
+      var checks = 0;
+      await http.runWithClient(() async {
+        expect(app.acceptConnectionStep(ConnectionStep.connected), true);
+        expect(app.alphaUpdate, isNull);
+        response.complete(reply({
+          'android': {
+            'version': '1.6.0',
+            'build_epoch': 1999999999,
+            'url': 'https://dev.meshmapper.net/alpha/latest.apk',
+          }
+        }));
+        await Future<void>.delayed(Duration.zero);
+        expect(app.alphaUpdate?.label, 'Download Alpha APK');
+        expect(app.acceptConnectionStep(ConnectionStep.connected), true);
+        expect(checks, 1);
+      }, () => MockClient((request) {
+        checks++;
+        return response.future;
+      }));
+      expect(app.appUpdateRequirement, isNull);
+      expect(app.isConnected, true);
+      expect(api.sessionId, id);
+    });
+
+    for (final target in [TargetPlatform.android, TargetPlatform.iOS]) {
+      test('Alpha keeps the saved drive on refusal and retries once on Dev ($target)',
+          () async {
+        debugDefaultTargetPlatformOverride = target;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        platform = target == TargetPlatform.android
+            ? AuthPlatform.android
+            : AuthPlatform.ios;
+        await restart();
+        var attempts = 0;
+        Future<http.Response> send(Grant grant, String route,
+            Map<String, dynamic> body, String id) async {
+          expect(store.server, ServerEnvironment.dev);
+          expect(route, 'auth');
+          if (++attempts == 1) return denial(AuthStatus.updateRequired);
+          return reply({
+            'success': true,
+            'offline_mode': true,
+            'complete': true,
+            'placement_counts': {'AAA': 1},
+            'too_far_region': 0,
+            'rejected': 0
+          });
+        }
+
+        final app = await provider(send);
+        await require();
+        app.installerStoreReader = () async => fail('no store fallback');
+        app.verificationPrompt = (_, __, ___) async => fail('duplicate prompt');
+        await offline.saveSession([
+          {'type': 'RX'}
+        ], deviceName: 'Radio', devicePublicKey: 'aa' * 32);
+        final original = offline.sessions.single;
+        final updates = <AppUpdateRequirement>[];
+        final url = target == TargetPlatform.android
+            ? 'https://dev.meshmapper.net/alpha/latest.apk'
+            : 'https://testflight.apple.com/join/A12b3C45';
+        final result = await http.runWithClient(
+          () => app.uploadOfflineSessionWithAuth(original.filename,
+              onUpdateRequired: updates.add),
+          () => MockClient((request) async {
+            expect(request.url.toString(),
+                'https://dev.meshmapper.net/alpha/latest.json');
+            return reply({
+              target.name.toLowerCase(): {
+                'version': '1.6.0',
+                'build_epoch': 1999999999,
+                'url': url,
+              }
+            });
+          }),
+        );
+        expect(result, OfflineUploadResult.updateRequired);
+        expect(updates.single.link?.uri.toString(), url);
+        expect(offline.sessions.single.source, original.source);
+        expect(attempts, 1);
+        // Only an updated installation can resume this held recording.
+        build = 'two';
+        await restart();
+        final updated = await provider(send, restore: true);
+        expect(attempts, 1);
+        expect(await updated.uploadOfflineSessionWithAuth(original.filename),
+            OfflineUploadResult.success);
+        expect(attempts, 2);
+        expect(offline.sessions.single.placementCounts, {'AAA': 1});
+      });
+    }
+  }
+
   test('a saved update takes the channel route exactly once', () async {
     final app = await provider(
         (_, __, ___, ____) async => denial(AuthStatus.updateRequired));

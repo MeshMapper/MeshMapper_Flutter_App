@@ -55,6 +55,7 @@ import os
 import plistlib
 import re
 import struct
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -721,6 +722,64 @@ def build_manifest(paths: list[str], environment: str, confirm: list[str]) -> tu
     return {'environment': environment, 'releases': rows}, pending, notes
 
 
+def android_apk_identity(apk: str, build_tools: str) -> tuple[str, dict]:
+    """Verify the complete signature and read the installed Android identity."""
+    def run(tool, *args):
+        try:
+            return subprocess.run([os.path.join(build_tools, tool), *args, os.path.abspath(apk)],
+                                  check=True, capture_output=True, text=True, timeout=90).stdout
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ToolError(f'Android {tool} failed. Check the APK, JDK and --build-tools.') from exc
+
+    certs = run('apksigner', 'verify', '--print-certs')
+    signers = re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([a-f0-9]{64})$', certs, re.M)
+    if len(signers) != 1:
+        raise ToolError('Expected exactly one verified Android signing certificate')
+    badging = run('aapt2', 'dump', 'badging')
+    if not badging.startswith('package: '):
+        raise ToolError('Missing Android package identity')
+    return signers[0], dict(re.findall(r"(\w+)='([^']*)'", badging.splitlines()[0]))
+
+
+def cmd_verify_alpha_apk(args) -> int:
+    """Check the exact bytes to distribute before preparing a Dev-only import."""
+    record = _load_record(args.record)
+    if record.get('build_type') != 'alpha':
+        raise ToolError('Expected an Alpha build recorded for Dev')
+    if not re.fullmatch('[a-f0-9]{40}', args.git_commit) or record.get('git_commit') != args.git_commit:
+        raise ToolError('Expected the reviewed Git commit')
+    epoch = str(_epoch(record.get('epoch')))
+    if record.get('app_version') != f'APP-{epoch}':
+        raise ToolError('Release tag does not match the API epoch')
+    try:
+        with open(args.trust, encoding='utf-8') as fh:
+            trusted = json.load(fh)['apk_signer']
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ToolError('Could not read apk_signer from the local release trust file') from exc
+
+    signer, package = android_apk_identity(args.apk, args.build_tools)
+    if signer != trusted:
+        raise ToolError('APK certificate does not match the trusted release certificate')
+    if (package.get('name'), package.get('versionCode'), package.get('versionName')) != (
+            PACKAGE, epoch, _version(record.get('version'))):
+        raise ToolError('APK package, version or build number does not match the release')
+    entry = artifact_entry('apk', args.apk, epoch, None, [], 'alpha')
+    if entry['scan'] != 'pass' or entry['signer'] != signer:
+        raise ToolError('APK must pass the compiled Alpha target and signer checks')
+    if not isinstance(record.get('artifacts'), list) or [
+            a for a in record['artifacts'] if isinstance(a, dict) and a.get('kind') == 'apk'] != [entry]:
+        raise ToolError('APK bytes or metadata differ from the recorded artifact')
+    if args.out:
+        # Prepare an import only. This command never contacts a server.
+        row = {key: entry[key] for key in ('platform', 'publisher', 'signer', 'native_build')}
+        row.update(channel=record['channel'], version=record['version'], epoch=int(epoch))
+        with open(args.out, 'x', encoding='utf-8') as fh:
+            json.dump({'environment': 'dev', 'releases': [row]}, fh, indent=2)
+            fh.write('\n')
+    print(f"Verified Alpha APK {record['version']} ({epoch}), SHA-256 {entry['sha256']}")
+    return 0
+
+
 def cmd_manifest(args) -> int:
     manifest, pending, notes = build_manifest(args.records, args.environment, args.confirm)
     text = json.dumps(manifest, indent=2) + '\n'
@@ -1198,6 +1257,16 @@ def build_parser() -> argparse.ArgumentParser:
     rc.add_argument('--out', required=True)
     rc.set_defaults(handler=cmd_record)
 
+    va = sub.add_parser('verify-alpha-apk', help='verify a signed Alpha APK offline')
+    va.add_argument('--record', required=True)
+    va.add_argument('--apk', required=True)
+    va.add_argument('--trust', required=True, help='reviewed local release trust JSON')
+    va.add_argument('--git-commit', required=True, help='reviewed full Git commit')
+    sdk = os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT') or '/opt/homebrew/share/android-commandlinetools'
+    va.add_argument('--build-tools', default=os.path.join(sdk, 'build-tools', '36.0.0'))
+    va.add_argument('--out', help='new file for the private Dev registration manifest')
+    va.set_defaults(handler=cmd_verify_alpha_apk)
+
     mf = sub.add_parser('manifest', help='write the Server release import manifest')
     mf.add_argument('--environment', required=True, choices=['live', 'dev'])
     mf.add_argument('--confirm', action='append', metavar='KIND[=VALUE]',
@@ -1218,7 +1287,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         return args.handler(args)
-    except ToolError as exc:
+    except (OSError, ToolError) as exc:
         print(f'Error: {exc}', file=sys.stderr)
         return 2
 

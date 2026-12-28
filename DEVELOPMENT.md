@@ -1658,6 +1658,20 @@ server choices and hide the selector. Developer Mode cannot change the server.
 Run `tool/test_build_upgrade.sh` for the simulated persistent phone replay
 across Stable, Alpha and Beta. Each step starts a new Flutter test process.
 
+Alpha checks `https://dev.meshmapper.net/alpha/latest.json` on startup, resume,
+connection and return to online mode, at most once every five minutes. The
+request runs in the background without credentials. Omit unpublished platforms.
+Each published `android` or `ios` entry contains only `version` (such as
+`1.6.0`), `build_epoch` (integer seconds) and `url`. A newer epoch offers
+**Update ↑** in the existing Dev banner, even for the same version. A failed
+check leaves mapping available.
+
+Only Dev can require an update by refusing a build. The app checks again for
+a compatible download and keeps saved drives for retry after updating. Both
+paths accept only the permanent Dev Alpha APK or the dedicated Alpha TestFlight
+invitation. With no usable link, the refusal stays visible without a download
+button. Publishing a build leaves the minimum unchanged.
+
 Internal builds start on Live. Developer Mode allows selecting the Dev server
 without entering a key. Startup first resolves the previous effective selection
 from the existing flags and old Dev key, then durably writes a versioned

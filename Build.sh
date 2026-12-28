@@ -46,11 +46,13 @@ if [ "${1:-}" = "--register-only" ]; then
 fi
 
 usage() {
-    echo "Usage: ./Build.sh [--type dev|alpha|beta|prod|stable] [--version X.Y.Z] [--dry-run]"
+    echo "Usage: ./Build.sh [--type dev|alpha|beta|prod|stable] [--version X.Y.Z] [--apk-only] [--dry-run]"
     echo "       ./Build.sh --register-only RECORD"
+    echo "--apk-only requires --type alpha and skips automatic registration."
     echo "Alpha uses Dev only. Beta and Stable use Live only. Dev is for internal testing."
 }
 
+APK_ONLY=0
 CLI_TYPE=""
 CLI_VERSION=""
 DRY_RUN=0
@@ -60,6 +62,7 @@ while [ $# -gt 0 ]; do
             if [ "$#" -lt 2 ] || [ -z "$2" ]; then echo "Missing value for $1" >&2; exit 2; fi
             if [ "$1" = "--type" ]; then CLI_TYPE="$2"; else CLI_VERSION="$2"; fi
             shift 2 ;;
+        --apk-only) APK_ONLY=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *)
@@ -74,6 +77,10 @@ case "$CLI_TYPE" in
     dev|alpha|beta|prod|"") ;;
     *) echo "Error: --type must be dev, alpha, beta, prod or stable"; exit 1 ;;
 esac
+if [ "$APK_ONLY" = 1 ] && [ "$CLI_TYPE" != alpha ]; then
+    echo "Error: --apk-only requires --type alpha"
+    exit 1
+fi
 if [ "$DRY_RUN" = "1" ] && { [ -z "$CLI_TYPE" ] || [ -z "$CLI_VERSION" ]; }; then
     echo "Error: --dry-run requires --type and --version"
     exit 1
@@ -256,6 +263,13 @@ print_target() {
     echo "Release type: $RELEASE_TYPE"
     echo "Audience: $AUDIENCE"
     echo "Registration targets: $RECORD_ENV"
+    if [ "$RELEASE_TYPE" = alpha ]; then
+        echo "Android destination: https://dev.meshmapper.net/alpha/latest.apk"
+        echo "Mapping goes to Dev only and will not update Live."
+    fi
+    if [ "$APK_ONLY" = 1 ]; then
+        echo "Local verification only. Register on Dev separately before distribution."
+    fi
 }
 
 # Output directories
@@ -276,10 +290,12 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 CHECK=(python3 tool/check_app_artifacts.py)
 
-# An official iOS build without production App Attest would offer account
-# approval to every user, so refuse before building anything
-"${CHECK[@]}" project ios/Runner.xcodeproj/project.pbxproj
-IOS_TEAM="$(sed -n 's/^[[:space:]]*MESHMAPPER_DEVELOPMENT_TEAM = \([A-Z0-9]\{10\}\);/\1/p' ios/Runner.xcodeproj/project.pbxproj | head -1)"
+if [ "$APK_ONLY" = 0 ]; then
+    # An official iOS build without production App Attest would offer account
+    # approval to every user, so refuse before building anything
+    "${CHECK[@]}" project ios/Runner.xcodeproj/project.pbxproj
+    IOS_TEAM="$(sed -n 's/^[[:space:]]*MESHMAPPER_DEVELOPMENT_TEAM = \([A-Z0-9]\{10\}\);/\1/p' ios/Runner.xcodeproj/project.pbxproj | head -1)"
+fi
 
 # The Flutter SDK on PATH builds everything, and regenerates code with it too
 FLUTTER_BIN="$(command -v flutter || true)"
@@ -303,7 +319,7 @@ if [ "$DRY_RUN" = "1" ]; then
     echo "============================================"
     echo "DRY RUN - nothing will be built"
     print_target
-    if [ ! -x "$REGISTER_HOOK" ]; then echo "Registration skipped (no local hook)"; fi
+    if [ "$APK_ONLY" = 0 ] && [ ! -x "$REGISTER_HOOK" ]; then echo "Registration skipped (no local hook)"; fi
     echo "Version: $APP_VERSION"
     echo "Build name: $VERSION_NUMBER"
     echo "Channel: $CHANNEL"
@@ -318,13 +334,17 @@ if [ "$DRY_RUN" = "1" ]; then
     echo ""
     echo "Would build:"
     echo "  flutter build apk ${BUILD_FLAGS[*]}"
-    echo "  flutter build appbundle ${BUILD_FLAGS[*]}"
-    echo "  flutter build ipa ${IPA_FLAGS[*]}"
+    if [ "$APK_ONLY" = 0 ]; then
+        echo "  flutter build appbundle ${BUILD_FLAGS[*]}"
+        echo "  flutter build ipa ${IPA_FLAGS[*]}"
+    fi
     echo ""
     echo "Would produce, scan and record:"
     echo "  APK: $ANDROID_DIR/MeshMapper-$FILE_TAG.apk"
-    echo "  AAB: $ANDROID_DIR/MeshMapper-$FILE_TAG.aab"
-    echo "  IPA: $IOS_DIR/MeshMapper-$FILE_TAG.ipa"
+    if [ "$APK_ONLY" = 0 ]; then
+        echo "  AAB: $ANDROID_DIR/MeshMapper-$FILE_TAG.aab"
+        echo "  IPA: $IOS_DIR/MeshMapper-$FILE_TAG.ipa"
+    fi
     echo "  Release record: $RECORD_PATH"
     echo ""
     echo ".build_version and .last_build not modified"
@@ -352,7 +372,9 @@ fi
 
 # Regenerate generated code (Hive adapters). *.g.dart is gitignored, so a
 # stale local copy would otherwise ship and silently drop newer Hive fields.
-echo "[0/3] Regenerating generated code (build_runner)..."
+BUILD_COUNT=3
+if [ "$APK_ONLY" = 1 ]; then BUILD_COUNT=1; fi
+echo "[0/$BUILD_COUNT] Regenerating generated code (build_runner)..."
 LOCK_BEFORE="$(shasum pubspec.lock 2>/dev/null || true)"
 if ! flutter pub run build_runner build --delete-conflicting-outputs; then
     echo "Error: build_runner failed, not building"
@@ -370,7 +392,7 @@ echo ""
 
 # Ensure output directories exist
 mkdir -p "$ANDROID_DIR"
-mkdir -p "$IOS_DIR"
+if [ "$APK_ONLY" = 0 ]; then mkdir -p "$IOS_DIR"; fi
 mkdir -p "$RECORD_DIR"
 
 # Each artifact is scanned in the build output, before it is copied to the
@@ -387,7 +409,9 @@ IPA_PATH="$IOS_DIR/MeshMapper-$FILE_TAG.ipa"
 
 # Stage the entire set beside the release folders. Rebuilding the same
 # stable version must leave the old files intact if any build or scan fails.
-STAGE="$(mktemp -d "$RECORD_DIR/.build.XXXXXXXX")"
+STAGE_DIR="$RECORD_DIR"
+if [ "$APK_ONLY" = 1 ]; then STAGE_DIR="${TMPDIR:-$RECORD_DIR}"; fi
+STAGE="$(mktemp -d "$STAGE_DIR/.build.XXXXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 STAGED_APK="$STAGE/${APK_PATH##*/}"
 STAGED_AAB="$STAGE/${AAB_PATH##*/}"
@@ -395,29 +419,39 @@ STAGED_IPA="$STAGE/${IPA_PATH##*/}"
 STAGED_RECORD="$STAGE/${RECORD_PATH##*/}"
 
 # Build Android APK
-echo "[1/3] Building Android APK..."
+echo "[1/$BUILD_COUNT] Building Android APK..."
 flutter build apk "${BUILD_FLAGS[@]}"
 "${CHECK[@]}" scan --official build/app/outputs/flutter-apk/app-release.apk --build-type "$RELEASE_TYPE"
 cp build/app/outputs/flutter-apk/app-release.apk "$STAGED_APK"
 echo "✓ Built: MeshMapper-$FILE_TAG.apk"
 echo ""
 
-# Build Android AAB
-echo "[2/3] Building Android AAB..."
-flutter build appbundle "${BUILD_FLAGS[@]}"
-"${CHECK[@]}" scan --official build/app/outputs/bundle/release/app-release.aab --build-type "$RELEASE_TYPE"
-cp build/app/outputs/bundle/release/app-release.aab "$STAGED_AAB"
-echo "✓ Built: MeshMapper-$FILE_TAG.aab"
-echo ""
+if [ "$APK_ONLY" = 0 ]; then
+    # Build Android AAB
+    echo "[2/3] Building Android AAB..."
+    flutter build appbundle "${BUILD_FLAGS[@]}"
+    "${CHECK[@]}" scan --official build/app/outputs/bundle/release/app-release.aab --build-type "$RELEASE_TYPE"
+    cp build/app/outputs/bundle/release/app-release.aab "$STAGED_AAB"
+    echo "✓ Built: MeshMapper-$FILE_TAG.aab"
+    echo ""
 
-# Build iOS IPA
-echo "[3/3] Building iOS IPA..."
-(cd ios && pod install)
-flutter build ipa "${IPA_FLAGS[@]}"
-"${CHECK[@]}" scan --official build/ios/ipa/mesh_mapper.ipa --build-type "$RELEASE_TYPE"
-cp build/ios/ipa/mesh_mapper.ipa "$STAGED_IPA"
-echo "✓ Built: MeshMapper-$FILE_TAG.ipa"
-echo ""
+    # Build iOS IPA
+    echo "[3/3] Building iOS IPA..."
+    (cd ios && pod install)
+    flutter build ipa "${IPA_FLAGS[@]}"
+    "${CHECK[@]}" scan --official build/ios/ipa/mesh_mapper.ipa --build-type "$RELEASE_TYPE"
+    cp build/ios/ipa/mesh_mapper.ipa "$STAGED_IPA"
+    echo "✓ Built: MeshMapper-$FILE_TAG.ipa"
+    echo ""
+
+    PLATFORM_ARGS=(--ios-team "$IOS_TEAM" --aab "$STAGED_AAB" --ipa "$STAGED_IPA")
+    ARCHIVE_PATH="$(pwd)/build/ios/archive/Runner.xcarchive"
+else
+    PLATFORM_ARGS=()
+    AAB_PATH=""
+    IPA_PATH=""
+    ARCHIVE_PATH=""
+fi
 
 # Release record: what was built, from this build step. The APK names its own
 # signer; the Play delivery signer and the store registration of the IPA are
@@ -425,14 +459,20 @@ echo ""
 # "Release records").
 "${CHECK[@]}" record --channel "$CHANNEL" --version "$VERSION_NUMBER" --epoch "$EPOCH" \
     --environment "$RECORD_ENV" --build-type "$RELEASE_TYPE" \
-    --native-build "$NATIVE_BUILD" --ios-team "$IOS_TEAM" \
+    --native-build "$NATIVE_BUILD" \
     --git-commit "$(git rev-parse HEAD 2>/dev/null || echo unknown)" \
     ${MESHMAPPER_SCAN_SECRETS_FILE:+--secrets-file "$MESHMAPPER_SCAN_SECRETS_FILE"} \
-    --apk "$STAGED_APK" --aab "$STAGED_AAB" --ipa "$STAGED_IPA" --out "$STAGED_RECORD"
+    --apk "$STAGED_APK" "${PLATFORM_ARGS[@]}" --out "$STAGED_RECORD"
 
+if [ "$RELEASE_TYPE" = alpha ]; then
+    "${CHECK[@]}" verify-alpha-apk --record "$STAGED_RECORD" --apk "$STAGED_APK" \
+        --trust "$HOME/.config/meshmapper/trust.json" --git-commit "$(git rev-parse HEAD)"
+fi
 mv -f "$STAGED_APK" "$APK_PATH"
-mv -f "$STAGED_AAB" "$AAB_PATH"
-mv -f "$STAGED_IPA" "$IPA_PATH"
+if [ "$APK_ONLY" = 0 ]; then
+    mv -f "$STAGED_AAB" "$AAB_PATH"
+    mv -f "$STAGED_IPA" "$IPA_PATH"
+fi
 mv -f "$STAGED_RECORD" "$RECORD_PATH"
 echo ""
 
@@ -444,8 +484,10 @@ echo "Build number: $NATIVE_BUILD"
 echo ""
 echo "Outputs:"
 echo "  APK: $APK_PATH"
-echo "  AAB: $AAB_PATH"
-echo "  IPA: $IPA_PATH"
+if [ "$APK_ONLY" = 0 ]; then
+    echo "  AAB: $AAB_PATH"
+    echo "  IPA: $IPA_PATH"
+fi
 echo "  Release record: $RECORD_PATH"
 echo "============================================"
 
@@ -464,14 +506,16 @@ LAST_BUILD_FILE="$SCRIPT_DIR/.last_build"
     echo "AAB_PATH=$AAB_PATH"
     echo "IPA_PATH=$IPA_PATH"
     echo "RELEASE_RECORD=$RECORD_PATH"
-    echo "ARCHIVE_PATH=$(pwd)/build/ios/archive/Runner.xcarchive"
+    echo "ARCHIVE_PATH=$ARCHIVE_PATH"
     echo "GIT_COMMIT=$(git rev-parse HEAD 2>/dev/null || echo unknown)"
     echo "BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$LAST_BUILD_FILE"
 # Only a completed release advances the default and minimum for the next run.
-echo "$VERSION_NUMBER" > "$VERSION_FILE"
+if [ "$APK_ONLY" = 0 ]; then echo "$VERSION_NUMBER" > "$VERSION_FILE"; fi
 
-if [ -e "$REGISTER_HOOK" ] || [ -L "$REGISTER_HOOK" ]; then
+if [ "$APK_ONLY" = 1 ]; then
+    echo "APK verified locally. Use verify-alpha-apk --out to prepare the Dev registration."
+elif [ -e "$REGISTER_HOOK" ] || [ -L "$REGISTER_HOOK" ]; then
     register_release "$RECORD_PATH"
 else
     echo "Registration skipped (no local hook)."

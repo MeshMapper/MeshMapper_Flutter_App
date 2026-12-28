@@ -4,6 +4,27 @@ import 'package:mesh_mapper/utils/store_links.dart';
 import 'package:mesh_mapper/widgets/update_required_panel.dart';
 
 void main() {
+  testWidgets('a missing Alpha download leaves only Back', (tester) async {
+    var back = false;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: UpdateRequiredPanel(
+          requirement: const AppUpdateRequirement(
+            errorMessage: 'out of date',
+            versionLine: 'Your build: 1798000000 · Needed: 1798000001',
+            link: null,
+          ),
+          onUpdate: (_) => fail('No alternative download'),
+          onBack: () => back = true,
+        ),
+      ),
+    ));
+    expect(find.textContaining('Alpha download is unavailable'), findsOneWidget);
+    expect(find.byIcon(Icons.open_in_new), findsNothing);
+    await tester.tap(find.text('Back'));
+    expect(back, isTrue);
+  });
+
   testWidgets('shows the versions and opens the Play link', (tester) async {
     // The installer source the provider would have read on a Play install.
     final link =

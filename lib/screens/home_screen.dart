@@ -1,12 +1,14 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../debug/store_capture.dart';
 import '../models/connection_state.dart';
 import '../providers/app_state_provider.dart';
 import '../utils/distance_formatter.dart';
 import '../utils/ping_colors.dart';
+import '../widgets/app_toast.dart';
 import '../widgets/connection_panel.dart';
 import '../widgets/map_widget.dart';
 import '../widgets/ping_controls.dart';
@@ -508,7 +510,26 @@ class _HomeScreenState extends State<HomeScreen> {
             // Always a child here (never inserted or removed), so the map
             // below keeps its place in the tree when the server changes.
             if (appState.devServerActive)
-              DevServerBanner(serverName: appState.serverName)
+              DevServerBanner(
+                serverName: appState.serverName,
+                onUpdate: appState.alphaUpdate == null
+                    ? null
+                    : () async {
+                        final link = appState.alphaUpdate;
+                        if (link == null) return;
+                        try {
+                          if (await launchUrl(link.uri,
+                              mode: LaunchMode.externalApplication)) {
+                            return;
+                          }
+                        } on Exception {
+                          // Keep the drive running if the browser is unavailable.
+                        }
+                        if (mounted) {
+                          AppToast.error(context, 'Could not open the Alpha download.');
+                        }
+                      },
+              )
             else
               const SizedBox.shrink(),
             Expanded(
