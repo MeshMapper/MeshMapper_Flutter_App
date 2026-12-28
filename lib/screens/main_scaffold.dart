@@ -687,7 +687,9 @@ class _MainScaffoldState extends State<MainScaffold> {
             ),
             const SizedBox(height: 20),
             Text(
-              enabling
+              ServerConfig.isAlpha
+                  ? (enabling ? 'Changing radio name…' : 'Restoring radio name…')
+                  : enabling
                   ? 'Enabling Anonymous Mode...'
                   : 'Disabling Anonymous Mode...',
               textAlign: TextAlign.center,

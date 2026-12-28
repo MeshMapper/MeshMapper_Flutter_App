@@ -95,6 +95,16 @@ class _Drive extends ChangeNotifier implements AppStateProvider {
   PingValidation get manualPingValidation => PingValidation.valid;
   @override
   PingValidation get autoModeValidation => PingValidation.valid;
+  @override
+  String? get devicePublicKey => null;
+  @override
+  String? get displayDeviceName => 'T-Deck';
+  @override
+  void updatePreferences(UserPreferences value) {
+    preferences = value;
+    notifyListeners();
+  }
+
   int manualSends = 0;
   @override
   Future<bool> sendPing({bool Function()? shouldAbortBeforeTransmit}) async {
@@ -291,6 +301,41 @@ void main() {
       }
     });
 
+    testWidgets('first antenna selection never starts a drive', (tester) async {
+      final drive = _Drive();
+      for (final compact in [false, true]) {
+        await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+            value: drive,
+            child: MaterialApp(
+                home: Scaffold(body: WardrivingPanel(compact: compact)))));
+        await tester.pumpAndSettle();
+        expect(find.text('Start Wardriving'), findsNothing);
+        await tester.tap(find.text('Set antenna position'));
+        await tester.pumpAndSettle();
+        expect(find.text('Where’s the antenna?'), findsOneWidget);
+        await tester.tap(compact ? find.text('Enclosed') : find.byType(CloseButton));
+        await tester.pumpAndSettle();
+        expect(drive.preferences.externalAntennaSet, compact);
+        expect(drive.autoPingEnabled, isFalse);
+      }
+      expect(find.text('Start Wardriving'), findsOneWidget);
+    });
+
+    testWidgets('Trace preserves disabled Start and separate Stop Trace', (tester) async {
+      final drive = _Drive()
+        ..isTargetedModeRunning = true
+        ..autoPingEnabled = true;
+      await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+          value: drive,
+          child: const MaterialApp(home: Scaffold(body: WardrivingPanel()))));
+      await tester.pumpAndSettle();
+      expect(find.text('Trace in progress'), findsOneWidget);
+      expect(find.text('Stop Trace'), findsOneWidget);
+      expect(find.byIcon(Icons.send), findsNothing);
+      await tester.tap(find.text('Start Wardriving'));
+      expect(drive.autoPingEnabled, isTrue);
+    });
+
     testWidgets('saved flood preference stays quiet when disconnected',
         (tester) async {
       final drive = _Drive()
@@ -355,7 +400,8 @@ void main() {
 
     testWidgets('scope changes remove Send Ping and block stale sends',
         (tester) async {
-      final drive = _Drive();
+      final drive = _Drive()
+        ..preferences = const UserPreferences(externalAntennaSet: true);
       await drive.setScopedFloods(true, scope: 'east');
       Future<void> show(Widget widget) async {
         await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
@@ -366,6 +412,9 @@ void main() {
       }
 
       final expanded = WardrivingPanel(onToggleSize: () {});
+      await show(const CompactPingControls());
+      expect(find.text('Scoped floods · #east'), findsOneWidget);
+      expect(find.text('Start Wardriving'), findsOneWidget);
       await show(expanded);
       expect(find.text('Scoped floods · #east'), findsOneWidget);
       await tester.tap(find.text('Send Ping'));
@@ -437,6 +486,10 @@ void main() {
           of: find.byTooltip('Ready in 10s'),
           matching: find.byType(OutlinedButton));
       expect(tester.widget<OutlinedButton>(cooling).onPressed, isNull);
+      expect(find.bySemanticsLabel('Send Ping'), findsOneWidget);
+      final ring = tester.widget<CircularProgressIndicator>(
+          find.byType(CircularProgressIndicator));
+      expect(ring.value, closeTo(1 / 3, .001));
       expect(find.text('Scoped floods · #east'), findsOneWidget);
       await tester.tap(cooling);
       expect(drive.manualSends, 1);

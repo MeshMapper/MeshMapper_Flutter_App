@@ -12,9 +12,11 @@ import '../../services/server_config.dart';
 import '../../utils/coverage_tile_palette.dart';
 import '../../utils/gps_marker_colors.dart';
 import '../../utils/ping_colors.dart';
+import '../../utils/ping_symbol.dart';
 import '../../utils/repeater_marker_style.dart';
+import '../../widgets/gps_info_chip.dart';
 import '../../widgets/map_widget.dart'
-    show CoverageMarkerPainter, MapRepeaterChip, gpsMarkerPainters;
+    show MapRepeaterChip, gpsMarkerPainters;
 import '../offline_maps_screen.dart';
 import 'repeater_nicknames_page.dart';
 import 'settings_section_card.dart';
@@ -223,14 +225,16 @@ class MapSettingsPage extends StatelessWidget {
         if (kIsWeb)
           const DownloadedTilesSwitch()
         else
-          Selector<OfflineMapService, int>(
-            selector: (_, service) => service.regions.length,
+          Selector<OfflineMapService, int?>(
+            selector: (_, service) =>
+                service.initialized ? service.regions.length : null,
             builder: (_, areas, __) => _MapLink(
               Icons.download_for_offline,
               'Offline Maps',
               !prefs.mapTilesEnabled
                   ? 'Offline tiles only'
                   : switch (areas) {
+                      null => 'Manage saved areas',
                       0 => 'No saved areas',
                       1 => '1 saved area',
                       _ => '$areas saved areas',
@@ -598,10 +602,15 @@ class MapSettingsPage extends StatelessWidget {
   /// (Simplified = 300 m, Detailed = 100 m + blob, applied server-side).
   void _showCoverageGridSelector(
       BuildContext context, AppStateProvider appState) {
-    final options = [
-      (300, 'Simplified', 'Merged cells, grouped repeaters'),
-      (100, 'Detailed', 'More detailed cells, non grouped repeaters'),
-    ];
+    final options = ServerConfig.isAlpha
+        ? [
+            (300, 'Simplified', '300 m cells, grouped repeaters'),
+            (100, 'Detailed', '100 m cells, individual repeaters'),
+          ]
+        : [
+            (300, 'Simplified', 'Merged cells, grouped repeaters'),
+            (100, 'Detailed', 'More detailed cells, non grouped repeaters'),
+          ];
     showModalBottomSheet(
       context: context,
       shape: const RoundedRectangleBorder(

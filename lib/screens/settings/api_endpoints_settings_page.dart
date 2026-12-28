@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/app_state_provider.dart';
+import '../../services/server_config.dart';
 import '../../utils/debug_logger_io.dart';
 import '../../widgets/app_toast.dart';
 import 'settings_section_card.dart';
@@ -98,11 +99,18 @@ class ApiEndpointsSettingsPage extends StatelessWidget {
               ),
               SwitchListTile(
                 secondary: const SizedBox(width: 24),
-                title: const Text('Include Contact Key'),
-                subtitle:
-                    const Text('Share device public key prefix with endpoint'),
-                value: prefs.customApiIncludeContact,
-                onChanged: isAutoMode
+                title: const Text(ServerConfig.isAlpha
+                    ? 'Include Radio ID'
+                    : 'Include Contact Key'),
+                subtitle: const Text(ServerConfig.isAlpha
+                    ? 'Share the first 8 characters of the recording radio’s public key.'
+                    : 'Share device public key prefix with endpoint'),
+                value: prefs.customApiIncludeContact &&
+                    (!ServerConfig.isAlpha ||
+                        (prefs.customApiUrl ?? '').isNotEmpty),
+                onChanged: isAutoMode ||
+                        (ServerConfig.isAlpha &&
+                            (prefs.customApiUrl ?? '').isEmpty)
                     ? null
                     : (value) {
                         appState.updatePreferences(
@@ -233,7 +241,13 @@ class ApiEndpointsSettingsPage extends StatelessWidget {
                 }
                 Navigator.pop(context);
                 appState.updatePreferences(
-                  appState.preferences.copyWith(customApiUrl: url),
+                  appState.preferences.copyWith(
+                    customApiUrl: url,
+                    customApiIncludeContact: ServerConfig.isAlpha &&
+                            url != appState.preferences.customApiUrl
+                        ? false
+                        : null,
+                  ),
                 );
               },
               child: const Text('Save'),
@@ -334,6 +348,10 @@ class ApiEndpointsSettingsPage extends StatelessWidget {
       appState.updatePreferences(
         appState.preferences.copyWith(
           customApiUrl: fullUrl,
+          customApiIncludeContact: ServerConfig.isAlpha &&
+                  fullUrl != appState.preferences.customApiUrl
+              ? false
+              : null,
           customApiKey: key,
         ),
       );

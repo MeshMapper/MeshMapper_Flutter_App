@@ -28,6 +28,7 @@ import '../widgets/offline_mode_toggle.dart';
 import '../widgets/regional_config_card.dart';
 import '../widgets/update_required_panel.dart';
 import 'onboarding/onboarding_prompt_gate.dart';
+import 'settings/connection_antenna.dart';
 
 /// BLE device selection and connection screen
 class ConnectionScreen extends StatefulWidget {
@@ -420,12 +421,17 @@ class _ConnectionScreenState extends State<ConnectionScreen>
             children: [
               Icon(icon, size: 18, color: effectiveColor),
               const SizedBox(width: 8),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: effectiveColor,
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: effectiveColor,
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -786,9 +792,36 @@ class _ConnectionScreenState extends State<ConnectionScreen>
               ],
             ),
 
-            // Power level row
-            const SizedBox(height: 4),
-            _buildPowerRow(context, appState, isPowerSet, isAutoMode, prefs),
+            if (ServerConfig.isAlpha) ...[
+              const Divider(),
+              ConnectionAntennaRow(app: appState),
+              const Divider(height: 1, indent: 40),
+              ListTile(
+                enabled: !isAutoMode,
+                contentPadding: EdgeInsets.zero,
+                minLeadingWidth: 24,
+                leading: const Icon(Icons.bolt),
+                title: const Text('Reported power'),
+                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Text(isPowerSet ? prefs.powerLevelDisplay : 'Set power'),
+                  if (prefs.autoPowerSet)
+                    Text(' Auto',
+                        style: TextStyle(
+                            color: Theme.of(context).colorScheme.primary,
+                            fontWeight: FontWeight.bold))
+                  else if (prefs.powerLevelSet && appState.deviceModel != null)
+                    const Text(' Override'),
+                  if (!isAutoMode) const Icon(Icons.chevron_right, size: 18),
+                ]),
+                onTap: isAutoMode
+                    ? null
+                    : () => _showPowerLevelSelector(context, appState),
+              ),
+              const Divider(height: 1),
+            ] else ...[
+              const SizedBox(height: 4),
+              _buildPowerRow(context, appState, isPowerSet, isAutoMode, prefs),
+            ],
 
             // Radio config row (freq/bandwidth/SF/CR), under Power Level
             if (appState.radioConfigDisplay != null) ...[
@@ -817,13 +850,22 @@ class _ConnectionScreenState extends State<ConnectionScreen>
       ),
     );
 
-    // Compact channels card
+    // Use the same scoped-flood policy as Advanced. The companion's default
+    // scope is unrelated to the names permitted for wardriving.
+    final member = ServerConfig.isAlpha ? appState.floodMember : null;
+    final canChoose = member != null && appState.canChooseFloodScope;
     final channelsCard = RegionalConfigCard(
       zoneName: appState.offlineMode ? null : appState.zoneName,
       zoneCode: appState.offlineMode ? null : appState.zoneCode,
       groupCode: appState.offlineMode ? null : appState.zoneGroupCode,
       channels: appState.offlineMode ? [] : appState.regionalChannels,
-      scope: appState.offlineMode ? null : appState.scope,
+      scope: appState.offlineMode
+          ? null
+          : ServerConfig.isAlpha
+              ? appState.regionalFloodScope
+              : appState.scope,
+      canChooseScope: canChoose,
+      personalScope: canChoose ? prefs.personalFloodScopes[member] : null,
       isOfflineMode: appState.offlineMode,
       compact: true,
     );
@@ -1389,11 +1431,18 @@ class _ConnectionScreenState extends State<ConnectionScreen>
       context: context,
       builder: (context) => AlertDialog(
         scrollable: true,
-        title: const Text('Select Power Level'),
+        title: const Text(
+            ServerConfig.isAlpha ? 'Reported power' : 'Select Power Level'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (ServerConfig.isAlpha)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 12),
+                child: Text(
+                    'This value goes into your mapping data. Your radio’s output stays the same.'),
+              ),
             // Auto-detection / override info banner
             if (deviceModel != null)
               Container(
@@ -1461,27 +1510,30 @@ class _ConnectionScreenState extends State<ConnectionScreen>
             ),
 
             // Info note
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: Colors.blue.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Icon(Icons.info_outline, size: 16, color: Colors.blue),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'This setting is used for reporting your radio\'s power level in wardriving data. It does not change your radio\'s actual output.',
-                      style: TextStyle(fontSize: 11, color: Colors.blue[800]),
+            if (!ServerConfig.isAlpha) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: Colors.blue.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.info_outline,
+                        size: 16, color: Colors.blue),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'This setting is used for reporting your radio\'s power level in wardriving data. It does not change your radio\'s actual output.',
+                        style: TextStyle(fontSize: 11, color: Colors.blue[800]),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
+            ],
           ],
         ),
         actions: [
@@ -1816,19 +1868,25 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      'This region has grown large enough that flood traffic '
-                      'started hurting the mesh, so the regional mesh chose '
-                      'to turn it off for your radio\'s settings (frequency, '
-                      'bandwidth and spreading factor). Manual pings, '
-                      'Active and Hybrid are unavailable on these settings.',
+                      ServerConfig.isAlpha
+                          ? 'Your region has disabled floods for this radio preset. '
+                              'Scoped floods and manual flood pings are unavailable.'
+                          : 'This region has grown large enough that flood traffic '
+                              'started hurting the mesh, so the regional mesh chose '
+                              'to turn it off for your radio\'s settings (frequency, '
+                              'bandwidth and spreading factor). Manual pings, '
+                              'Active and Hybrid are unavailable on these settings.',
                       style: bodyStyle,
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      'Discovery Mode (discovery requests and RX listening) and '
-                      'Trace Mode still work, and they map a mesh this size '
-                      'well. The app keeps logging everything your radio '
-                      'hears.',
+                      ServerConfig.isAlpha
+                          ? 'Start Wardriving to listen and check nearby repeaters. '
+                              'You can also use Trace Mode.'
+                          : 'Discovery Mode (discovery requests and RX listening) and '
+                              'Trace Mode still work, and they map a mesh this size '
+                              'well. The app keeps logging everything your radio '
+                              'hears.',
                       style: bodyStyle,
                     ),
                     const SizedBox(height: 12),

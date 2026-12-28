@@ -1,5 +1,13 @@
 part of 'map_settings_page.dart';
 
+Widget _sampleGpsMarker(String shape, String color) => CustomPaint(
+      // Map bitmaps are immutable. Recreate on colour changes too.
+      key: ValueKey((shape, color)),
+      size: const Size.square(32),
+      painter: (gpsMarkerPainters[shape] ??
+          gpsMarkerPainters['arrow']!)(GpsMarkerColors.forStyle(shape, color)),
+    );
+
 // A fixed, local neighbourhood. No tile requests, GPS access or live map state.
 class _MapSample extends StatelessWidget {
   const _MapSample({
@@ -44,22 +52,17 @@ class _MapSample extends StatelessWidget {
                   showPings && prefs.showRepeaterCoverageLines),
             ),
             if (showPings)
-              for (final (offset, color) in [
-                (const Offset(-98, 36), colors.rx),
-                (const Offset(-36, 14), colors.discSuccess),
-                (const Offset(32, -9), colors.txSuccess),
-                (const Offset(95, -31), colors.txFail),
+              for (final (offset, symbol) in const [
+                (Offset(-120, 45), PingSymbol.noReply),
+                (Offset(-72, 28), PingSymbol.flood),
+                (Offset(-24, 10), PingSymbol.received),
+                (Offset(24, -7), PingSymbol.trace),
+                (Offset(72, -24), PingSymbol.discovery),
+                (Offset(119, -42), PingSymbol.skipped),
               ])
                 Center(
-                  child: Transform.translate(
-                    offset: offset,
-                    child: CustomPaint(
-                      size: const Size.square(40),
-                      painter: CoverageMarkerPainter(
-                          style: prefs.markerStyle, color: color),
-                    ),
-                  ),
-                ),
+                    child: Transform.translate(
+                        offset: offset, child: symbol.sample)),
             Align(
               alignment:
                   topHeard ? const Alignment(.85, -.68) : Alignment.center,
@@ -74,6 +77,12 @@ class _MapSample extends StatelessWidget {
                   offset: const Offset(76, 33),
                   child: chip('8BA7C4', colors.repeaterBackbone),
                 ),
+              ),
+            if (topHeard)
+              Align(
+                alignment: const Alignment(.65, .2),
+                child: _sampleGpsMarker(prefs.gpsMarkerStyle,
+                    GpsMarkerColors.normalize(prefs.gpsMarkerColor)),
               ),
             if (overlay != null) overlay!,
             const Positioned(
@@ -290,13 +299,13 @@ class _TopHeardSample extends StatelessWidget {
   final UserPreferences prefs;
   static const _rows = [
     ('3F921A', 'Cedar Hill', 9.5),
-    ('8BA7C4', 'Grove', 6.0),
-    ('16BC52', 'West End', 3.5),
-    ('15C830', 'Mill Rd', 2.0),
-    ('78C246', 'Lake Ave', 1.0),
-    ('912D6E', 'Eastbank', 0.5),
-    ('CE4721', 'Harbor', -1.0),
-    ('A804EF', 'Island', -2.0),
+    ('8BA7C4', 'Eastbank', 6.0),
+    ('16BC52', 'Grove St', 3.5),
+    ('15C830', 'Pine River', 1.0),
+    ('78C246', 'Mill Road', -1.5),
+    ('912D6E', 'West End', -4.0),
+    ('CE4721', 'Oak Ridge', -6.5),
+    ('A804EF', 'Lakeside', -9.0),
   ];
 
   @override
@@ -310,7 +319,7 @@ class _TopHeardSample extends StatelessWidget {
     );
     final rows = [
       ..._rows.take(prefs.topHeardRows),
-      ('BF2C08', 'Pine River', 4.0)
+      ('BF2C08', 'Park View', 4.0)
     ];
     return Padding(
       padding: const EdgeInsets.all(8),
@@ -318,50 +327,68 @@ class _TopHeardSample extends StatelessWidget {
         alignment: Alignment.topLeft,
         child: FittedBox(
           fit: BoxFit.scaleDown,
-          child: Container(
-            padding: EdgeInsets.symmetric(
-                horizontal: large ? 15 : 10, vertical: large ? 9 : 6),
-            decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: .7),
-                borderRadius: BorderRadius.circular(large ? 12 : 8)),
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Top Heard',
-                  style: TextStyle(
-                      color: Colors.white54,
-                      fontSize: large ? 14 : 9,
-                      fontWeight: FontWeight.w500,
-                      letterSpacing: .5)),
-              const SizedBox(height: 2),
-              Table(
-                defaultColumnWidth: const IntrinsicColumnWidth(),
-                defaultVerticalAlignment: TableCellVerticalAlignment.middle,
-                children: [
-                  for (final (id, name, snr) in rows)
-                    TableRow(children: [
-                      Padding(
-                        padding: EdgeInsets.only(right: large ? 6 : 4),
-                        child: Icon(Icons.circle,
-                            size: large ? 9 : 6,
-                            color: id == rows.last.$1
-                                ? PingColors.rx
-                                : PingColors.discSuccess),
-                      ),
-                      Padding(
-                        padding:
-                            EdgeInsets.symmetric(vertical: large ? 1.5 : 1),
-                        child: Text(prefs.topHeardShowNames ? name : id,
-                            style: text),
-                      ),
-                      SizedBox(width: large ? 12 : 8),
-                      Text(snr.toStringAsFixed(1),
-                          textAlign: TextAlign.right,
-                          style:
-                              text.copyWith(color: PingColors.snrColor(snr))),
-                    ]),
-                ],
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              GpsInfoChip(
+                readings: GpsChipReadings(
+                  hasGps: true,
+                  accuracy: 4,
+                  distanceFromLastPing: 122,
+                  altitude: 86,
+                  isImperial: prefs.isImperial,
+                ),
               ),
-            ]),
+              const SizedBox(height: 6),
+              Container(
+                padding: EdgeInsets.symmetric(
+                    horizontal: large ? 15 : 10, vertical: large ? 9 : 6),
+                decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: .7),
+                    borderRadius: BorderRadius.circular(large ? 12 : 8)),
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Top Heard',
+                          style: TextStyle(
+                              color: Colors.white54,
+                              fontSize: large ? 14 : 9,
+                              fontWeight: FontWeight.w500,
+                              letterSpacing: .5)),
+                      const SizedBox(height: 2),
+                      Table(
+                        defaultColumnWidth: const IntrinsicColumnWidth(),
+                        defaultVerticalAlignment:
+                            TableCellVerticalAlignment.middle,
+                        children: [
+                          for (final (id, name, snr) in rows)
+                            TableRow(children: [
+                              Padding(
+                                padding: EdgeInsets.only(right: large ? 6 : 4),
+                                child: Icon(Icons.circle,
+                                    size: large ? 9 : 6,
+                                    color: id == rows.last.$1
+                                        ? PingColors.rx
+                                        : PingColors.discSuccess),
+                              ),
+                              Padding(
+                                padding: EdgeInsets.symmetric(
+                                    vertical: large ? 1.5 : 1),
+                                child: Text(prefs.topHeardShowNames ? name : id,
+                                    style: text),
+                              ),
+                              SizedBox(width: large ? 12 : 8),
+                              Text(snr.toStringAsFixed(1),
+                                  textAlign: TextAlign.right,
+                                  style: text.copyWith(
+                                      color: PingColors.snrColor(snr))),
+                            ]),
+                        ],
+                      ),
+                    ]),
+              ),
+            ],
           ),
         ),
       ),

@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../models/repeater.dart';
 import '../providers/app_state_provider.dart';
+import '../screens/settings/connection_antenna.dart';
 import '../screens/settings/installation_status_page.dart';
 import '../screens/settings/wardriving_settings_page.dart';
 import '../services/ping_service.dart';
@@ -922,7 +923,7 @@ class _TargetedPingSectionState extends State<_TargetedPingSection> {
                 : colorScheme.onSurface,
           ),
           decoration: InputDecoration(
-            hintText: ServerConfig.isAlpha ? 'ID' :
+            hintText: ServerConfig.isAlpha ? 'Select' :
                 'e.g. ${maxLen == 2 ? '4E' : maxLen == 4 ? '4E7A' : maxLen == 8 ? '4E7A3B00' : '4E7A3B'}',
             hintStyle: TextStyle(
               fontSize: 12,
@@ -981,8 +982,11 @@ class _TargetedPingSectionState extends State<_TargetedPingSection> {
 
         if (ServerConfig.isAlpha) {
           final colors = _DriveColors(context);
-          final trace = widget.shortcuts && !_isStarting
-              ? 'Trace' : traceSectionLabel(status, rf, isStarting: _isStarting);
+          final trace = isTargetedRunning && !traceStopping
+              ? 'Stop Trace'
+              : widget.shortcuts && !_isStarting
+                  ? 'Trace'
+                  : traceSectionLabel(status, rf, isStarting: _isStarting);
           return Row(children: [
             if (!widget.shortcuts) ...[
               Expanded(flex: 10, child: Container(
@@ -1013,7 +1017,7 @@ class _TargetedPingSectionState extends State<_TargetedPingSection> {
               const SizedBox(width: 7),
             ],
             Expanded(flex: widget.shortcuts ? 9 : 11, child: _toolButton(
-              colors, Icons.route, trace,
+              colors, isTargetedRunning ? Icons.stop_circle : Icons.route, trace,
               isEnabled ? toggleTrace : null,
               accent: isTargetedRunning ? colors.green : colors.cyan,
             )),
@@ -2442,10 +2446,12 @@ class WardrivingPanel extends StatelessWidget {
             : app.sessionStatus.activity == SessionActivity.deferred
                 ? 'Auto Skip · Recently mapped'
                 : 'Direct checks';
-    final running = started || trace;
-    final enabled = !stopping && (running || canStart);
+    final running = started || (trace && compact);
+    final setup = !started && !trace && app.isConnected && !app.preferences.externalAntennaSet;
+    final enabled = !stopping && (running || (!trace && canStart));
     final accent = running ? colors.green : colors.purple;
-    final drive = OutlinedButton(
+    final detail = trace && !compact ? 'Trace in progress' : note;
+    final drive = setup ? _AntennaSetup(app, colors, compact) : OutlinedButton(
       style: colors.tile(accent: enabled ? accent : null, height: compact ? 46 : 52),
       onPressed: enabled ? () {
         HapticFeedback.lightImpact();
@@ -2454,15 +2460,18 @@ class WardrivingPanel extends StatelessWidget {
       child: FittedBox(
         fit: BoxFit.scaleDown,
         child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(running ? Icons.stop_circle : Icons.play_circle, size: compact ? 20 : 26),
+          if (running)
+            Icon(Icons.stop_circle, size: compact ? 20 : 26)
+          else
+            _RadioCar(enabled ? accent : colors.muted),
           SizedBox(width: compact ? 5 : 8),
           Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(stopping && running ? 'Stopping…'
-                : trace ? 'Stop Trace' : started ? (compact ? 'Stop' : 'Stop Wardriving') : 'Start Wardriving',
+                : trace && compact ? 'Stop Trace' : started ? (compact ? 'Stop' : 'Stop Wardriving') : 'Start Wardriving',
                 style: TextStyle(fontSize: compact ? 13 : scope == null ? 17 : 16,
                     color: enabled ? (compact && running ? accent : colors.text) : colors.muted)),
-            if (!compact && note != null)
-              Text(note, style: TextStyle(fontSize: scope == null ? 12 : 11,
+            if (detail != null && (!compact || (!running && scope != null)))
+              Text(detail, style: TextStyle(fontSize: scope == null ? 12 : 11,
                   fontWeight: FontWeight.w500, color: colors.secondary)),
           ]),
         ]),
@@ -2506,7 +2515,7 @@ class WardrivingPanel extends StatelessWidget {
           Expanded(flex: 9, child: drive),
           const SizedBox(width: 7),
           const Expanded(flex: 10, child: _TargetedPingSection(isAnyModeRunning: false, shortcuts: true)),
-        ] else if (!trace || compact) ...[
+        ] else ...[
           Expanded(flex: 5, child: drive),
           if (scope != null) ...[
             const SizedBox(width: 8),
@@ -2515,8 +2524,7 @@ class WardrivingPanel extends StatelessWidget {
             else
               Expanded(flex: 2, child: _ManualFloodButton(app)),
           ],
-        ] else
-          Expanded(child: Text('Trace Mode', style: TextStyle(color: colors.text, fontWeight: FontWeight.bold))),
+        ],
         if (onToggleSize != null) ...[
           if (!compact)
             iconAction('Wardriving settings', Icons.tune, () => openWardrivingSettings(context)),
@@ -2532,6 +2540,37 @@ class WardrivingPanel extends StatelessWidget {
         _TargetedPingSection(isAnyModeRunning: started),
       ],
     ]);
+  }
+}
+
+class _AntennaSetup extends StatelessWidget {
+  const _AntennaSetup(this.app, this.colors, this.compact);
+  final AppStateProvider app;
+  final _DriveColors colors;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final amber = colors.dark ? const Color(0xffffce75) : const Color(0xff925000);
+    return OutlinedButton(
+      onPressed: () => showAntennaPositionPicker(context, app),
+      style: colors.tile(accent: amber, height: compact ? 46 : 52),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          const Icon(Icons.settings_input_antenna, size: 22),
+          const SizedBox(width: 8),
+          Column(mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Set antenna position', style: TextStyle(fontSize: 16, color: colors.text)),
+            const Text('Required before wardriving',
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w500)),
+          ]),
+          const SizedBox(width: 8),
+          const Icon(Icons.chevron_right, size: 18),
+        ]),
+      ),
+    );
   }
 }
 
@@ -2635,6 +2674,7 @@ class _ManualFloodButton extends StatelessWidget {
     final colors = _DriveColors(context);
     return Tooltip(
       message: label,
+      excludeFromSemantics: compact,
       child: OutlinedButton(
         style: colors.tile(accent: ready ? colors.cyan : null, height: compact ? 46 : 52),
         onPressed: ready ? () {
@@ -2643,10 +2683,11 @@ class _ManualFloodButton extends StatelessWidget {
         } : null,
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Stack(alignment: Alignment.center, children: [
-            const Icon(Icons.send, size: 19),
+            Icon(Icons.send, size: 19, semanticLabel: compact ? 'Send Ping' : null),
             if (compact && cooldown > 0 && app.scopedFloodsActive)
               SizedBox.square(dimension: 32,
-                child: CircularProgressIndicator(value: 1 - cooldown / 15, strokeWidth: 2)),
+                child: CircularProgressIndicator(value: 1 - cooldown / 15,
+                    color: colors.cyan, backgroundColor: colors.outline, strokeWidth: 2)),
           ]),
           if (!compact)
             FittedBox(fit: BoxFit.scaleDown, child: Text(

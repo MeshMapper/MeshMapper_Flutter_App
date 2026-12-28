@@ -76,6 +76,12 @@ class _FakeAppState extends ChangeNotifier implements AppStateProvider {
   bool get floodDisabled => false;
   @override
   bool get txAllowed => true;
+  @override
+  bool get listeningOnly => false;
+  @override
+  bool get isTargetedModeRunning => autoMode == AutoMode.targeted;
+  @override
+  bool get scopedFloodsActive => !isTargetedModeRunning;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

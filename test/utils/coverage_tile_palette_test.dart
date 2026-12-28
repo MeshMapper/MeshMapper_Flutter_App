@@ -1,7 +1,14 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/utils/coverage_tile_palette.dart';
+import 'package:mesh_mapper/utils/ping_colors.dart';
 
 void main() {
+  test('Tritanopia legend distinguishes receive and uplink like the tiles', () {
+    const colors = ColorPalettes.tritanopia;
+    expect(colors.coverageRx.toARGB32(), 0xFF5E35B1);
+    expect(colors.coverageTx.toARGB32(), 0xFFCC79A7);
+  });
+
   group('CoverageTilePalette.colorsForStatus', () {
     test('none palette maps st to [fill, border]', () {
       expect(CoverageTilePalette.colorsForStatus('none', 1),

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/app_state_provider.dart';
+import '../services/server_config.dart';
 
 /// Shared offline mode toggle widget
 /// Compact button style — icon + label, tappable to toggle with confirmation
@@ -93,12 +94,19 @@ class OfflineModeToggle extends StatelessWidget {
         switchingToOffline ? 'Enable Offline Mode?' : 'Switch to Online Mode?';
     final icon = switchingToOffline ? Icons.cloud_off : Icons.cloud_done;
     final iconColor = switchingToOffline ? Colors.orange : Colors.green;
-    final description = switchingToOffline
-        ? 'Wardrive data will be saved locally on your device instead of uploading to MeshMapper.\n\n'
-            'This is useful when you have poor cell connectivity or the API is in maintenance.\n\n'
-            'You can upload saved data later from the Settings tab.'
-        : 'Wardrive data will be uploaded to MeshMapper immediately as you drive.\n\n'
-            'This requires an active internet connection.';
+    final description = ServerConfig.isAlpha
+        ? switchingToOffline
+            ? 'Save drives on this phone. Discovery and Trace can continue. '
+                'Scoped floods pause offline. Upload saved drives to Dev later '
+                'from Settings → Data → Offline Sessions.'
+            : 'New observations will upload to the development server. '
+                'Saved drives remain in Offline Sessions.'
+        : switchingToOffline
+            ? 'Wardrive data will be saved locally on your device instead of uploading to MeshMapper.\n\n'
+                'This is useful when you have poor cell connectivity or the API is in maintenance.\n\n'
+                'You can upload saved data later from the Settings tab.'
+            : 'Wardrive data will be uploaded to MeshMapper immediately as you drive.\n\n'
+                'This requires an active internet connection.';
     final confirmLabel = switchingToOffline ? goOfflineLabel : 'Go Online';
 
     return showDialog<bool>(
@@ -172,14 +180,17 @@ class OfflineModeToggle extends StatelessWidget {
                 color: color,
               ),
               const SizedBox(width: 8),
-              Text(
-                offlineMode ? 'Go Online' : goOfflineLabel,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: color,
-                ),
-              ),
+              Flexible(
+                  child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        offlineMode ? 'Go Online' : goOfflineLabel,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: color,
+                        ),
+                      ))),
             ],
           ),
         ),

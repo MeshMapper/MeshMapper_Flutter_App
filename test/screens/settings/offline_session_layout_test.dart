@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mesh_mapper/models/user_preferences.dart';
 import 'package:mesh_mapper/providers/app_state_provider.dart';
 import 'package:mesh_mapper/screens/settings/data_settings_page.dart';
 import 'package:mesh_mapper/services/offline_session_service.dart';
@@ -10,6 +11,8 @@ import 'package:provider/provider.dart';
 class _Sessions extends ChangeNotifier implements AppStateProvider {
   _Sessions(this.recording);
   final bool recording;
+  @override
+  UserPreferences get preferences => const UserPreferences();
   @override
   int get queueSize => 0;
   @override

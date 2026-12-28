@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../services/server_config.dart';
 import '../services/watch/watch_bridge_service.dart';
 
 /// On-device evidence for why the phone is or is not sending to Apple Watch.
@@ -65,7 +66,9 @@ class _WatchDiagnosticsScreenState extends State<WatchDiagnosticsScreen> {
     return Scaffold(
       appBar: AppBar(
         toolbarHeight: 40,
-        title: const Text('Watch Connectivity', style: TextStyle(fontSize: 18)),
+        title: const Text(
+            ServerConfig.isAlpha ? 'Apple Watch' : 'Watch Connectivity',
+            style: TextStyle(fontSize: 18)),
         actions: [
           TextButton.icon(
             onPressed: _refreshing ? null : _refresh,
@@ -90,53 +93,102 @@ class _WatchDiagnosticsScreenState extends State<WatchDiagnosticsScreen> {
                   : 'Failing ${failing.length == 1 ? 'condition' : 'conditions'}: '
                       '${failing.join(', ')}';
 
+          final details = <Widget>[
+            _buildSection(context, 'Native WCSession', [
+              _statusTile('supported', status.supported),
+              _statusTile('paired', status.paired),
+              _statusTile('installed', status.installed),
+              _statusTile('reachable', status.reachable),
+              _statusTile('activated', status.activated),
+            ]),
+            _buildSection(context, 'Dart Bridge', [
+              _statusTile('canSync', status.canSync),
+              ListTile(
+                leading: Icon(
+                  status.canSync ? Icons.check_circle : Icons.error_outline,
+                  color: status.canSync ? Colors.green : Colors.orange,
+                ),
+                title: const Text('Sync gate'),
+                subtitle: Text(gateDetail),
+              ),
+            ]),
+            _buildSection(context, 'Delivery History', [
+              ListTile(
+                leading: const Icon(Icons.send_outlined),
+                title: const Text('Last successful send'),
+                subtitle: Text(_timeSince(status.lastSuccessfulSendAt)),
+              ),
+              ListTile(
+                leading: const Icon(Icons.sync_alt),
+                title: const Text('Last availability change'),
+                subtitle: Text(_timeSince(status.lastAvailabilityChangedAt)),
+              ),
+              ListTile(
+                leading: const Icon(Icons.fact_check_outlined),
+                title: const Text('Last send outcome'),
+                subtitle: Text(switch (status.lastSendDelivered) {
+                  true => 'Delivered (delivered == true)',
+                  false => 'Refused (delivered != true)',
+                  null => 'No send attempted this run',
+                }),
+              ),
+            ]),
+          ];
           return ListView(
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
-            children: [
-              _buildSection(context, 'Native WCSession', [
-                _statusTile('supported', status.supported),
-                _statusTile('paired', status.paired),
-                _statusTile('installed', status.installed),
-                _statusTile('reachable', status.reachable),
-                _statusTile('activated', status.activated),
-              ]),
-              _buildSection(context, 'Dart Bridge', [
-                _statusTile('canSync', status.canSync),
-                ListTile(
-                  leading: Icon(
-                    status.canSync ? Icons.check_circle : Icons.error_outline,
-                    color: status.canSync ? Colors.green : Colors.orange,
-                  ),
-                  title: const Text('Sync gate'),
-                  subtitle: Text(gateDetail),
-                ),
-              ]),
-              _buildSection(context, 'Delivery History', [
-                ListTile(
-                  leading: const Icon(Icons.send_outlined),
-                  title: const Text('Last successful send'),
-                  subtitle: Text(_timeSince(status.lastSuccessfulSendAt)),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.sync_alt),
-                  title: const Text('Last availability change'),
-                  subtitle: Text(_timeSince(status.lastAvailabilityChangedAt)),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.fact_check_outlined),
-                  title: const Text('Last send outcome'),
-                  subtitle: Text(switch (status.lastSendDelivered) {
-                    true => 'Delivered (delivered == true)',
-                    false => 'Refused (delivered != true)',
-                    null => 'No send attempted this run',
-                  }),
-                ),
-              ]),
-            ],
+            children: ServerConfig.isAlpha
+                ? [
+                    _summary(context, status),
+                    ExpansionTile(
+                      title: const Text('Advanced Diagnostics'),
+                      children: details,
+                    ),
+                  ]
+                : details,
           );
         },
       ),
     );
+  }
+
+  Widget _summary(BuildContext context, WatchDiagnosticStatus status) {
+    final checking = !status.activated;
+    final sync = switch (status) {
+      _ when checking => 'Checking…',
+      _ when !status.paired => 'Not paired',
+      _ when !status.installed => 'App not installed',
+      _ when !status.canSync => 'Sync unavailable',
+      _ when status.lastSendDelivered == false => 'Send failed',
+      _ => 'Ready',
+    };
+    final sent = status.lastSuccessfulSendAt;
+    return _buildSection(context, 'Connection', [
+      ListTile(
+        title: const Text('Paired'),
+        subtitle: Text(checking
+            ? 'Checking…'
+            : status.paired
+                ? 'Yes'
+                : 'Pair your watch in the Watch app on your iPhone.'),
+      ),
+      ListTile(
+        title: const Text('App Installed'),
+        subtitle: Text(checking
+            ? 'Checking…'
+            : !status.paired
+                ? 'Pair a watch first.'
+                : status.installed
+                    ? 'Yes'
+                    : 'Install MeshMapper from the Watch app.'),
+      ),
+      ListTile(title: const Text('Sync Status'), subtitle: Text(sync)),
+      ListTile(
+        title: const Text('Last Successful Send'),
+        subtitle: Text(sent == null
+            ? 'None yet'
+            : '${_timeSince(sent)} · Accepted by this iPhone. The watch may update later.'),
+      ),
+    ]);
   }
 
   Widget _statusTile(String name, bool value) {

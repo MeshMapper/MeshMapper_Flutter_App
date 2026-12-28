@@ -7734,6 +7734,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
             final shouldUpdateSnr =
                 entry.snr != null && entry.snr! > existingPin.snr;
             if (shouldUpdateSnr) {
+              // A better SNR updates this batch's pin, not a new observation.
+              if (_hiddenMarkerTimes.contains(existingPin.timestamp)) {
+                _hiddenMarkerTimes.add(entry.timestamp);
+              }
               _rxPings[lastPinIndex] = RxPing(
                 latitude: existingPin.latitude, // KEEP batch start location
                 longitude: existingPin.longitude, // KEEP batch start location
@@ -10928,6 +10932,25 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     notifyListeners();
     return true;
+  }
+
+  // Keep observations available to logs, stats and History. Snapshot the
+  // timestamps already on the map, so late replies cannot restore cleared pins.
+  final _hiddenMarkerTimes = <DateTime>{};
+  int _markerClearRevision = 0;
+  int get markerClearRevision => _markerClearRevision;
+  bool isLiveMarkerHidden(DateTime time) => _hiddenMarkerTimes.contains(time);
+
+  void clearLivePingMarkers() {
+    _hiddenMarkerTimes
+      ..clear()
+      ..addAll(_txPings.map((p) => p.timestamp))
+      ..addAll(_rxPings.map((p) => p.timestamp))
+      ..addAll(_discLogEntries.map((p) => p.timestamp))
+      ..addAll(_traceLogEntries.map((p) => p.timestamp))
+      ..addAll(_deferredPingMarkers.map((p) => p.timestamp));
+    _markerClearRevision++;
+    _notifyMapNow();
   }
 
   /// Clear ping markers from map
@@ -15408,18 +15431,29 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// Delete all debug log files
-  ///
-  /// Disables logging if active, then deletes all log files.
-  Future<void> deleteAllDebugLogs() async {
-    debugLog('[DEBUG] Deleting all debug logs');
+  /// Preserve the saved choice when Alpha starts a fresh log after deletion.
+  Future<bool> deleteAllDebugLogs() async {
+    final restart = ServerConfig.isAlpha && DebugFileLogger.isEnabled;
+    var deleted = false;
     try {
       await DebugFileLogger.deleteAll();
-      await _refreshDebugLogFiles();
-      debugLog('[DEBUG] All debug logs deleted');
+      deleted = true;
     } catch (e) {
       debugError('[DEBUG] Failed to delete all debug logs: $e');
     }
+    if (restart) {
+      try {
+        await DebugFileLogger.enable();
+      } catch (e) {
+        debugError('[DEBUG] Could not restart logging: $e');
+      }
+    }
+    if (ServerConfig.isAlpha) {
+      _debugLogsEnabled = DebugFileLogger.isEnabled;
+      DebugLogger.setEnabled(_debugLogsEnabled);
+    }
+    await _refreshDebugLogFiles();
+    return deleted;
   }
 
   /// Share a debug log file

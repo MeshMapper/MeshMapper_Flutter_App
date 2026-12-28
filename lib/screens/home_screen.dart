@@ -14,6 +14,7 @@ import '../widgets/connection_panel.dart';
 import '../widgets/map_widget.dart';
 import '../widgets/ping_controls.dart';
 import '../widgets/status_bar.dart';
+import 'settings/connection_antenna.dart';
 import 'settings/server_settings_card.dart';
 
 /// Main wardrive interface
@@ -233,15 +234,11 @@ class _HomeScreenState extends State<HomeScreen> {
     final antenna = !prefs.externalAntennaSet
         ? 'Set antenna'
         : prefs.externalAntenna ? 'In the open' : 'Enclosed';
-    return PopupMenuButton<bool>(
-      tooltip: 'Antenna',
-      initialValue: prefs.externalAntennaSet ? prefs.externalAntenna : null,
-      onSelected: (value) => app.updatePreferences(app.preferences.copyWith(
-          externalAntenna: value, externalAntennaSet: true)),
-      itemBuilder: (_) => const [
-        PopupMenuItem(value: false, child: Text('Enclosed (internal)')),
-        PopupMenuItem(value: true, child: Text('In the open (external)')),
-      ],
+    final unset = app.isConnected && !prefs.externalAntennaSet;
+    final alert = Theme.of(context).brightness == Brightness.dark
+        ? const Color(0xffffce75) : const Color(0xff925000);
+    return InkWell(
+      onTap: app.isConnected ? () => showAntennaPositionPicker(context, app) : null,
       child: SizedBox(
         height: showTitle ? 48 : 32,
         child: FittedBox(
@@ -260,13 +257,24 @@ class _HomeScreenState extends State<HomeScreen> {
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 12)),
                 ),
-                const SizedBox(width: 6),
-                Container(width: 1, height: 12, color: Theme.of(context).dividerColor),
-                const SizedBox(width: 6),
-                const Icon(Icons.settings_input_antenna, size: 14),
-                const SizedBox(width: 3),
-                Text(antenna, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                const Icon(Icons.expand_more, size: 16),
+                if (app.isConnected) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    decoration: unset ? BoxDecoration(
+                      color: alert.withValues(alpha: .12),
+                      border: Border.all(color: alert),
+                      borderRadius: BorderRadius.circular(5),
+                    ) : null,
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Icon(Icons.settings_input_antenna, size: 14, color: unset ? alert : null),
+                      const SizedBox(width: 3),
+                      Text(antenna, style: TextStyle(fontSize: 12,
+                          color: unset ? alert : null, fontWeight: FontWeight.w600)),
+                      Icon(Icons.expand_more, size: 16, color: unset ? alert : null),
+                    ]),
+                  ),
+                ],
               ]),
             ],
           ),
@@ -278,6 +286,13 @@ class _HomeScreenState extends State<HomeScreen> {
   /// Stats row for AppBar/floating status bar (matches StatusBar exactly)
   Widget _buildAppBarStats(AppStateProvider appState,
       {bool withTapHandlers = false}) {
+    final slot = ServerConfig.isAlpha
+        ? statusBarSharedSlot(
+            targetedMode: appState.autoMode == AutoMode.targeted,
+            scopeDiscoveryOn: appState.scopeDiscoveryActive,
+            scopeCount: appState.pingStats.scopeCount,
+          )
+        : StatusBarSlot.trace;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -308,15 +323,18 @@ class _HomeScreenState extends State<HomeScreen> {
               withTapHandlers ? () => _showInfoPopup('disc', appState) : null,
         ),
         const SizedBox(width: 8),
-        // Trace count
-        _buildAppBarStatChip(
-          Icons.route,
-          appState.pingStats.traceCount,
-          PingColors.traceSuccess,
-          onTap:
-              withTapHandlers ? () => _showInfoPopup('trace', appState) : null,
-        ),
-        const SizedBox(width: 8),
+        if (slot != StatusBarSlot.hidden) ...[
+          _buildAppBarStatChip(
+            slot == StatusBarSlot.trace ? Icons.route : Icons.travel_explore,
+            slot == StatusBarSlot.trace
+                ? appState.pingStats.traceCount : appState.pingStats.scopeCount,
+            slot == StatusBarSlot.trace
+                ? PingColors.traceSuccess : PingColors.scopesFor(Theme.of(context).brightness),
+            onTap: withTapHandlers
+                ? () => _showInfoPopup(slot.name, appState) : null,
+          ),
+          const SizedBox(width: 8),
+        ],
         // Upload count
         _buildAppBarStatChip(
           Icons.cloud_done,
@@ -525,9 +543,19 @@ class _HomeScreenState extends State<HomeScreen> {
       case 'disc':
         return (
           'Discovery Requests',
-          'Discovery request packets we have sent out.',
+          ServerConfig.isAlpha
+              ? 'Discovery requests that received a reply this drive.'
+              : 'Discovery request packets we have sent out.',
           Icons.radar,
           PingColors.discSuccess
+        );
+
+      case 'scope':
+        return (
+          'Scopes',
+          'Replies to scope requests this drive. An unanswered scope request does not count as a coverage drop.',
+          Icons.travel_explore,
+          PingColors.scopesFor(Theme.of(context).brightness)
         );
 
       case 'trace':
@@ -1422,7 +1450,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 color: Colors.orange,
                 title: 'Antenna',
                 description:
-                    'Choose External when the antenna isn\'t enclosed by metal or anything that blocks radio, for example a roof mount, a handheld, or the radio in your pocket while walking. Choose Internal when it\'s inside a car cabin, a metal box or another enclosure. We store this with every ping because it makes a big difference to reception.',
+                    ServerConfig.isAlpha
+                        ? 'Choose In the open for a roof antenna or handheld, or Enclosed for an antenna inside the car. MeshMapper remembers the choice for this radio.'
+                        : 'Choose External when the antenna isn\'t enclosed by metal or anything that blocks radio, for example a roof mount, a handheld, or the radio in your pocket while walking. Choose Internal when it\'s inside a car cabin, a metal box or another enclosure. We store this with every ping because it makes a big difference to reception.',
               ),
 
               // Send Ping button
@@ -1434,6 +1464,15 @@ class _HomeScreenState extends State<HomeScreen> {
                     'Send one mapping ping and track which repeaters heard it.',
               ),
 
+              if (ServerConfig.isAlpha)
+                _buildHelpItem(
+                  icon: Icons.directions_car,
+                  color: const Color(0xFF6366F1),
+                  title: 'Start Wardriving',
+                  description: 'Listen and check nearby repeaters every 30 seconds. '
+                      'For optional scoped floods, open Wardriving → Advanced.',
+                )
+              else ...[
               // Active Mode / Hybrid Mode button
               _buildHelpItem(
                 icon: prefs.hybridModeEnabled
@@ -1455,6 +1494,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     'Sends zero-hop discovery pings every 30s, tracks nearby repeaters and received mesh traffic.',
               ),
 
+              ],
               // Trace Mode
               _buildHelpItem(
                 icon: Icons.gps_fixed,

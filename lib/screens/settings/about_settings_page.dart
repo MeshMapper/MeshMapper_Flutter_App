@@ -21,7 +21,9 @@ import 'settings_section_card.dart';
 
 /// Settings folder: About & Support.
 class AboutSettingsPage extends StatefulWidget {
-  const AboutSettingsPage({super.key});
+  const AboutSettingsPage({super.key}) : _logs = false;
+  const AboutSettingsPage._logPage() : _logs = true;
+  final bool _logs;
 
   @override
   State<AboutSettingsPage> createState() => _AboutSettingsPageState();
@@ -101,79 +103,96 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
     return Scaffold(
       appBar: AppBar(
         toolbarHeight: 40,
-        title: const Text('About & Support', style: TextStyle(fontSize: 18)),
+        title: Text(widget._logs ? 'Debug Logs' : 'About & Support',
+            style: const TextStyle(fontSize: 18)),
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
         children: [
-          SettingsSectionCard(title: 'About', children: [
-            const ListTile(
-              leading: Icon(Icons.info_outline),
-              title: Text(AppConstants.appName),
-              subtitle: Text('Mesh network coverage mapper'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.new_releases_outlined),
-              title: const Text('Version'),
-              subtitle: Text(AppConstants.appVersion),
-              onTap: () => _onVersionTap(appState),
-            ),
-          ]),
-          SettingsSectionCard(title: 'Links', children: [
-            ListTile(
-              leading: const Icon(Icons.privacy_tip_outlined),
-              title: const Text('Privacy Policy'),
-              subtitle: const Text('What we collect and how long we keep it'),
-              onTap: () => _launchUrl(ServerConfig.privacyPolicyUrl),
-            ),
-            ListTile(
-              leading: const FaIcon(FontAwesomeIcons.github),
-              title: const Text('GitHub'),
-              subtitle: const Text('View issues and source code'),
-              onTap: () => _launchUrl(
-                  'https://github.com/MeshMapper/MeshMapper_Project'),
-            ),
-            ListTile(
-              leading: const FaIcon(FontAwesomeIcons.discord),
-              title: const Text('Discord'),
-              subtitle: const Text('Join our community chat'),
-              onTap: () => _launchUrl('https://discord.gg/D26P6c6QmG'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.groups),
-              title: const Text('Community'),
-              subtitle: const Text(
-                  'Built with contributions from the Greater Ottawa Mesh Radio Enthusiasts community'),
-              onTap: () => _launchUrl('https://ottawamesh.ca/'),
-            ),
-          ]),
-          SettingsSectionCard(title: 'Support', children: [
-            if (!kIsWeb)
-              ListTile(
-                leading: const Icon(Icons.help_outline),
-                title: const Text('Quick Guide'),
-                subtitle:
-                    const Text('Learn connections, modes, mapping, and data'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => OnboardingGuidePresenter().showManual(context),
+          if (!widget._logs) ...[
+            SettingsSectionCard(title: 'About', children: [
+              const ListTile(
+                leading: Icon(Icons.info_outline),
+                title: Text(AppConstants.appName),
+                subtitle: Text('Mesh network coverage mapper'),
               ),
-            if (!ServerConfig.isAlpha)
               ListTile(
-                leading: const Icon(Icons.feedback_outlined),
-                title: const Text('Submit Feedback'),
-                subtitle: const Text('Report bugs or request features'),
-                onTap: () => _showBugReportDialog(context, appState),
+                leading: const Icon(Icons.new_releases_outlined),
+                title: const Text('Version'),
+                subtitle: Text(AppConstants.appVersion),
+                onTap: () => _onVersionTap(appState),
               ),
-          ]),
+            ]),
+            SettingsSectionCard(title: 'Links', children: [
+              ListTile(
+                leading: const Icon(Icons.privacy_tip_outlined),
+                title: const Text('Privacy Policy'),
+                subtitle: const Text('What we collect and how long we keep it'),
+                onTap: () => _launchUrl(ServerConfig.privacyPolicyUrl),
+              ),
+              ListTile(
+                leading: const FaIcon(FontAwesomeIcons.github),
+                title: const Text('GitHub'),
+                subtitle: const Text('View issues and source code'),
+                onTap: () => _launchUrl(
+                    'https://github.com/MeshMapper/MeshMapper_Project'),
+              ),
+              ListTile(
+                leading: const FaIcon(FontAwesomeIcons.discord),
+                title: const Text('Discord'),
+                subtitle: const Text(ServerConfig.isAlpha
+                    ? 'Share feedback in the Alpha announcement channel'
+                    : 'Join our community chat'),
+                onTap: () => _launchUrl('https://discord.gg/D26P6c6QmG'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.groups),
+                title: const Text('Community'),
+                subtitle: const Text(
+                    'Built with contributions from the Greater Ottawa Mesh Radio Enthusiasts community'),
+                onTap: () => _launchUrl('https://ottawamesh.ca/'),
+              ),
+            ]),
+            SettingsSectionCard(title: 'Support', children: [
+              if (!kIsWeb)
+                ListTile(
+                  leading: const Icon(Icons.help_outline),
+                  title: const Text('Quick Guide'),
+                  subtitle:
+                      const Text('Learn connections, modes, mapping, and data'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => OnboardingGuidePresenter().showManual(context),
+                ),
+              if (!ServerConfig.isAlpha)
+                ListTile(
+                  leading: const Icon(Icons.feedback_outlined),
+                  title: const Text('Submit Feedback'),
+                  subtitle: const Text('Report bugs or request features'),
+                  onTap: () => _showBugReportDialog(context, appState),
+                ),
+              if (ServerConfig.isAlpha && !kIsWeb)
+                ListTile(
+                  leading: const Icon(Icons.bug_report_outlined),
+                  title: const Text('Debug Logs'),
+                  subtitle: Text(_logStatus(appState)),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () async {
+                    await Navigator.push(context, MaterialPageRoute<void>(
+                        builder: (_) => const AboutSettingsPage._logPage()));
+                    if (context.mounted) await appState.listDebugLogFiles();
+                  },
+                ),
+            ]),
+          ],
           // Debug logs are mobile only. The web build keeps no log files.
-          if (!kIsWeb)
-            SettingsSectionCard(title: 'Debug Logs', children: [
+          if (!kIsWeb && (!ServerConfig.isAlpha || widget._logs))
+            SettingsSectionCard(title: widget._logs ? null : 'Debug Logs', children: [
               SwitchListTile(
                 secondary: Icon(
                   Icons.bug_report,
                   color: appState.debugLogsEnabled ? Colors.orange : null,
                 ),
-                title: Row(
+                title: widget._logs ? const Text('Write logs to file') : Row(
                   children: [
                     const Text('Write logs to file'),
                     if (appState.debugLogsEnabled) ...[
@@ -364,14 +383,28 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
     }
   }
 
+  String _logStatus(AppStateProvider app) {
+    final count = app.debugLogFiles.length;
+    if (count == 0) return app.debugLogsEnabled ? 'Logging enabled' : 'Off';
+    final files = count == 1 ? 'file' : 'files';
+    return app.debugLogsEnabled
+        ? 'Logging enabled · $count $files'
+        : '$count saved $files';
+  }
+
   /// Confirm deletion of all debug logs
   void _confirmDeleteAllLogs(BuildContext context, AppStateProvider appState) {
+    final count = appState.debugLogFiles.length;
+    final restart = appState.debugLogsEnabled;
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         title: const Text('Delete All Logs?'),
         content: Text(
-          'Delete ${appState.debugLogFiles.length} debug log files?',
+          ServerConfig.isAlpha
+              ? 'This will delete $count saved log ${count == 1 ? 'file' : 'files'}. '
+                '${restart ? 'Logging will continue in a new file.' : 'Logging will stay off.'}'
+              : 'Delete $count debug log files?',
         ),
         actions: [
           TextButton(
@@ -380,10 +413,17 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
           ),
           TextButton(
             onPressed: () async {
-              Navigator.pop(context);
-              await appState.deleteAllDebugLogs();
+              Navigator.pop(dialogContext);
+              final deleted = await appState.deleteAllDebugLogs();
+              if (!context.mounted || !ServerConfig.isAlpha) return;
+              if (!deleted || (restart && !appState.debugLogsEnabled)) {
+                AppToast.error(context, [
+                  if (!deleted) 'Some log files could not be deleted.',
+                  if (restart && !appState.debugLogsEnabled) 'Logging could not restart.',
+                ].join(' '));
+              }
             },
-            child: const Text('Delete'),
+            child: const Text(ServerConfig.isAlpha ? 'Delete All' : 'Delete'),
           ),
         ],
       ),

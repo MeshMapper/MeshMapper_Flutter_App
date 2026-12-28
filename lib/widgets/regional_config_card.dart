@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../services/server_config.dart';
+
 /// Card displaying regional configuration (zone + channels)
 /// Shows the current zone and RX channels available for monitoring
 class RegionalConfigCard extends StatelessWidget {
@@ -12,6 +14,8 @@ class RegionalConfigCard extends StatelessWidget {
   final String? groupCode;
   final List<String> channels;
   final String? scope;
+  final bool canChooseScope;
+  final String? personalScope;
   final bool isOfflineMode;
   final bool compact;
 
@@ -22,6 +26,8 @@ class RegionalConfigCard extends StatelessWidget {
     this.groupCode,
     this.channels = const [],
     this.scope,
+    this.canChooseScope = false,
+    this.personalScope,
     this.isOfflineMode = false,
     this.compact = false,
   });
@@ -29,6 +35,7 @@ class RegionalConfigCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (compact) {
+      if (ServerConfig.isAlpha) return _buildAlpha(context);
       return _buildCompact(context);
     }
 
@@ -118,6 +125,67 @@ class RegionalConfigCard extends StatelessWidget {
                 ],
               ),
             ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAlpha(BuildContext context) {
+    final theme = Theme.of(context);
+    final fixed = !isOfflineMode && scope != null;
+    final label = isOfflineMode
+        ? 'Offline'
+        : fixed
+            ? '#$scope'
+            : !canChooseScope
+                ? 'Unavailable'
+                : personalScope != null
+                    ? '#$personalScope'
+                    : 'Choose in Advanced';
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Regional configuration',
+                style: theme.textTheme.titleSmall?.copyWith(
+                    color: theme.colorScheme.primary,
+                    fontWeight: FontWeight.bold)),
+            if (!isOfflineMode && groupCode != null) ...[
+              const SizedBox(height: 12),
+              _buildCompactRow(context, 'Region', [
+                _buildChannelChip(context, groupCode!, isDefault: true),
+                if (zoneCode != null) _buildChannelChip(context, zoneCode!),
+              ]),
+            ],
+            const SizedBox(height: 12),
+            Row(children: [
+              const Expanded(child: Text('Wardriving scope')),
+              Flexible(child: Text(label, textAlign: TextAlign.end)),
+              if (fixed) ...[
+                const SizedBox(width: 4),
+                const Icon(Icons.lock_outline,
+                    size: 16, semanticLabel: 'Set by your region'),
+              ],
+            ]),
+            const SizedBox(height: 12),
+            Row(children: [
+              const Expanded(child: Text('Receive filters')),
+              Flexible(
+                child: Text(
+                  ['Public', '#wardriving', if (!isOfflineMode) ...channels]
+                      .join(', '),
+                  textAlign: TextAlign.end,
+                ),
+              ),
+            ]),
+            if (isOfflineMode) ...[
+              const SizedBox(height: 12),
+              const Text(
+                  'Drives are saved on this device for later upload to MeshMapper Development.'),
+            ],
           ],
         ),
       ),

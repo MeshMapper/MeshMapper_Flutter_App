@@ -6,12 +6,59 @@ import 'package:mesh_mapper/providers/app_state_provider.dart';
 import 'package:mesh_mapper/screens/connection_screen.dart';
 import 'package:mesh_mapper/screens/onboarding/onboarding_prompt_gate.dart';
 import 'package:mesh_mapper/services/bluetooth/ble_connect_retry_policy.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/utils/connection_messages.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('connection shows the correct radio and regional controls',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(370, 840);
+    addTearDown(tester.view.reset);
+    final state = _ConnectedAppState();
+    addTearDown(state.dispose);
+    await tester.pumpWidget(_host(state));
+    await tester.pumpAndSettle();
+    if (!ServerConfig.isAlpha) {
+      expect(find.text('Power Level'), findsOneWidget);
+      expect(find.text('Antenna position'), findsNothing);
+      expect(find.text('Radio default'), findsOneWidget);
+      return;
+    }
+
+    final antenna = find.text('Antenna position');
+    final power = find.text('Reported power');
+    expect(
+        tester.getTopLeft(antenna).dy, lessThan(tester.getTopLeft(power).dy));
+    expect(find.text('Regional configuration'), findsOneWidget);
+    expect(find.text('Wardriving scope'), findsOneWidget);
+    expect(find.text('#ottawa'), findsOneWidget);
+    expect(find.byIcon(Icons.lock_outline), findsOneWidget);
+    expect(find.text('Radio default'), findsNothing);
+
+    await tester.tap(antenna);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Enclosed'));
+    await tester.pumpAndSettle();
+    expect(state.preferences.externalAntennaSet, isTrue);
+    expect(state.preferences.externalAntenna, isFalse);
+    await tester.tap(antenna);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('In the open'));
+    await tester.pumpAndSettle();
+    expect(state.preferences.externalAntenna, isTrue);
+    expect(state.preferences.powerLevelSet, isTrue);
+
+    await tester.tap(power);
+    await tester.pumpAndSettle();
+    expect(
+        find.textContaining('radio’s output stays the same'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   for (final state in [_NetworkErrorState(), _ZoneUnavailableState()]) {
     testWidgets('server reachability at ${state.runtimeType}', (tester) async {
@@ -241,7 +288,19 @@ Widget _host(_ConnectedAppState appState,
 // The actual screen owns all warning scheduling and dialog presentation.
 class _ConnectedAppState extends ChangeNotifier implements AppStateProvider {
   @override
-  final preferences = const UserPreferences(powerLevelSet: true);
+  UserPreferences preferences = const UserPreferences(powerLevelSet: true);
+  @override
+  void updatePreferences(UserPreferences value) {
+    preferences = value;
+    notifyListeners();
+  }
+
+  @override
+  String get floodMember => 'YOW';
+  @override
+  bool get canChooseFloodScope => false;
+  @override
+  String get regionalFloodScope => 'ottawa';
   @override
   ConnectionStep get connectionStep => ConnectionStep.connected;
   @override

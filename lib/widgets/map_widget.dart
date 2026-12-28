@@ -33,6 +33,7 @@ import '../utils/gps_marker_colors.dart';
 import '../utils/mvt_cells.dart';
 import '../utils/distance_formatter.dart';
 import '../utils/ping_colors.dart';
+import '../utils/ping_symbol.dart';
 import '../utils/public_key.dart';
 import '../utils/repeater_collision.dart';
 import '../utils/repeater_format.dart';
@@ -1124,9 +1125,22 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     _lastSeenShowRepeaterCoverageLines =
         _patchProviderRef!.preferences.showRepeaterCoverageLines;
     _patchProviderRef!.addListener(_onRepeaterCoverageLinesNotify);
+    if (ServerConfig.isAlpha) {
+      _lastClear = _patchProviderRef!.markerClearRevision;
+      _patchProviderRef!.addListener(_onMarkersCleared);
+    }
   }
 
   AppStateProvider? _patchProviderRef;
+  int _lastClear = 0;
+
+  void _onMarkersCleared() {
+    final app = _patchProviderRef;
+    if (!mounted || app == null || app.markerClearRevision == _lastClear) return;
+    _lastClear = app.markerClearRevision;
+    if (!app.viewingHistorySession) _dismissPingFocus();
+  }
+
 
   /// Fires on every provider notify; applies a flipped Repeater Coverage Lines
   /// switch to the selected repeater straight away (web
@@ -1283,6 +1297,9 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     _patchProviderRef?.removeListener(_onCoverageOpacityNotify);
     _patchProviderRef?.removeListener(_onCoverageFilterNotify);
     _patchProviderRef?.removeListener(_onRepeaterCoverageLinesNotify);
+    if (ServerConfig.isAlpha) {
+      _patchProviderRef?.removeListener(_onMarkersCleared);
+    }
     _tileLoadTimeoutTimer?.cancel();
     if (controller != null) {
       controller.removeListener(_onCameraChanged);
@@ -2103,7 +2120,8 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
         _clusterLayersReady &&
         _cameraAnimationReady) {
       final dataVersion = _computeMarkerDataVersion(appState);
-      if (dataVersion != _lastMarkerDataVersion) {
+      if ((!ServerConfig.isAlpha || !_syncInFlight) &&
+          dataVersion != _lastMarkerDataVersion) {
         _lastMarkerDataVersion = dataVersion;
         WidgetsBinding.instance.addPostFrameCallback((_) async {
           if (!mounted) return;
@@ -4534,7 +4552,9 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     const coverageSize = Size(40, 40);
     for (final type in _MapImages.coverageTypes) {
       for (final success in [true, false]) {
-        final painter = CoverageMarkerPainter(
+        final painter = ServerConfig.isAlpha
+            ? PingSymbolPainter(PingSymbol.forMarker(type, success))
+            : _CoverageMarkerPainter(
           style: type == 'deferred' ? 'outline' : styleName,
           color: _coverageStatusColor(type, success),
         );
@@ -5645,6 +5665,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     } else {
       // TX pings
       for (final ping in appState.txPings) {
+        if (ServerConfig.isAlpha && appState.isLiveMarkerHidden(ping.timestamp)) continue;
         final hasDirectEcho =
             ping.heardRepeaters.any((r) => r.pathHops == null);
         final hasMultiHopOnly =
@@ -5663,6 +5684,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
 
       // RX pings
       for (final ping in appState.rxPings) {
+        if (ServerConfig.isAlpha && appState.isLiveMarkerHidden(ping.timestamp)) continue;
         await syncOne(
           type: 'rx',
           lat: ping.latitude,
@@ -5675,6 +5697,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
 
       // DISC entries (success = received node responses; drop = treat as TX fail)
       for (final entry in appState.discLogEntries) {
+        if (ServerConfig.isAlpha && appState.isLiveMarkerHidden(entry.timestamp)) continue;
         final received = entry.nodeCount > 0;
         final renderAsTxFail = !received && appState.discDropEnabled;
         await syncOne(
@@ -5693,6 +5716,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
           ? appState.deferredPingMarkers
           : const <PingEventMarker>[];
       for (final marker in deferredMarkersToShow) {
+        if (ServerConfig.isAlpha && appState.isLiveMarkerHidden(marker.timestamp)) continue;
         final id = _deferredMarkerId(marker);
         await syncOne(
           type: 'deferred',
@@ -5707,6 +5731,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
 
       // Trace entries
       for (final entry in appState.traceLogEntries) {
+        if (ServerConfig.isAlpha && appState.isLiveMarkerHidden(entry.timestamp)) continue;
         await syncOne(
           type: 'trace',
           lat: entry.latitude,
@@ -6949,6 +6974,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     // Each capped list contributes its length plus the identity of both ends,
     // so add-one/evict-one at the 500 cap still moves the version.
     return Object.hashAll([
+      if (ServerConfig.isAlpha) appState.markerClearRevision,
       cappedListSignature(appState.txPings),
       cappedListSignature(appState.rxPings),
       cappedListSignature(appState.discLogEntries),
@@ -7458,7 +7484,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                       children: [
                         // Map Markers section
                         Text(
-                          'Map Markers',
+                          ServerConfig.isAlpha ? 'Ping Markers' : 'Map Markers',
                           style: TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w600,
@@ -7467,6 +7493,18 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                           ),
                         ),
                         const SizedBox(height: 8),
+                        if (ServerConfig.isAlpha) ...[
+                          const Text('Markers show what your radio recorded. '
+                              'Coloured squares show coverage on the shared map.'),
+                          const SizedBox(height: 8),
+                          for (final symbol in PingSymbol.values)
+                            _legendRow(
+                              context: context,
+                              swatch: ExcludeSemantics(child: symbol.sample),
+                              label: symbol.label,
+                              description: symbol.description,
+                            ),
+                        ] else
                         Container(
                           decoration: BoxDecoration(
                             color: Theme.of(context).colorScheme.surface,
@@ -11384,6 +11422,17 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                               const Color(0xFF6C757D)),
                         ],
                       ),
+                      if (ServerConfig.isAlpha && repeater.hasLocation &&
+                          _isolatedRepeaterId == repeaterIdentity &&
+                          !loading && !nothingRecorded)
+                        Selector<AppStateProvider, bool>(
+                          selector: (_, app) => app.preferences.showRepeaterCoverageLines,
+                          builder: (_, show, __) => SwitchListTile(
+                            title: const Text('Show Coverage Lines'),
+                            value: show,
+                            onChanged: appState.setShowRepeaterCoverageLines,
+                          ),
+                        ),
                       if (nothingRecorded) ...[
                         const SizedBox(height: 10),
                         Text(
@@ -12161,11 +12210,11 @@ class _RepeaterShapePainter extends CustomPainter {
 /// Paints a coverage ping marker (TX/RX/DISC/Trace) in one of the four user
 /// styles. Used at startup to generate bitmap variants for native MapLibre
 /// symbols. Reuses _PinMarkerPainter and _DiamondMarkerPainter for those styles.
-class CoverageMarkerPainter extends CustomPainter {
+class _CoverageMarkerPainter extends CustomPainter {
   final String style; // 'circle' / 'pin' / 'diamond' / 'dot'
   final Color color;
 
-  const CoverageMarkerPainter({required this.style, required this.color});
+  const _CoverageMarkerPainter({required this.style, required this.color});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -12239,7 +12288,7 @@ class CoverageMarkerPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant CoverageMarkerPainter old) =>
+  bool shouldRepaint(covariant _CoverageMarkerPainter old) =>
       old.style != style || old.color != color;
 }
 

@@ -14,7 +14,6 @@ enum _Page {
   overview('Wardriving'),
   help('How mapping works'),
   trace('Trace Mode'),
-  privacy('Radio Privacy'),
   filters('Auto Skip'),
   carpeaters('CARpeaters'),
   advanced('Advanced');
@@ -26,7 +25,6 @@ enum _Page {
 /// Settings folder: Wardriving.
 class WardrivingSettingsPage extends StatelessWidget {
   const WardrivingSettingsPage({super.key}) : _page = _Page.overview;
-  const WardrivingSettingsPage.privacy({super.key}) : _page = _Page.privacy;
   const WardrivingSettingsPage._(this._page);
 
   final _Page _page;
@@ -91,24 +89,30 @@ class WardrivingSettingsPage extends StatelessWidget {
 
   Widget _help(BuildContext context, AppStateProvider app) {
     return Column(children: [
-      const SettingsSectionCard(title: 'During a drive', children: [
-        ListTile(
+      SettingsSectionCard(title: 'During a drive', children: [
+        const ListTile(
           leading: Icon(Icons.hearing),
           title: Text('Listen for traffic'),
           subtitle: Text('Record packets your radio hears as you move.'),
         ),
-        ListTile(
+        const ListTile(
           leading: Icon(Icons.radar),
           title: Text('Check nearby repeaters'),
           subtitle: Text('Every 30 seconds, Discovery checks whether you have '
               'moved far enough to send a direct request.'),
         ),
-        ListTile(
+        const ListTile(
           leading: Icon(Icons.sensors),
           title: Text('Scoped floods'),
           subtitle: Text('Optional floods use their own timer and need a named '
               'scope, a free slot and radio confirmation. Discovery works without them.'),
         ),
+        if (app.preferences.autoStopAfterIdle)
+          const ListTile(
+            leading: Icon(Icons.timer_off_outlined),
+            title: Text('Auto-Stop After Idle'),
+            subtitle: Text('Mapping stops after 30 minutes without movement.'),
+          ),
       ]),
       SettingsSectionCard(children: [
         ListTile(
@@ -257,31 +261,10 @@ class WardrivingSettingsPage extends StatelessWidget {
           if (_page == _Page.trace) _trace(context, appState),
 
           // Privacy
-          if (legacy || _page == _Page.privacy)
-          SettingsSectionCard(title: legacy ? 'Privacy' : 'Radio name', children: [
+          if (legacy)
+          SettingsSectionCard(title: 'Privacy', children: [
+            const RadioNameSwitch(),
             SwitchListTile(
-              secondary: const Icon(Icons.visibility_off),
-              title: const Text('Anonymous Mode'),
-              subtitle: Text(prefs.anonymousMode
-                  ? 'Device broadcasts as "Anonymous"'
-                  : 'Device uses its real name'),
-              value: prefs.anonymousMode,
-              onChanged: isAutoMode
-                  ? null
-                  : (value) {
-                      if (value) {
-                        _showEnableAnonymousConfirmation(context, appState);
-                      } else {
-                        if (appState.connectionStatus ==
-                            ConnectionStatus.connected) {
-                          _showDisableAnonymousConfirmation(context, appState);
-                        } else {
-                          appState.setAnonymousMode(false);
-                        }
-                      }
-                    },
-            ),
-            if (!ServerConfig.isAlpha) SwitchListTile(
               secondary: const Icon(Icons.my_location),
               title: const Text('Broadcast My Coordinates'),
               subtitle: Text(prefs.broadcastCoords
@@ -321,7 +304,7 @@ class WardrivingSettingsPage extends StatelessWidget {
               title: Row(
                 children: [
                   const Flexible(
-                      child: Text('Smart Pinging',
+                      child: Text(ServerConfig.isAlpha ? 'Auto Skip' : 'Smart Pinging',
                           overflow: TextOverflow.ellipsis)),
                   const SizedBox(width: 4),
                   IconButton(
@@ -469,7 +452,9 @@ class WardrivingSettingsPage extends StatelessWidget {
               secondary: const Icon(Icons.timer_off),
               title: const Text('Auto-Stop After Idle'),
               subtitle:
-                  const Text('Stops auto-ping after 30 min without movement'),
+                  const Text(ServerConfig.isAlpha
+                      ? 'Stops mapping after 30 minutes without movement'
+                      : 'Stops auto-ping after 30 min without movement'),
               value: prefs.autoStopAfterIdle,
               onChanged: isAutoMode
                   ? null
@@ -818,69 +803,6 @@ class WardrivingSettingsPage extends StatelessWidget {
     );
   }
 
-  void _showEnableAnonymousConfirmation(
-      BuildContext context, AppStateProvider appState) {
-    final isConnected = appState.connectionStatus == ConnectionStatus.connected;
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Enable Anonymous Mode?'),
-        content: Text(
-          'Your session and radio advertisements will use "Anonymous". '
-          'Other mesh users will not see your companion name, and you will '
-          'not appear on the public leaderboard.\n\n'
-          'Your public key is still sent to authenticate your session, and '
-          'your sessions and pings are still recorded against it. Anonymous '
-          'Mode does not hide radio paths or a location you choose to broadcast. Mapping pings never include a name.\n\n'
-          '${isConnected ? 'Your device will disconnect and reconnect automatically.\n\n' : ''}'
-          'If the app crashes or BLE disconnects unexpectedly, your device '
-          'may remain named "Anonymous" until you reconnect and properly disconnect. '
-          'Always use the Disconnect button to restore your device name.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () {
-              Navigator.pop(context);
-              appState.setAnonymousMode(true);
-            },
-            style: TextButton.styleFrom(foregroundColor: Colors.orange),
-            child: const Text('Enable'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _showDisableAnonymousConfirmation(
-      BuildContext context, AppStateProvider appState) {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Disable Anonymous Mode?'),
-        content: const Text(
-          'This will disconnect and reconnect your device to restore your companion name. Continue?',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () {
-              Navigator.pop(context);
-              appState.setAnonymousMode(false);
-            },
-            child: const Text('Continue'),
-          ),
-        ],
-      ),
-    );
-  }
-
   void _showHybridModeInfo(BuildContext context) {
     showDialog(
       context: context,
@@ -947,10 +869,21 @@ class WardrivingSettingsPage extends StatelessWidget {
           children: [
             Icon(Icons.auto_awesome, size: 24),
             SizedBox(width: 8),
-            Text('Smart Pinging'),
+            Flexible(child: Text(ServerConfig.isAlpha ? 'Auto Skip' : 'Smart Pinging')),
           ],
         ),
-        content: const SingleChildScrollView(
+        content: ServerConfig.isAlpha
+            ? const SingleChildScrollView(
+                child: Text(
+                  'Auto Skip checks recent coverage before sending an automatic ping. '
+                  'It uses the grid size you selected in Map. Your radio keeps listening.\n\n'
+                  'With Delay only flood pings on, Discovery continues while flood pings wait. '
+                  'Turn it off to apply Auto Skip to both.\n\n'
+                  'Manual pings and Trace Mode are independent. If coverage is unavailable, '
+                  'Auto Skip does not hold a ping.',
+                ),
+              )
+            : const SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1023,7 +956,7 @@ class WardrivingSettingsPage extends StatelessWidget {
           children: [
             Icon(Icons.travel_explore, size: 24),
             SizedBox(width: 8),
-            Text('Scope Discovery'),
+            Flexible(child: Text('Scope Discovery')),
           ],
         ),
         content: const SingleChildScrollView(
@@ -1032,7 +965,9 @@ class WardrivingSettingsPage extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'In Discovery and Hybrid modes, MeshMapper can ask nearby repeaters which scopes they carry and add the answers to the map.',
+                ServerConfig.isAlpha
+                    ? 'While wardriving, MeshMapper can ask nearby repeaters which scopes they carry. This does not enable scoped floods.'
+                    : 'In Discovery and Hybrid modes, MeshMapper can ask nearby repeaters which scopes they carry and add the answers to the map.',
                 style: TextStyle(fontSize: 14),
               ),
               SizedBox(height: 12),
@@ -1813,4 +1748,114 @@ void openWardrivingSettings(BuildContext context, {bool advanced = false}) {
       builder: (_) => ServerConfig.isAlpha && advanced
           ? const WardrivingSettingsPage._(_Page.advanced)
           : const WardrivingSettingsPage()));
+}
+
+
+/// The legacy companion setting cannot determine profile visibility.
+class RadioNameSwitch extends StatelessWidget {
+  const RadioNameSwitch({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final appState = context.watch<AppStateProvider>();
+    final prefs = appState.preferences;
+    final isAutoMode = appState.autoPingEnabled;
+    return SwitchListTile(
+      secondary: const Icon(Icons.visibility_off),
+      title: const Text(ServerConfig.isAlpha
+          ? 'Use “Anonymous” on the radio'
+          : 'Anonymous Mode'),
+      subtitle: ServerConfig.isAlpha
+          ? const Text(
+              'Asks the radio to change its advertised name. Check your radio to confirm.')
+          : Text(prefs.anonymousMode
+              ? 'Device broadcasts as "Anonymous"'
+              : 'Device uses its real name'),
+      value: prefs.anonymousMode,
+      onChanged: isAutoMode
+          ? null
+          : (value) {
+              if (value) {
+                _showEnableAnonymousConfirmation(context, appState);
+              } else {
+                if (appState.connectionStatus == ConnectionStatus.connected) {
+                  _showDisableAnonymousConfirmation(context, appState);
+                } else {
+                  appState.setAnonymousMode(false);
+                }
+              }
+            },
+    );
+  }
+
+  void _showEnableAnonymousConfirmation(
+      BuildContext context, AppStateProvider appState) {
+    final isConnected = appState.connectionStatus == ConnectionStatus.connected;
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text(ServerConfig.isAlpha
+            ? 'Use “Anonymous” on the radio?'
+            : 'Enable Anonymous Mode?'),
+        content: Text(
+          ServerConfig.isAlpha
+              ? 'This changes your session name and radio advertisements to “Anonymous”. It does not make your profile private. MeshMapper still receives the radio key and location. '
+                  '${isConnected ? 'Your radio will disconnect and reconnect. ' : ''}'
+                  'Use Disconnect to restore its name. An unexpected disconnect can leave the radio named “Anonymous”.'
+              : 'Your session and radio advertisements will use "Anonymous". '
+                  'Other mesh users will not see your companion name, and you will '
+                  'not appear on the public leaderboard.\n\n'
+                  'Your public key is still sent to authenticate your session, and '
+                  'your sessions and pings are still recorded against it. Anonymous '
+                  'Mode does not hide radio paths or a location you choose to broadcast. Mapping pings never include a name.\n\n'
+                  '${isConnected ? 'Your device will disconnect and reconnect automatically.\n\n' : ''}'
+                  'If the app crashes or BLE disconnects unexpectedly, your device '
+                  'may remain named "Anonymous" until you reconnect and properly disconnect. '
+                  'Always use the Disconnect button to restore your device name.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(context);
+              appState.setAnonymousMode(true);
+            },
+            style: TextButton.styleFrom(foregroundColor: Colors.orange),
+            child: const Text('Enable'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showDisableAnonymousConfirmation(
+      BuildContext context, AppStateProvider appState) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text(ServerConfig.isAlpha
+            ? 'Restore the radio name?'
+            : 'Disable Anonymous Mode?'),
+        content: const Text(
+          'This will disconnect and reconnect your device to restore your companion name. Continue?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(context);
+              appState.setAnonymousMode(false);
+            },
+            child: const Text('Continue'),
+          ),
+        ],
+      ),
+    );
+  }
 }

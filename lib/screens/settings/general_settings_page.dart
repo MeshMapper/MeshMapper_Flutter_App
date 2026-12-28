@@ -361,6 +361,7 @@ class _BackgroundModeToggleState extends State<_BackgroundModeToggle>
     with WidgetsBindingObserver {
   bool _hasAlwaysPermission = false;
   bool _isLoading = true;
+  int _permissionCheck = 0;
 
   @override
   void initState() {
@@ -385,8 +386,12 @@ class _BackgroundModeToggleState extends State<_BackgroundModeToggle>
   }
 
   Future<void> _checkPermission() async {
+    final check = ++_permissionCheck;
+    if (ServerConfig.isAlpha && !_isLoading) {
+      setState(() => _isLoading = true);
+    }
     final hasPermission = await widget.appState.hasAlwaysLocationPermission();
-    if (mounted) {
+    if (mounted && (!ServerConfig.isAlpha || check == _permissionCheck)) {
       setState(() {
         _hasAlwaysPermission = hasPermission;
         _isLoading = false;

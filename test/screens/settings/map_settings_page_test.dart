@@ -7,8 +7,10 @@ import 'package:mesh_mapper/services/offline_map_service.dart';
 import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/utils/gps_marker_colors.dart';
 import 'package:mesh_mapper/utils/ping_colors.dart';
+import 'package:mesh_mapper/utils/ping_symbol.dart';
+import 'package:mesh_mapper/widgets/gps_info_chip.dart';
 import 'package:mesh_mapper/widgets/map_widget.dart'
-    show CoverageMarkerPainter, MapRepeaterChip, gpsMarkerPainters;
+    show MapRepeaterChip, gpsMarkerPainters;
 import 'package:provider/provider.dart';
 
 class _State extends ChangeNotifier implements AppStateProvider {
@@ -44,8 +46,14 @@ class _State extends ChangeNotifier implements AppStateProvider {
 }
 
 class _Maps extends OfflineMapService {
+  bool _ready = true;
   @override
-  bool get initialized => true;
+  bool get initialized => _ready;
+  void setReady(bool value) {
+    _ready = value;
+    notifyListeners();
+  }
+
   @override
   Future<void> refreshRegions() async {}
 }
@@ -109,6 +117,8 @@ void main() {
     await _tap(tester, 'Recent Only');
     await _tap(tester, 'Show Deferred Markers');
     await _tap(tester, 'Grid Mode');
+    expect(find.textContaining('300 m cells'), findsOneWidget);
+    expect(find.textContaining('100 m cells'), findsOneWidget);
     await _tap(tester, 'Detailed');
     expect(state.preferences.smartPingRecentCoverageOnly, true);
     expect(state.preferences.showDeferredMarkers, false);
@@ -128,6 +138,20 @@ void main() {
           isNull);
     }
     expect(state.preferences.smartPingRecentCoverageOnly, true);
+  });
+
+  testWidgets('offline area counts wait for initialization', (tester) async {
+    await _open(tester);
+    final maps = tester
+        .element(find.byType(MapSettingsPage))
+        .read<OfflineMapService>() as _Maps;
+    maps.setReady(false);
+    await tester.pumpAndSettle();
+    expect(find.text('Manage saved areas'), findsOneWidget);
+    expect(find.text('No saved areas'), findsNothing);
+    maps.setReady(true);
+    await tester.pumpAndSettle();
+    expect(find.text('No saved areas'), findsOneWidget);
   });
 
   testWidgets('downloaded-only keeps appearance accessible and restores grid',
@@ -166,14 +190,14 @@ void main() {
     }
   });
 
-  testWidgets('preview uses staged colors and ping shape without saving',
+  testWidgets('preview stages colors and uses the shared activity symbols',
       (tester) async {
     final state = await _open(tester);
     final active = PingColors.repeaterActive;
     await _tap(tester, 'Coverage Appearance');
     await _tap(tester, 'Protanopia');
-    await _tap(tester, 'Dot');
-    await _tap(tester, 'Diamond');
+    expect(find.text('Map Marker Style'), findsNothing);
+    expect(find.text('Repeater Coverage Lines'), findsNothing);
     await tester.drag(find.byType(ListView), const Offset(0, 550));
     await tester.pumpAndSettle();
     expect(
@@ -184,9 +208,8 @@ void main() {
     final markers = tester
         .widgetList<CustomPaint>(find.byType(CustomPaint))
         .map((paint) => paint.painter)
-        .whereType<CoverageMarkerPainter>();
-    expect(markers.first.style, 'diamond');
-    expect(markers.first.color, ColorPalettes.protanopia.rx);
+        .whereType<PingSymbolPainter>();
+    expect(markers.map((m) => m.symbol), unorderedEquals(PingSymbol.values));
     expect(PingColors.repeaterActive, active);
     expect(state.preferences.markerStyle, 'dot');
     expect(state.preferences.colorVisionType, 'none');
@@ -238,6 +261,10 @@ void main() {
       (tester) async {
     final state = await _open(tester, width: 320);
     await _tap(tester, 'Top Heard');
+    final chip = find.byType(GpsInfoChip);
+    expect(chip, findsOneWidget);
+    expect(tester.getBottomLeft(chip).dy,
+        lessThan(tester.getTopLeft(find.text('BF2C08')).dy));
     expect(find.text('BF2C08'), findsOneWidget);
     await _tap(tester, 'Show Repeater Names');
     await _tap(tester, 'Larger Overlay');
@@ -245,8 +272,8 @@ void main() {
       await tester.tap(find.byTooltip('More rows'));
       await tester.pumpAndSettle();
     }
-    expect(find.text('Island'), findsOneWidget);
-    expect(find.text('Pine River'), findsOneWidget);
+    expect(find.text('Lakeside'), findsOneWidget);
+    expect(find.text('Park View'), findsOneWidget);
     expect(state.preferences.showTopRepeaters, false);
     await _tap(tester, 'Show on Map');
     await _back(tester);

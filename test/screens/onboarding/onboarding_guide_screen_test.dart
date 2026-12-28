@@ -275,13 +275,13 @@ void main() {
 
     await goToPage(tester, 7);
     expect(
-      find.textContaining('Active Mode is disabled by default in MeshMapper'),
+      find.textContaining(alpha ? 'Floods need regional permission' : 'Active Mode is disabled by default in MeshMapper'),
       findsOneWidget,
     );
 
     await goToPage(tester, 8);
     expect(
-      find.textContaining('Regional administrators may require Smart Pinging'),
+      find.textContaining(alpha ? 'Your region may set them' : 'Regional administrators may require Smart Pinging'),
       findsOneWidget,
     );
 
@@ -299,111 +299,136 @@ void main() {
     );
   });
 
-  testWidgets(
-      'page 7 explains the recommended mode and airtime tradeoffs with map icons',
-      (tester) async {
-    await tester.pumpWidget(host());
-    await goToPage(tester, 7);
+  if (alpha) {
+    testWidgets('Alpha teaches the available drive actions and privacy limits',
+        (tester) async {
+      await tester.pumpWidget(host());
+      await goToPage(tester, 3);
+      expect(find.textContaining('leaves GPS coordinates out'), findsOneWidget);
+      expect(find.textContaining('Profile Visibility is unavailable'), findsOneWidget);
+      expect(find.text('Broadcast My Coordinates'), findsNothing);
+      await goToPage(tester, 7);
+      for (final label in ['Start Wardriving', 'Discovery', 'Include Scoped Floods',
+        'Send Ping', 'Stop Wardriving', 'Trace Mode']) {
+        expect(find.text(label), findsOneWidget);
+      }
+      expect(find.textContaining('Settings > Wardriving > Advanced'), findsOneWidget);
+      expect(find.textContaining('at least 15 seconds'), findsOneWidget);
+      for (final page in [2, 3, 4, 7, 8, 10, 12]) {
+        await goToPage(tester, page);
+        expect(find.textContaining(RegExp('Active Mode|Hybrid|Discovery Mode|Smart Pinging|Anonymous Mode')), findsNothing);
+      }
+      await openDetails(tester, 'Including debug logs');
+      expect(find.textContaining('About & Support > Debug Logs'), findsOneWidget);
+    });
+  } else {
+    testWidgets(
+        'page 7 explains the recommended mode and airtime tradeoffs with map icons',
+        (tester) async {
+      await tester.pumpWidget(host());
+      await goToPage(tester, 7);
 
-    const modes = <(String, IconData)>[
-      ('Discovery Mode', Icons.radar),
-      ('Trace Mode', Icons.gps_fixed),
-      ('Hybrid Mode', Icons.compare_arrows),
-      ('Active Mode', Icons.sensors),
-    ];
-    final positions = <Offset>[];
-    for (final (title, icon) in modes) {
-      final row = find.widgetWithText(GuideIconRow, title);
-      expect(row, findsOneWidget);
+      const modes = <(String, IconData)>[
+        ('Discovery Mode', Icons.radar),
+        ('Trace Mode', Icons.gps_fixed),
+        ('Hybrid Mode', Icons.compare_arrows),
+        ('Active Mode', Icons.sensors),
+      ];
+      final positions = <Offset>[];
+      for (final (title, icon) in modes) {
+        final row = find.widgetWithText(GuideIconRow, title);
+        expect(row, findsOneWidget);
+        expect(
+          find.descendant(of: row, matching: find.byIcon(icon)),
+          findsOneWidget,
+          reason: '$title should use the same icon as the Map controls.',
+        );
+        positions.add(tester.getCenter(row));
+      }
+      for (var index = 1; index < positions.length; index++) {
+        expect(
+          positions[index - 1].dy,
+          lessThan(positions[index].dy),
+          reason:
+              'Introduce the recommended mode before specialist and higher-airtime modes.',
+        );
+      }
+
+      for (final claim in <String>[
+        'Start with Discovery Mode for general mapping',
+        'nearby repeaters directly, without forwarding',
+        'which reply directly',
+        'best balance of broad mesh coverage and low airtime use',
+        'Only that repeater responds',
+        'uses the least airtime',
+        'Alternates between discovery requests and mapping pings',
+        'Mapping pings use more airtime',
+        'uses the most airtime',
+        'Only sends mapping pings through the mesh',
+        'disabled by default in MeshMapper',
+        'most aggressive mapping mode',
+      ]) {
+        expect(find.textContaining(claim), findsOneWidget);
+      }
+
+      expect(find.textContaining('Like Active Mode'), findsNothing);
+      expect(find.textContaining('or a regional rule'), findsNothing);
+    });
+
+    testWidgets('page 7 shows each mode icon only beside its explanation',
+        (tester) async {
+      await tester.pumpWidget(host());
+      await goToPage(tester, 7);
+
+      for (final icon in <IconData>[
+        Icons.radar,
+        Icons.gps_fixed,
+        Icons.compare_arrows,
+        Icons.sensors,
+      ]) {
+        expect(find.byIcon(icon), findsOneWidget);
+      }
+    });
+
+    testWidgets('page 7 centralizes regional flood policy in one callout',
+        (tester) async {
+      await tester.pumpWidget(host());
+      await goToPage(tester, 7);
+
       expect(
-        find.descendant(of: row, matching: find.byIcon(icon)),
+        find.textContaining('Regional administrators may disable flood traffic'),
         findsOneWidget,
-        reason: '$title should use the same icon as the Map controls.',
       );
-      positions.add(tester.getCenter(row));
-    }
-    for (var index = 1; index < positions.length; index++) {
       expect(
-        positions[index - 1].dy,
-        lessThan(positions[index].dy),
-        reason:
-            'Introduce the recommended mode before specialist and higher-airtime modes.',
+        find.textContaining('hides Send Ping, Hybrid and Active'),
+        findsOneWidget,
       );
-    }
-
-    for (final claim in <String>[
-      'Start with Discovery Mode for general mapping',
-      'nearby repeaters directly, without forwarding',
-      'which reply directly',
-      'best balance of broad mesh coverage and low airtime use',
-      'Only that repeater responds',
-      'uses the least airtime',
-      'Alternates between discovery requests and mapping pings',
-      'Mapping pings use more airtime',
-      'uses the most airtime',
-      'Only sends mapping pings through the mesh',
-      'disabled by default in MeshMapper',
-      'most aggressive mapping mode',
-    ]) {
-      expect(find.textContaining(claim), findsOneWidget);
-    }
-
-    expect(find.textContaining('Like Active Mode'), findsNothing);
-    expect(find.textContaining('or a regional rule'), findsNothing);
-  });
-
-  testWidgets('page 7 shows each mode icon only beside its explanation',
-      (tester) async {
-    await tester.pumpWidget(host());
-    await goToPage(tester, 7);
-
-    for (final icon in <IconData>[
-      Icons.radar,
-      Icons.gps_fixed,
-      Icons.compare_arrows,
-      Icons.sensors,
-    ]) {
-      expect(find.byIcon(icon), findsOneWidget);
-    }
-  });
-
-  testWidgets('page 7 centralizes regional flood policy in one callout',
-      (tester) async {
-    await tester.pumpWidget(host());
-    await goToPage(tester, 7);
-
-    expect(
-      find.textContaining('Regional administrators may disable flood traffic'),
-      findsOneWidget,
-    );
-    expect(
-      find.textContaining('hides Send Ping, Hybrid and Active'),
-      findsOneWidget,
-    );
-    expect(find.textContaining('preserve airtime'), findsOneWidget);
-    expect(
-      find.textContaining('reduce the load MeshMapper places on the mesh'),
-      findsOneWidget,
-    );
-
-    for (final title in <String>[
-      'Discovery Mode',
-      'Trace Mode',
-      'Hybrid Mode',
-      'Active Mode',
-    ]) {
-      final row = find.widgetWithText(GuideIconRow, title);
+      expect(find.textContaining('preserve airtime'), findsOneWidget);
       expect(
-        find.descendant(
-          of: row,
-          matching:
-              find.textContaining(RegExp('regional', caseSensitive: false)),
-        ),
-        findsNothing,
-        reason: '$title should explain the mode, not repeat regional policy.',
+        find.textContaining('reduce the load MeshMapper places on the mesh'),
+        findsOneWidget,
       );
-    }
-  });
+
+      for (final title in <String>[
+        'Discovery Mode',
+        'Trace Mode',
+        'Hybrid Mode',
+        'Active Mode',
+      ]) {
+        final row = find.widgetWithText(GuideIconRow, title);
+        expect(
+          find.descendant(
+            of: row,
+            matching:
+                find.textContaining(RegExp('regional', caseSensitive: false)),
+          ),
+          findsNothing,
+          reason: '$title should explain the mode, not repeat regional policy.',
+        );
+      }
+    });
+
+  }
 
   testWidgets('page 7 owns the single 25 metre explanation', (tester) async {
     await tester.pumpWidget(host());
@@ -427,13 +452,13 @@ void main() {
     await goToPage(tester, 7);
 
     expect(
-      find.textContaining('Use the ? button on the wardriving control panel'),
+      find.textContaining(alpha ? 'Settings > Wardriving > Advanced' : 'Use the ? button on the wardriving control panel'),
       findsOneWidget,
     );
 
     await goToPage(tester, 9);
     expect(
-      find.textContaining('Use the ? button on the wardriving control panel'),
+      find.textContaining(alpha ? 'Settings > Wardriving > Advanced' : 'Use the ? button on the wardriving control panel'),
       findsNothing,
     );
   });
@@ -462,12 +487,12 @@ void main() {
     await goToPage(tester, 8);
 
     expect(
-      find.textContaining('Regional administrators may require Smart Pinging'),
+      find.textContaining(alpha ? 'Your region may set them' : 'Regional administrators may require Smart Pinging'),
       findsOneWidget,
     );
     expect(
       find.textContaining(
-        RegExp('regional administrator', caseSensitive: false),
+        RegExp(alpha ? 'your region' : 'regional administrator', caseSensitive: false),
       ),
       findsOneWidget,
     );
@@ -607,6 +632,13 @@ void main() {
     await tester.pumpWidget(host());
     await goToPage(tester, 2);
 
+    if (alpha) {
+      expect(find.textContaining('Direct checks work without a flood slot'), findsOneWidget);
+      expect(find.textContaining('Direct Discovery and Trace are available offline'), findsOneWidget);
+      await openDetails(tester, 'Why modes differ offline');
+      expect(find.textContaining('before granting a flood slot'), findsOneWidget);
+      return;
+    }
     final onlineMode = find.widgetWithText(GuideIconRow, 'Online Mode');
     expect(
       find.descendant(
@@ -713,7 +745,7 @@ void main() {
     );
 
     await goToPage(tester, 4);
-    expect(find.textContaining('Antenna: Internal / External'), findsOneWidget);
+    expect(find.textContaining(alpha ? 'Set antenna position' : 'Antenna: Internal / External'), findsOneWidget);
 
     await goToPage(tester, 9);
     expect(find.text('Legend & Info'), findsOneWidget);
@@ -732,7 +764,7 @@ void main() {
 
     await goToPage(tester, 3);
     expect(
-      find.textContaining('It does not make the device anonymous'),
+      find.textContaining(alpha ? 'It does not make your profile private' : 'It does not make the device anonymous'),
       findsOneWidget,
     );
   });

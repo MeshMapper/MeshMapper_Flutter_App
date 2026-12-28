@@ -13,6 +13,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:mesh_mapper/debug/store_capture.dart';
 import 'package:mesh_mapper/models/api_queue_item.dart';
 import 'package:mesh_mapper/models/connection_state.dart' show ConnectionStep;
 import 'package:mesh_mapper/providers/app_state_provider.dart';
@@ -5365,6 +5366,58 @@ void main() {
     return app;
   }
 
+  if (ServerConfig.isAlpha) {
+    test('Alpha Delete All keeps active logging and respects an off choice', () async {
+      const channel = MethodChannel('plugins.flutter.io/path_provider');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (_) async => recordingsDir.path);
+      addTearDown(() async {
+        await DebugFileLogger.disable();
+        messenger.setMockMethodCallHandler(channel, null);
+      });
+      final app = await provider((_, __, ___, ____) async => fail('no send'));
+      await DebugFileLogger.enable();
+      DebugFileLogger.write('INFO', 'previous sample');
+      expect(await app.deleteAllDebugLogs(), isTrue);
+      expect(app.debugLogsEnabled, isTrue);
+      expect(app.debugLogFiles, hasLength(1));
+      DebugFileLogger.write('INFO', 'fresh sample');
+      await DebugFileLogger.disable();
+      final contents = await app.debugLogFiles.single.readAsString();
+      expect(contents, contains('fresh sample'));
+      expect(contents, isNot(contains('previous sample')));
+      expect(await app.deleteAllDebugLogs(), isTrue);
+      expect(app.debugLogsEnabled, isFalse);
+      expect(app.debugLogFiles, isEmpty);
+    });
+  }
+
+  test('clearing live markers keeps the logs, statistics and History', () async {
+    final app = await provider((_, __, ___, ____) async => fail('no send'));
+    final first = buildStoreCaptureSample(
+        newest: DateTime.utc(2026, 12, 1), repeaters: []);
+    app.applyStoreCaptureSample(first);
+    final before = app.markerClearRevision;
+    app.clearLivePingMarkers();
+    expect(app.markerClearRevision, before + 1);
+    expect(app.txLogEntries, first.txLog);
+    expect(app.rxLogEntries, first.rxLog);
+    expect(app.pingStats, same(first.stats));
+    expect(app.storedNoiseFloorSessions, containsAll(first.sessions));
+    for (final time in [
+      app.txPings.first.timestamp,
+      app.rxPings.first.timestamp,
+      app.discLogEntries.first.timestamp,
+      app.traceLogEntries.first.timestamp,
+    ]) {
+      expect(app.isLiveMarkerHidden(time), isTrue);
+    }
+    app.applyStoreCaptureSample(buildStoreCaptureSample(
+        newest: DateTime.utc(2026, 12, 2), repeaters: []));
+    expect(app.isLiveMarkerHidden(app.txPings.first.timestamp), isFalse);
+  });
+
   for (final (source, receipt, expected) in [
     ('testflight', null, StoreLinks.testFlight),
     ('app_store', 'com.apple.testflight', StoreLinks.appStore),
@@ -5535,7 +5588,7 @@ void main() {
     expect(find.descendant(of: access, matching: endpoints), findsNothing);
     if (ServerConfig.isAlpha) {
       expect(endpoints, findsNothing);
-      expect(find.text('Radio Privacy'), findsOneWidget);
+      expect(find.text('Profile Visibility'), findsOneWidget);
     } else {
       expect(tester.getTopLeft(endpoints).dy,
           lessThan(tester.getTopLeft(account).dy));

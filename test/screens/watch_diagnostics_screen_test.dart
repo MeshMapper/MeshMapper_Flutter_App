@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/screens/watch_diagnostics_screen.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/services/watch/watch_bridge_service.dart';
 
 /// Renders the diagnostic in the exact shape of the 2026-08-14 incident:
@@ -32,6 +33,15 @@ void main() {
     );
     await tester.pump();
 
+    if (ServerConfig.isAlpha) {
+      expect(find.text('App not installed'), findsOneWidget);
+      expect(find.text('None yet'), findsOneWidget);
+      expect(find.text('Native WCSession'), findsNothing);
+      await tester.tap(find.text('Advanced Diagnostics'));
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(ListView), const Offset(0, -420));
+      await tester.pumpAndSettle();
+    }
     expect(find.text('Failing condition: installed'), findsOneWidget);
     expect(find.text('installed'), findsOneWidget);
     expect(find.text('canSync'), findsOneWidget);

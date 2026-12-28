@@ -197,7 +197,7 @@ class ColorPalettes {
     coverageBidir: Color(0xFF009E73),
     coverageDisc: Color(0xFFE69F00),
     coverageTx: Color(0xFFCC79A7),
-    coverageRx: Color(0xFFCC79A7),
+    coverageRx: Color(0xFF5E35B1),
     coverageDead: Color(0xFF9E9E9E),
     coverageDrop: Color(0xFFD55E00),
   );

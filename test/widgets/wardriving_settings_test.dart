@@ -87,14 +87,14 @@ void main() {
       await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
           value: _Drive(), child: const MaterialApp(home: SettingsScreen())));
       expect(find.text('API Endpoints'), findsNothing);
-      expect(find.text('Radio Privacy'), findsOneWidget);
+      expect(find.text('Profile Visibility'), findsOneWidget);
       await tester.tap(find.text('Data'));
       await tester.pumpAndSettle();
       expect(find.text('API Endpoints'), findsOneWidget);
       expect(find.text('MeshMapper only'), findsOneWidget);
       expect(find.text('Clear Ping Markers'), findsOneWidget);
       for (final (title, detail) in [
-        ('Upload Queue', 'Queued Pings'),
+        ('Upload Queue', 'All caught up'),
         ('Offline Sessions', 'No offline sessions stored'),
       ]) {
         await tester.tap(find.text(title));
@@ -105,9 +105,11 @@ void main() {
       }
       await tester.pageBack();
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Radio Privacy'));
+      await tester.tap(find.text('Profile Visibility'));
       await tester.pumpAndSettle();
-      expect(find.text('Anonymous Mode'), findsOneWidget);
+      expect(find.text('Use “Anonymous” on the radio'), findsOneWidget);
+      expect(find.text('Private'), findsNothing);
+      expect(find.text('Anonymous Mode'), findsNothing);
     });
 
     testWidgets(
@@ -234,6 +236,7 @@ void main() {
     await tester.tap(find.text('How mapping works'));
     await tester.pumpAndSettle();
     expect(find.text('Check nearby repeaters'), findsOneWidget);
+    expect(find.text('Auto-Stop After Idle'), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
     await tester.tap(find.text('Advanced'));
@@ -250,7 +253,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Auto Skip'));
     await tester.pumpAndSettle();
-    expect(find.text('Smart Pinging'), findsOneWidget);
+    expect(find.text('Smart Pinging'), findsNothing);
+    expect(find.widgetWithText(SwitchListTile, 'Auto Skip'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.info_outline).first);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Your radio keeps listening.'), findsOneWidget);
+    expect(find.textContaining('Hybrid'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

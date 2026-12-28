@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
@@ -27,8 +29,10 @@ class _State extends ChangeNotifier implements AppStateProvider {
       updatePreferences(preferences.copyWith(closeAppAfterDisconnect: value));
 
   bool alwaysAllowed = false;
+  Future<bool>? pendingPermission;
   @override
-  Future<bool> hasAlwaysLocationPermission() async => alwaysAllowed;
+  Future<bool> hasAlwaysLocationPermission() =>
+      pendingPermission ?? Future.value(alwaysAllowed);
 
   @override
   bool isSoundEnabled = false;
@@ -217,6 +221,20 @@ void main() {
     expect(find.text('Required for background mapping'), findsNothing);
     await tap(tester, 'Allowed');
     expect(location.opened, isTrue);
+    final pending = Completer<bool>();
+    state.pendingPermission = pending.future;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(find.text('Checking…'), findsOneWidget);
+    expect(
+        tester
+            .widget<ListTile>(find.widgetWithText(ListTile, 'Background Location'))
+            .onTap,
+        isNull);
+    pending.complete(false);
+    await tester.pumpAndSettle();
+    expect(find.text('Set Up'), findsOneWidget);
     expect(find.text('Exit'), findsNothing);
     await tap(tester, 'Show Repeater Names');
     expect(state.preferences.liveActivityShowNames, isFalse);

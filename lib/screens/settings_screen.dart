@@ -106,7 +106,7 @@ class SettingsScreen extends StatelessWidget {
                 icon: Icons.watch_outlined,
                 title: 'Apple Watch',
                 subtitle: ServerConfig.isAlpha
-                    ? 'Connection and diagnostics'
+                    ? 'Pairing and sync status'
                     : 'Inspect pairing and delivery state',
                 builder: (_) =>
                     WatchDiagnosticsScreen(bridge: appState.watchBridge),
@@ -125,13 +125,21 @@ class SettingsScreen extends StatelessWidget {
                   builder: (_) => const AccountSettingsPage(),
                 ),
               if (ServerConfig.isAlpha)
-                _FolderTile(
-                  icon: Icons.visibility_outlined,
-                  title: 'Radio Privacy',
-                  subtitle: appState.preferences.anonymousMode
-                      ? 'Anonymous Mode on'
-                      : 'Using your radio name',
-                  builder: (_) => const WardrivingSettingsPage.privacy(),
+                ExpansionTile(
+                  leading: const Icon(Icons.visibility_outlined),
+                  title: const Text('Profile Visibility'),
+                  subtitle: Text(appState.preferences.anonymousMode
+                      ? 'Unavailable in Alpha · Radio alias enabled'
+                      : 'Unavailable in this Alpha'),
+                  children: const [
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
+                      child: Text('This build cannot check or change who sees '
+                          'your profile and rankings. The radio setting below '
+                          'does not make your profile private.'),
+                    ),
+                    RadioNameSwitch(),
+                  ],
                 ),
               if (!kIsWeb)
                 _FolderTile(

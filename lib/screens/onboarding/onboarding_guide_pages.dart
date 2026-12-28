@@ -473,11 +473,15 @@ Widget buildAntennaPage(BuildContext context) {
     accent: accent,
     children: [
       GuideParagraph(
-        'Set the required Antenna: Internal / External control on the Map screen for the setup used on that drive.',
+        ServerConfig.isAlpha
+            ? 'On the map, tap Set antenna position. MeshMapper remembers your choice for this radio.'
+            : 'Set the required Antenna: Internal / External control on the Map screen for the setup used on that drive.',
       ),
       GuideComparison(
         left: _CompactCard(
-          title: 'Choose Internal',
+          title: ServerConfig.isAlpha
+                     ? 'Enclosed'
+                     : 'Choose Internal',
           icon: Icons.directions_car,
           color: Colors.blueGrey,
           child: Column(
@@ -491,7 +495,9 @@ Widget buildAntennaPage(BuildContext context) {
           ),
         ),
         right: _CompactCard(
-          title: 'Choose External',
+          title: ServerConfig.isAlpha
+                     ? 'In the open'
+                     : 'Choose External',
           icon: Icons.cell_tower,
           color: accent,
           child: Column(
@@ -513,7 +519,9 @@ Widget buildAntennaPage(BuildContext context) {
       ),
       GuideCallout(
         text:
-            'Choose Internal or External on the Map screen before starting a mode.',
+            ServerConfig.isAlpha
+                ? 'If you move the antenna, tap its position beside the radio name to update it before your next drive.'
+                : 'Choose Internal or External on the Map screen before starting a mode.',
         icon: Icons.touch_app,
         color: accent,
       ),
@@ -523,6 +531,41 @@ Widget buildAntennaPage(BuildContext context) {
 
 Widget buildModesPage(BuildContext context) {
   const accent = Color(0xFF00A7A7);
+  if (ServerConfig.isAlpha) {
+    return const OnboardingGuidePage(
+      title: 'Start Wardriving',
+      accent: accent,
+      children: [
+        GuideParagraph(
+            'Tap Start Wardriving on the map. MeshMapper listens for traffic and sends direct requests to nearby repeaters, including scope checks. These use local airtime without flooding the mesh.'),
+        GuideIconRow(
+          icon: Icons.radar,
+          title: 'Discovery',
+          text: 'Every 30 seconds, MeshMapper checks whether to send a direct request. Automatic checks require at least 25 metres of movement.',
+        ),
+        GuideIconRow(
+          icon: Icons.tune,
+          title: 'Include Scoped Floods',
+          text: 'Off by default. Open Settings > Wardriving > Advanced to opt in. Floods need regional permission, a named scope, an available slot and radio confirmation.',
+        ),
+        GuideIconRow(
+          icon: Icons.send,
+          title: 'Send Ping',
+          text: 'During a drive, check the scope shown beside the controls. Send Ping is available only while scoped floods are authorized and the radio is ready. Allow at least 15 seconds between floods.',
+        ),
+        GuideIconRow(
+          icon: Icons.stop_circle,
+          title: 'Stop Wardriving',
+          text: 'When parked, tap Stop Wardriving or Stop in the minimized bar. Wait for the drive to finish before disconnecting.',
+        ),
+        GuideIconRow(
+          icon: Icons.route,
+          title: 'Trace Mode',
+          text: 'To test one repeater, stop wardriving, select the repeater on the map and tap Trace Mode. Tap Stop Trace when finished.',
+        ),
+      ],
+    );
+  }
   return OnboardingGuidePage(
     title: 'Wardriving Modes',
     accent: accent,
@@ -641,6 +684,30 @@ Widget buildMapControlsPage(BuildContext context) {
 
 Widget buildSmartPingingPage(BuildContext context) {
   const accent = Color(0xFF00897B);
+  if (ServerConfig.isAlpha) {
+    return const OnboardingGuidePage(
+      title: 'Auto Skip',
+      accent: accent,
+      children: [
+        GuideParagraph(
+            'Auto Skip saves airtime by holding eligible automatic requests in squares with recent coverage.'),
+        GuideIconRow(
+          icon: Icons.hearing,
+          title: 'Listening continues',
+          text: 'MeshMapper still records what your radio hears. Keep moving and the app checks again automatically.',
+        ),
+        GuideIconRow(
+          icon: Icons.pause_circle_outline,
+          title: 'Recently mapped',
+          text: 'A skipped check is not a failed request. Auto Skip does not delay Trace Mode or Send Ping.',
+        ),
+        GuideCallout(
+          icon: Icons.tune,
+          text: 'See Settings > Wardriving > Auto Skip for the current rules. Your region may set them.',
+        ),
+      ],
+    );
+  }
   return const OnboardingGuidePage(
     title: 'Smart Pinging',
     accent: accent,
@@ -769,7 +836,9 @@ Widget buildCarpeaterPage(BuildContext context) {
         ),
       ),
       const GuideCallout(
-        text: 'Change this later under Settings > Wardriving > CARpeater.',
+        text: ServerConfig.isAlpha
+                  ? 'Change this later under Settings > Wardriving > CARpeaters.'
+                  : 'Change this later under Settings > Wardriving > CARpeater.',
         icon: Icons.settings,
         color: accent,
       ),
@@ -904,17 +973,23 @@ Widget buildResultsPage(BuildContext context) {
   final results = <(String, String, Color)>[
     (
       'BIDIR',
-      'your mapping ping routed through the mesh to an observer and your radio heard a repeat. Happens in Active and Hybrid modes.',
+      ServerConfig.isAlpha
+          ? 'your mapping ping routed through the mesh to an observer and your radio heard a repeat.'
+          : 'your mapping ping routed through the mesh to an observer and your radio heard a repeat. Happens in Active and Hybrid modes.',
       PingColors.coverageBidir
     ),
     (
       'DISC',
-      'a repeater responded to your discovery or trace request. Happens in Discovery, Hybrid, and Trace modes.',
+      ServerConfig.isAlpha
+          ? 'a repeater replied directly to your Discovery or Trace request.'
+          : 'a repeater responded to your discovery or trace request. Happens in Discovery, Hybrid, and Trace modes.',
       PingColors.coverageDisc
     ),
     (
       'TX',
-      'your mapping ping reached an observer through the mesh, but your radio heard no repeats. Happens in Active and Hybrid modes.',
+      ServerConfig.isAlpha
+          ? 'an observer received your mapping ping, but your radio heard no repeat.'
+          : 'your mapping ping reached an observer through the mesh, but your radio heard no repeats. Happens in Active and Hybrid modes.',
       PingColors.coverageTx
     ),
     (
@@ -924,12 +999,16 @@ Widget buildResultsPage(BuildContext context) {
     ),
     (
       'DEAD',
-      'your radio heard a repeat, but the message never reached an observer. Happens in Active and Hybrid modes.',
+      ServerConfig.isAlpha
+          ? 'your radio heard a repeat, but no observer reported your ping.'
+          : 'your radio heard a repeat, but the message never reached an observer. Happens in Active and Hybrid modes.',
       PingColors.coverageDead
     ),
     (
       'DROP',
-      'either no repeater was heard or no repeater responded to your discovery request. Happens in Active, Hybrid, and Discovery modes.',
+      ServerConfig.isAlpha
+          ? 'no eligible reply was recorded for this check. One missed reply cannot establish a dead zone.'
+          : 'either no repeater was heard or no repeater responded to your discovery request. Happens in Active, Hybrid, and Discovery modes.',
       PingColors.coverageDrop
     ),
   ];
@@ -1181,14 +1260,18 @@ Widget buildOnlineOfflinePage(BuildContext context) {
         icon: Icons.cloud_done,
         title: 'Online Mode',
         text:
-            'Coverage is queued and uploaded to MeshMapper while you drive. Online Mode enables Hybrid and Active modes where allowed by your region. Smart Pinging is enabled by default.',
+            ServerConfig.isAlpha
+                ? 'Coverage uploads to MeshMapper Development as you drive. Direct checks work without a flood slot.'
+                : 'Coverage is queued and uploaded to MeshMapper while you drive. Online Mode enables Hybrid and Active modes where allowed by your region. Smart Pinging is enabled by default.',
         color: accent,
       ),
       GuideIconRow(
         icon: Icons.phone_android,
         title: 'Offline Mode',
         text:
-            'Coverage is saved locally on your phone instead of being uploaded. Only Discovery and Trace modes are available. Use it when mobile data is poor, MeshMapper is undergoing maintenance, or you want to collect without uploading coverage to MeshMapper yet.',
+            ServerConfig.isAlpha
+                ? 'Save a drive on your phone. Direct Discovery and Trace are available offline. Scoped floods and Send Ping need an online connection.'
+                : 'Coverage is saved locally on your phone instead of being uploaded. Only Discovery and Trace modes are available. Use it when mobile data is poor, MeshMapper is undergoing maintenance, or you want to collect without uploading coverage to MeshMapper yet.',
         color: Colors.blueGrey,
       ),
       GuideCallout(
@@ -1209,13 +1292,17 @@ Widget buildOnlineOfflinePage(BuildContext context) {
         children: [
           GuideCallout(
             text:
-                'Eligible sessions get a TX slot when one is available. This is server capacity, separate from radio channels. Manual pings, Active and Hybrid share that slot and require Flood Traffic. Discovery and Trace work without a slot.',
+                ServerConfig.isAlpha
+                    ? 'The server checks permission for the current region, radio preset and named scope before granting a flood slot.'
+                    : 'Eligible sessions get a TX slot when one is available. This is server capacity, separate from radio channels. Manual pings, Active and Hybrid share that slot and require Flood Traffic. Discovery and Trace work without a slot.',
             icon: Icons.air,
             color: accent,
           ),
           GuideCallout(
             text:
-                'Manual pings, Hybrid and Active require an online session. Smart Pinging is also unavailable because the app cannot check recent server coverage.',
+                ServerConfig.isAlpha
+                    ? 'Offline, MeshMapper cannot check the latest server coverage or renew a flood slot.'
+                    : 'Manual pings, Hybrid and Active require an online session. Smart Pinging is also unavailable because the app cannot check recent server coverage.',
             icon: Icons.cloud_off,
             color: Colors.blueGrey,
           ),
@@ -1255,24 +1342,41 @@ Widget buildPrivacyPage(BuildContext context) {
             'The public coverage maps do not expose your individual coverage points, precise GPS coordinates, or companion public key.',
         color: accent,
       ),
-      GuideIconRow(
-        icon: Icons.cell_tower,
-        title: 'Broadcast My Coordinates',
-        text:
-            'Off by default. GPS goes to MeshMapper for coverage. If you turn this on, anyone with a compatible decoder and the public group key can read your location, even in Anonymous Mode. Mapping pings omit names and do not appear in text chat.',
-        color: Colors.blue,
-      ),
-      GuideIconRow(
-        icon: Icons.person_off,
-        title: 'Anonymous Mode',
-        text:
-            'Anonymous Mode hides your companion name and removes you from the public leaderboard. It does not make the device anonymous to MeshMapper. Its public key is still used to authenticate and associate the session.',
-        color: accent,
-      ),
-      GuideCallout(
-          text: 'Find these controls under Settings > Wardriving.',
-          icon: Icons.settings,
-          color: accent),
+      if (ServerConfig.isAlpha) ...[
+        GuideIconRow(
+          icon: Icons.location_on_outlined,
+          title: 'Location',
+          text: 'This Alpha leaves GPS coordinates out of mapping pings sent over the radio. Coverage uploads still include your location.',
+        ),
+        GuideIconRow(
+          icon: Icons.person_outline,
+          title: 'Profile Visibility',
+          text: 'Profile Visibility is unavailable in this Alpha. Under Settings > Account & Access > Profile Visibility, the optional “Anonymous” alias changes the radio and session name only. It does not make your profile private.',
+        ),
+        GuideCallout(
+          icon: Icons.info_outline,
+          text: 'MeshMapper still receives your radio key. If you use the alias, use Disconnect to restore the radio name.',
+        ),
+      ] else ...[
+        GuideIconRow(
+          icon: Icons.cell_tower,
+          title: 'Broadcast My Coordinates',
+          text:
+              'Off by default. GPS goes to MeshMapper for coverage. If you turn this on, anyone with a compatible decoder and the public group key can read your location, even in Anonymous Mode. Mapping pings omit names and do not appear in text chat.',
+          color: Colors.blue,
+        ),
+        GuideIconRow(
+          icon: Icons.person_off,
+          title: 'Anonymous Mode',
+          text:
+              'Anonymous Mode hides your companion name and removes you from the public leaderboard. It does not make the device anonymous to MeshMapper. Its public key is still used to authenticate and associate the session.',
+          color: accent,
+        ),
+        GuideCallout(
+            text: 'Find these controls under Settings > Wardriving.',
+            icon: Icons.settings,
+            color: accent),
+      ],
     ],
   );
 }
@@ -1299,7 +1403,9 @@ Widget buildAccountPage(BuildContext context) {
         title: 'How to claim a repeater',
         children: [
           GuideBullet(
-              'Select a repeater on the Map, tap Manage, sign in with its admin password, and tap Claim.'),
+              ServerConfig.isAlpha
+                  ? 'Select a repeater on the map, tap Admin, sign in with its admin password and tap Claim.'
+                  : 'Select a repeater on the Map, tap Manage, sign in with its admin password, and tap Claim.'),
           GuideBullet(
               'Once claimed, your MyMeshMapper identity is publicly listed as an administrator.'),
           GuideBullet(
@@ -1315,7 +1421,9 @@ Widget buildAccountPage(BuildContext context) {
       ),
       GuideCallout(
         text:
-            'Open Settings > MeshMapper Account to sign in. Connect your companion afterward to link it.',
+            ServerConfig.isAlpha
+                ? 'Under Settings > Account & Access, open MeshMapper Account. Sign in and connect your companion to link it.'
+                : 'Open Settings > MeshMapper Account to sign in. Connect your companion afterward to link it.',
         icon: Icons.login,
         color: accent,
       ),
@@ -1334,9 +1442,13 @@ Widget buildHelpPage(BuildContext context) {
       GuideSectionLabel('Before you start'),
       GuideBullet('Connect your radio and choose Online or Offline.'),
       GuideBullet(
-          'Set Antenna to Internal or External. Configure a CARpeater if one travels with you.'),
+          ServerConfig.isAlpha
+              ? 'Choose In the open or Enclosed for your antenna. Configure a CARpeater if one travels with you.'
+              : 'Set Antenna to Internal or External. Configure a CARpeater if one travels with you.'),
       GuideBullet(
-          'On the Map, start Discovery Mode for general mapping. Tap the running mode again to stop.'),
+          ServerConfig.isAlpha
+              ? 'Tap Start Wardriving on the map. When parked at the end of your drive, tap Stop Wardriving.'
+              : 'On the Map, start Discovery Mode for general mapping. Tap the running mode again to stop.'),
       GuideSectionLabel('Need help?'),
       GuideIconRow(
         icon: Icons.feedback_outlined,
@@ -1364,7 +1476,9 @@ Widget buildHelpPage(BuildContext context) {
       ]),
       GuideCallout(
         text:
-            'Set up your radio and choose a mode before moving. Do not operate the app while driving.',
+            ServerConfig.isAlpha
+                ? 'Set up your radio and start your drive while parked. Do not operate the app while driving.'
+                : 'Set up your radio and choose a mode before moving. Do not operate the app while driving.',
         icon: Icons.no_crash,
         color: Colors.red,
       ),

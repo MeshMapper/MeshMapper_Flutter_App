@@ -62,7 +62,7 @@ struct SettingsPage: View {
         }
 
         Toggle(
-          "When available, show ping option",
+          "Show Ping Shortcut",
           isOn: $settings.showPingWhenAvailable
         )
 

@@ -37,7 +37,18 @@ class DataSettingsPage extends StatelessWidget {
 
   List<Widget> _overview(BuildContext context, AppStateProvider app) {
     final sessions = app.offlineSessions;
-    final uploaded = sessions.where((session) => session.uploaded).length;
+    var uploaded = 0, recording = 0, local = 0, pending = 0;
+    for (final session in sessions) {
+      if (app.isRecordingSession(session.filename)) {
+        recording++;
+      } else if (session.uploaded) {
+        uploaded++;
+      } else if (session.localOnly) {
+        local++;
+      } else {
+        pending++;
+      }
+    }
     final held = app.heldUploadCount;
     final waiting = app.queueSize;
     Widget folder(IconData icon, String title, String subtitle, Widget page) =>
@@ -56,19 +67,16 @@ class DataSettingsPage extends StatelessWidget {
             Icons.cloud_outlined,
             'API Endpoints',
             // Alpha suspends forwarding to custom destinations.
-            'MeshMapper only',
+            app.preferences.customApiEnabled
+                ? 'MeshMapper only · Custom forwarding paused on Dev'
+                : 'MeshMapper only',
             const ApiEndpointsSettingsPage()),
       ]),
       SettingsSectionCard(title: 'Current Session', children: [
         folder(
             Icons.cloud_upload_outlined,
             'Upload Queue',
-            waiting == 0 && held == 0
-                ? 'All caught up'
-                : [
-                    if (waiting > 0) '$waiting waiting',
-                    if (held > 0) '$held unconfirmed',
-                  ].join(' · '),
+            _queueStatus(waiting, held),
             const DataSettingsPage._(_DataView.queue)),
         ListTile(
           leading: const Icon(Icons.delete_sweep_outlined),
@@ -83,15 +91,48 @@ class DataSettingsPage extends StatelessWidget {
                 ? Icons.warning_amber
                 : Icons.cloud_off_outlined,
             'Offline Sessions',
-            app.hasUnsavedSessions
-                ? 'Unsaved changes. Tap to retry.'
-                : sessions.isEmpty
-                    ? 'No offline sessions stored'
-                    : '${sessions.length - uploaded} pending · $uploaded uploaded',
+            sessions.isEmpty
+                ? 'No saved sessions'
+                : [
+                    if (pending > 0)
+                      uploaded == 0
+                          ? '$pending awaiting upload'
+                          : '$pending pending',
+                    if (uploaded > 0) '$uploaded uploaded',
+                    if (recording > 0) '$recording recording',
+                    if (local > 0) '$local local only',
+                  ].join(' · '),
             const DataSettingsPage._(_DataView.sessions)),
+        if (app.hasUnsavedSessions) _retrySave(context, app),
       ]),
     ];
   }
+
+  String _queueStatus(int waiting, int held) {
+    if (waiting == 0 && held == 0) return 'All caught up';
+    if (waiting == 0) return '$held awaiting confirmation';
+    if (held == 0) return '$waiting ${waiting == 1 ? 'ping' : 'pings'} waiting';
+    return '$waiting waiting · $held unconfirmed';
+  }
+
+  Widget _retrySave(BuildContext context, AppStateProvider appState) =>
+      ListTile(
+        leading: const Icon(Icons.warning_amber, color: Colors.orange),
+        title: const Text('Session changes are only in memory'),
+        subtitle: const Text('Keep MeshMapper open until saving succeeds.'),
+        trailing: TextButton(
+          onPressed: () async {
+            final saved = await appState.retrySessionSave();
+            if (!context.mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(saved
+                  ? 'Session changes saved'
+                  : 'Still unable to save. Check available storage.'),
+            ));
+          },
+          child: const Text(ServerConfig.isAlpha ? 'Retry Save' : 'Retry save'),
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -108,127 +149,141 @@ class DataSettingsPage extends StatelessWidget {
           if (ServerConfig.isAlpha && _view == _DataView.overview)
             ..._overview(context, appState),
           if (!ServerConfig.isAlpha || _view == _DataView.queue)
-          SettingsSectionCard(title: ServerConfig.isAlpha ? null : 'Current Session', children: [
-            ListTile(
-              leading: const Icon(Icons.cloud_queue),
-              title: const Text('Queued Pings'),
-              subtitle: Text('${appState.queueSize} items waiting'),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
+            SettingsSectionCard(
+                title: ServerConfig.isAlpha ? null : 'Current Session',
                 children: [
-                  IconButton(
-                    icon: const Icon(Icons.cloud_upload),
-                    onPressed: appState.queueSize > 0
-                        ? () => appState.forceUploadQueue()
-                        : null,
-                    tooltip: 'Force upload',
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.delete_outline),
-                    onPressed:
-                        appState.queueSize > 0 || appState.heldUploadCount > 0
-                            ? () => _confirmClearQueue(context, appState)
-                            : null,
-                    tooltip: 'Clear queue',
-                  ),
-                ],
-              ),
-            ),
-            if (appState.heldUploadCount > 0)
-              ListTile(
-                leading: const Icon(Icons.hourglass_bottom),
-                title: const Text('Unconfirmed Uploads'),
-                subtitle:
-                    Text('Sent but not confirmed: ${appState.heldUploadCount}. '
-                        'Kept on this phone and checked with the server when '
-                        'the radio and account that sent them connect again. '
-                        'Removed unchecked after 90 days, or when the account '
-                        'or the upload key of this app changes. Clearing the '
-                        'queue while that radio is connected discards them.'),
-              ),
-            if (!ServerConfig.isAlpha) ListTile(
-              leading: const Icon(Icons.delete_sweep),
-              title: const Text('Clear Map Markers'),
-              subtitle: const Text('Remove all TX/RX markers from map'),
-              onTap: () => _confirmClearPings(context, appState),
-            ),
-          ]),
+                  if (ServerConfig.isAlpha) ...[
+                    ListTile(
+                      leading: const Icon(Icons.cloud_queue),
+                      title: Text(_queueStatus(
+                          appState.queueSize, appState.heldUploadCount)),
+                    ),
+                    if (appState.queueSize > 0)
+                      ListTile(
+                        leading: const Icon(Icons.cloud_upload),
+                        title: const Text('Force Upload'),
+                        onTap: () => appState.forceUploadQueue(),
+                      ),
+                  ] else
+                    ListTile(
+                      leading: const Icon(Icons.cloud_queue),
+                      title: const Text('Queued Pings'),
+                      subtitle: Text('${appState.queueSize} items waiting'),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            icon: const Icon(Icons.cloud_upload),
+                            onPressed: appState.queueSize > 0
+                                ? () => appState.forceUploadQueue()
+                                : null,
+                            tooltip: 'Force upload',
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.delete_outline),
+                            onPressed: appState.queueSize > 0 ||
+                                    appState.heldUploadCount > 0
+                                ? () => _confirmClearQueue(context, appState)
+                                : null,
+                            tooltip: 'Clear queue',
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (appState.heldUploadCount > 0)
+                    ListTile(
+                      leading: const Icon(Icons.hourglass_bottom),
+                      title: const Text('Unconfirmed Uploads'),
+                      subtitle: Text(
+                          'Sent but not confirmed: ${appState.heldUploadCount}. '
+                          'Kept on this phone and checked with the server when '
+                          'the radio and account that sent them connect again. '
+                          'Removed unchecked after 90 days, or when the account '
+                          'or the upload key of this app changes. Clearing the '
+                          'queue while that radio is connected discards them.'),
+                    ),
+                  if (ServerConfig.isAlpha &&
+                      (appState.queueSize > 0 || appState.heldUploadCount > 0))
+                    ListTile(
+                      leading: const Icon(Icons.delete_outline),
+                      title: const Text('Clear Queue'),
+                      onTap: () => _confirmClearQueue(context, appState),
+                    ),
+                  if (!ServerConfig.isAlpha)
+                    ListTile(
+                      leading: const Icon(Icons.delete_sweep),
+                      title: const Text('Clear Map Markers'),
+                      subtitle: const Text('Remove all TX/RX markers from map'),
+                      onTap: () => _confirmClearPings(context, appState),
+                    ),
+                ]),
 
           // Offline Sessions
           if (!ServerConfig.isAlpha || _view == _DataView.sessions)
-          SettingsSectionCard(title: ServerConfig.isAlpha ? null : 'Offline Sessions', children: [
-            if (appState.hasUnsavedSessions)
-              ListTile(
-                leading: const Icon(Icons.warning_amber, color: Colors.orange),
-                title: const Text('Session changes are only in memory'),
-                subtitle:
-                    const Text('Keep MeshMapper open until saving succeeds.'),
-                trailing: TextButton(
-                  onPressed: () async {
-                    final saved = await appState.retrySessionSave();
-                    if (!context.mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                      content: Text(saved
-                          ? 'Session changes saved'
-                          : 'Still unable to save. Check available storage.'),
-                    ));
-                  },
-                  child: const Text('Retry save'),
-                ),
-              )
-            else if (appState.offlineSessions.isEmpty)
-              ListTile(
-                leading: Icon(Icons.cloud_off, color: Colors.grey.shade400),
-                title: Text(
-                  'No offline sessions stored',
-                  style: TextStyle(color: Colors.grey.shade500),
-                ),
-                subtitle: Text(
-                  'Sessions recorded in offline mode will appear here',
-                  style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
-                ),
-              ),
-            if (appState.offlineSessions.isNotEmpty)
-              ...appState.offlineSessions.map((session) => _OfflineSessionTile(
-                    session: session,
-                    recording: appState.isRecordingSession(session.filename),
-                    enabled: !appState.isUploadingOfflineSession &&
-                        !appState.isSwitchingServer &&
-                        !appState.hasUnsavedSessions,
-                    onUpload: () => _uploadOfflineSession(
-                        context, appState, session.filename),
-                    onDelete: () => _confirmDeleteOfflineSession(
-                        context, appState, session.filename),
-                    onDownload: (origin) => _downloadOfflineSession(
-                        context, appState, session.filename, origin),
-                  )),
-            // Export all: only with sessions to export (the empty state above
-            // says there are none). Never deletes or marks them uploaded.
-            if (appState.offlineSessions.isNotEmpty)
-              Builder(
-                builder: (tileContext) {
-                  final exporting = appState.isExportingOfflineSessions;
-                  final count = appState.offlineSessions.length;
-                  return ListTile(
-                    leading: const Icon(Icons.download, color: Colors.blue),
-                    title: const Text('Export all'),
-                    subtitle: Text(count == 1
-                        ? '1 session as a JSON file'
-                        : '$count sessions as JSON files'),
-                    trailing: exporting
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : null,
-                    enabled: !exporting,
-                    onTap: () => _exportAllOfflineSessions(
-                        context, appState, globalRectOf(tileContext)),
-                  );
-                },
-              ),
-          ]),
+            SettingsSectionCard(
+                title: ServerConfig.isAlpha ? null : 'Offline Sessions',
+                children: [
+                  if (appState.hasUnsavedSessions)
+                    _retrySave(context, appState)
+                  else if (appState.offlineSessions.isEmpty)
+                    ListTile(
+                      leading:
+                          Icon(Icons.cloud_off, color: Colors.grey.shade400),
+                      title: Text(
+                        'No offline sessions stored',
+                        style: TextStyle(color: Colors.grey.shade500),
+                      ),
+                      subtitle: Text(
+                        'Sessions recorded in offline mode will appear here',
+                        style: TextStyle(
+                            fontSize: 12, color: Colors.grey.shade400),
+                      ),
+                    ),
+                  if (appState.offlineSessions.isNotEmpty)
+                    ...appState.offlineSessions
+                        .map((session) => _OfflineSessionTile(
+                              session: session,
+                              recording:
+                                  appState.isRecordingSession(session.filename),
+                              enabled: !appState.isUploadingOfflineSession &&
+                                  !appState.isSwitchingServer &&
+                                  !appState.hasUnsavedSessions,
+                              onUpload: () => _uploadOfflineSession(
+                                  context, appState, session.filename),
+                              onDelete: () => _confirmDeleteOfflineSession(
+                                  context, appState, session.filename),
+                              onDownload: (origin) => _downloadOfflineSession(
+                                  context, appState, session.filename, origin),
+                            )),
+                  // Export all: only with sessions to export (the empty state above
+                  // says there are none). Never deletes or marks them uploaded.
+                  if (appState.offlineSessions.isNotEmpty)
+                    Builder(
+                      builder: (tileContext) {
+                        final exporting = appState.isExportingOfflineSessions;
+                        final count = appState.offlineSessions.length;
+                        return ListTile(
+                          leading:
+                              const Icon(Icons.download, color: Colors.blue),
+                          title: const Text('Export all'),
+                          subtitle: Text(count == 1
+                              ? '1 session as a JSON file'
+                              : '$count sessions as JSON files'),
+                          trailing: exporting
+                              ? const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child:
+                                      CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : null,
+                          enabled: !exporting,
+                          onTap: () => _exportAllOfflineSessions(
+                              context, appState, globalRectOf(tileContext)),
+                        );
+                      },
+                    ),
+                ]),
         ],
       ),
     );
@@ -240,7 +295,11 @@ class DataSettingsPage extends StatelessWidget {
       builder: (context) => AlertDialog(
         title: const Text('Clear Queue?'),
         content: Text(
-          'This will permanently delete ${appState.queueSize} queued pings that haven\'t been uploaded yet.'
+          ServerConfig.isAlpha
+              ? 'This will clear ${appState.queueSize} waiting '
+                '${appState.queueSize == 1 ? 'ping' : 'pings'}.'
+                '${appState.heldUploadCount > 0 ? ' Of the ${appState.heldUploadCount} unconfirmed across all radios, only those for the connected radio will be cleared and no longer checked.' : ''}'
+              : 'This will permanently delete ${appState.queueSize} queued pings that haven\'t been uploaded yet.'
           '${appState.heldUploadCount > 0 ? ' Unconfirmed uploads of the connected radio are discarded too.' : ''}',
         ),
         actions: [
@@ -271,9 +330,11 @@ class DataSettingsPage extends StatelessWidget {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Clear Map Markers?'),
+        title: const Text(ServerConfig.isAlpha ? 'Clear Ping Markers?' : 'Clear Map Markers?'),
         content: const Text(
-          'This will remove all markers from the map. This won\'t affect uploaded data.',
+          ServerConfig.isAlpha
+              ? 'Only the markers on your live map will be cleared. Your logs, stats and Top Heard will stay the same.'
+              : 'This will remove all markers from the map. This won\'t affect uploaded data.',
         ),
         actions: [
           TextButton(
@@ -282,7 +343,13 @@ class DataSettingsPage extends StatelessWidget {
           ),
           TextButton(
             onPressed: () {
-              appState.clearPings();
+              if (ServerConfig.isAlpha) {
+                appState.clearLivePingMarkers();
+                ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Ping markers cleared')));
+              } else {
+                appState.clearPings();
+              }
               Navigator.pop(context);
             },
             child: const Text('Clear'),
@@ -681,7 +748,7 @@ class _OfflineSessionTile extends StatelessWidget {
         if (!isUploaded)
           IconButton(
             icon: const Icon(Icons.cloud_upload),
-            onPressed: uploadEnabled ? onUpload : null,
+            onPressed: uploadEnabled && !(ServerConfig.isAlpha && session.localOnly && session.source == null) ? onUpload : null,
             tooltip: 'Upload session',
             color: uploadEnabled ? Colors.green : Colors.grey,
           ),

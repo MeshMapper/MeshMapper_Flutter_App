@@ -274,7 +274,10 @@ class _StatusBarState extends State<StatusBar> {
       case 'scope':
         return (
           'Scopes',
-          'Repeaters that answered a scope request this session, one per answer, as listed under SCP in the Log tab. '
+          ServerConfig.isAlpha
+              ? 'Scope replies received this session. See SCP in the Log tab. '
+                'A reply does not grant permission to send floods.'
+              : 'Repeaters that answered a scope request this session, one per answer, as listed under SCP in the Log tab. '
               'In Discovery and Hybrid modes, MeshMapper asks the strongest nearby repeaters which scopes they carry.',
           Icons.travel_explore,
           PingColors.scopesFor(Theme.of(context).brightness)

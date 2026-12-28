@@ -745,11 +745,17 @@ After admission, Alpha allows six seconds for the named scope write and its own 
 
 General offers System, Light and Dark themes, units, independent sounds and platform controls. The first sound enabled after a muted upgrade leaves the other two silent. System follows device appearance at launch and while the app is open.
 
-Map groups offline tiles, coverage and markers. The previews draw a local sample neighbourhood with the same repeater chips, GPS silhouettes and ping markers as the map. They need no location or tile requests. Coverage Appearance stages palette, opacity, coverage lines and ping shape until Apply. Its sample reads the selected palette directly so a preview cannot change the active map colours. GPS Marker and Top Heard use the existing display preferences. On phones the downloaded-only switch and storage limit are in Offline Maps. Recent Only uses the effective Smart Pinging window.
+Map groups offline tiles, coverage and markers. The previews draw a local sample neighbourhood using the map's repeater chips, GPS shapes and ping symbols. They need no location or tile requests. Coverage Appearance stages palette and opacity until Apply. The live map, History, Legend & Info and the preview use six fixed Alpha symbols and ignore any saved ping shape. Show Coverage Lines lives under the selected repeater's coverage totals. Offline Maps holds the downloaded-only switch and Manage Storage. Recent Only uses the effective Auto Skip window.
 
-Wardriving groups mapping help, Auto Skip, Trace Mode, CARpeaters and Advanced. Advanced contains scoped floods, minimum distance, Path Bytes and Strong Signal Filter. Trace Mode holds Trace interval and Trace Bytes. Radio Privacy in Account & Access controls Anonymous Mode on the companion. It does not change profile visibility. Data contains API Endpoints, Upload Queue, Clear Ping Markers and Offline Sessions. Dev keeps custom forwarding suspended.
+Wardriving groups mapping help, Auto Skip, Trace Mode, CARpeaters and Advanced. Advanced contains scoped floods, minimum distance, Path Bytes and Strong Signal Filter. Trace Mode holds Trace interval and Trace Bytes. Connection and the map header share the per-radio antenna choice. First-use setup never starts a drive by itself.
 
-The map header holds antenna selection. Show Send Ping only with a current scope grant and disable it during temporary waits. The minimized drive bar keeps Stop and the activity visible. Use the resolved session activity for a recent coverage deferral. When disconnected, a saved preference alone must not display a paused flood notice. A paused drive can open Advanced for scope setup or explicitly request renewed access.
+Account & Access lists Profile Visibility between MeshMapper Account and Installation Status. Until the server can confirm the owner's choice, the Alpha row explains that visibility is unavailable. Keep the existing radio name preference separate. Changing an advertised name cannot protect a profile or remove it from public rankings.
+
+Data contains API Endpoints, Upload Queue, Clear Ping Markers and Offline Sessions. Clear Ping Markers hides the current observations by timestamp on the live map. Preserve stats, logs, History, Top Heard and pending uploads. Dev keeps custom forwarding suspended. Changing the custom destination clears consent to include the radio ID in Alpha.
+
+Debug Logs sits under About & Support. Deleting files while logging starts a new log. On iPhone, Apple Watch shows pairing and sync status with the existing bridge details under Advanced Diagnostics. Last Successful Send means the phone accepted the update, without confirming receipt on the watch.
+
+Show Send Ping only with a current scope grant and disable it during temporary waits. The minimized drive bar keeps Stop and the activity visible. Use the resolved session activity for a recent coverage deferral. When disconnected, a saved preference alone must not display a paused flood notice. A paused drive can open Advanced for scope setup or explicitly request renewed access.
 
 ### Auto-Ping Modes
 

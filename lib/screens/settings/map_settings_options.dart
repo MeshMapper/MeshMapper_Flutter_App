@@ -55,13 +55,7 @@ class _GpsMarkerPage extends StatelessWidget {
     final prefs = app.preferences;
     final style = prefs.gpsMarkerStyle;
     final color = GpsMarkerColors.normalize(prefs.gpsMarkerColor);
-    Widget icon(String shape) => CustomPaint(
-          // Map bitmaps are immutable. Recreate on colour changes too.
-          key: ValueKey((shape, color)),
-          size: const Size.square(32),
-          painter: (gpsMarkerPainters[shape] ?? gpsMarkerPainters['arrow']!)(
-              GpsMarkerColors.forStyle(shape, color)),
-        );
+    Widget icon(String shape) => _sampleGpsMarker(shape, color);
 
     return _MapPage(title: 'GPS Marker', children: [
       _MapSample(
@@ -133,17 +127,9 @@ class _CoverageAppearance extends StatefulWidget {
 class _CoverageAppearanceState extends State<_CoverageAppearance> {
   late double opacity = widget.initial.coverageOverlayOpacity.clamp(0.3, 1.0);
   late String palette = widget.initial.colorVisionType;
-  late String shape = widget.initial.markerStyle;
-  late bool lines = widget.initial.showRepeaterCoverageLines;
 
   void _apply() {
     final app = context.read<AppStateProvider>();
-    if (shape != widget.initial.markerStyle) {
-      app.updatePreferences(app.preferences.copyWith(markerStyle: shape));
-    }
-    if (lines != widget.initial.showRepeaterCoverageLines) {
-      app.setShowRepeaterCoverageLines(lines);
-    }
     if (opacity != widget.initial.coverageOverlayOpacity) {
       app.setCoverageOverlayOpacity(opacity);
     }
@@ -162,8 +148,6 @@ class _CoverageAppearanceState extends State<_CoverageAppearance> {
         prefs: widget.initial.copyWith(
           colorVisionType: palette,
           coverageOverlayOpacity: opacity,
-          markerStyle: shape,
-          showRepeaterCoverageLines: lines,
         ),
         showPings: true,
       ),
@@ -212,37 +196,6 @@ class _CoverageAppearanceState extends State<_CoverageAppearance> {
                 value: key,
               ),
           ]),
-        ),
-      ]),
-      // Keep both choices accessible while the map still uses them.
-      SettingsSectionCard(children: [
-        SwitchListTile(
-          secondary: const Icon(Icons.hub),
-          title: const Text('Repeater Coverage Lines'),
-          subtitle: const Text(
-              'Connect a selected repeater to the squares that heard it.'),
-          value: lines,
-          onChanged: (value) => setState(() => lines = value),
-        ),
-        ListTile(
-          leading: const Icon(Icons.place),
-          title: const Text('Map Marker Style'),
-          subtitle: DropdownButton<String>(
-            isExpanded: true,
-            value: const ['dot', 'circle', 'pin', 'diamond'].contains(shape)
-                ? shape
-                : 'dot',
-            items: [
-              for (final key in const ['dot', 'circle', 'pin', 'diamond'])
-                DropdownMenuItem(
-                  value: key,
-                  child: Text(MapSettingsPage._markerStyleLabel(key)),
-                ),
-            ],
-            onChanged: (value) {
-              if (value != null) setState(() => shape = value);
-            },
-          ),
         ),
       ]),
       FilledButton(
