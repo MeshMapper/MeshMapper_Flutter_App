@@ -729,7 +729,11 @@ Discovery pings use the MeshCore control data protocol to directly query nearby 
 
 **API Payload**: Type `"DISC"` with fields: `lat`, `lon`, `repeater_id`, `node_type`, `local_snr`, `local_rssi`, `remote_snr`, `public_key`, `timestamp`, `external_antenna`, `noisefloor`.
 
-### Stage 3 timing tests
+### Stage 3 admission and timing
+
+`UserPreferences.includeScopedFloods` starts off, including on upgrade. `personalFloodScopes` stores only names explicitly chosen for each member. The older Flood and Hybrid settings never opt a driver in.
+
+`ApiService.requestAuth` accepts optional `requestFlood` and `floodScope` on live admission. Omitting both preserves the existing protocol. Pass the intended member as `iataCode` with a personal name. A missing `wardriving_scope` means unknown policy. Explicit null permits a personal name when the effective preset allows floods, including for a saved regional `#*`. Never apply the legacy `scopes` list as a 1.6 grant. Require `txAllowed`, a validated `floodScope` and a successful radio configuration before a flood. Activity may withdraw permission. It cannot acquire a new slot. The active controls still use legacy admission.
 
 `lib/services/wardriving_schedule.dart` models a drive with a monotonic clock. Discovery runs every 30 seconds. Optional scheduled floods use the longer of the mapper's preference and the current member's minimum. Supply that minimum only after the server grants a slot and the radio accepts the scope. Call `beginDispatch` immediately before a radio write, then report success or failure. A pending write blocks overlapping sends even across a transfer. The scheduler is tested in isolation and has no connection to live controls yet.
 

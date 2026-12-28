@@ -1,6 +1,7 @@
 import '../utils/reporting_watts.dart';
 import '../utils/gps_marker_colors.dart';
 import '../utils/public_key.dart';
+import 'flood_scope.dart';
 
 /// User preferences for wardriving configuration
 /// Reference: Settings in wardrive.js
@@ -114,6 +115,12 @@ class UserPreferences {
   /// controls. Default off; auto-flipped by the auth response's flood_disabled
   /// flag when the region allows flooding.
   final bool floodTrafficEnabled;
+
+  /// Explicit intent only. Legacy automatic flood and Hybrid settings never
+  /// opt a mapper in, and this switch alone grants no permission to send.
+  final bool includeScopedFloods;
+
+  final PersonalFloodScopes personalFloodScopes;
 
   /// Legacy preference kept for storage compatibility. No radio slot is touched.
   final bool deleteChannelOnDisconnect;
@@ -231,6 +238,8 @@ class UserPreferences {
     this.broadcastCoords = false,
     this.discDropEnabled = false,
     this.floodTrafficEnabled = false,
+    this.includeScopedFloods = false,
+    this.personalFloodScopes = const PersonalFloodScopes(),
     this.deleteChannelOnDisconnect = true,
     this.minPingDistanceMeters = 25,
     this.autoStopAfterIdle = true,
@@ -309,6 +318,9 @@ class UserPreferences {
       broadcastCoords: read<bool>('broadcastCoords') ?? false,
       discDropEnabled: read<bool>('discDropEnabled') ?? false,
       floodTrafficEnabled: read<bool>('floodTrafficEnabled') ?? false,
+      includeScopedFloods: read<bool>('includeScopedFloods') ?? false,
+      personalFloodScopes:
+          PersonalFloodScopes.fromJson(json['personalFloodScopes']),
       deleteChannelOnDisconnect:
           read<bool>('deleteChannelOnDisconnect') ?? true,
       minPingDistanceMeters: read<int>('minPingDistanceMeters') ?? 25,
@@ -418,6 +430,8 @@ class UserPreferences {
       'broadcastCoords': broadcastCoords,
       'discDropEnabled': discDropEnabled,
       'floodTrafficEnabled': floodTrafficEnabled,
+      'includeScopedFloods': includeScopedFloods,
+      'personalFloodScopes': personalFloodScopes.toJson(),
       'deleteChannelOnDisconnect': deleteChannelOnDisconnect,
       'minPingDistanceMeters': minPingDistanceMeters,
       'autoStopAfterIdle': autoStopAfterIdle,
@@ -479,6 +493,8 @@ class UserPreferences {
     bool? broadcastCoords,
     bool? discDropEnabled,
     bool? floodTrafficEnabled,
+    bool? includeScopedFloods,
+    PersonalFloodScopes? personalFloodScopes,
     bool? deleteChannelOnDisconnect,
     int? minPingDistanceMeters,
     bool? autoStopAfterIdle,
@@ -542,6 +558,8 @@ class UserPreferences {
       broadcastCoords: broadcastCoords ?? this.broadcastCoords,
       discDropEnabled: discDropEnabled ?? this.discDropEnabled,
       floodTrafficEnabled: floodTrafficEnabled ?? this.floodTrafficEnabled,
+      includeScopedFloods: includeScopedFloods ?? this.includeScopedFloods,
+      personalFloodScopes: personalFloodScopes ?? this.personalFloodScopes,
       deleteChannelOnDisconnect:
           deleteChannelOnDisconnect ?? this.deleteChannelOnDisconnect,
       minPingDistanceMeters:
@@ -627,6 +645,8 @@ class UserPreferences {
         other.broadcastCoords == broadcastCoords &&
         other.discDropEnabled == discDropEnabled &&
         other.floodTrafficEnabled == floodTrafficEnabled &&
+        other.includeScopedFloods == includeScopedFloods &&
+        other.personalFloodScopes == personalFloodScopes &&
         other.deleteChannelOnDisconnect == deleteChannelOnDisconnect &&
         other.minPingDistanceMeters == minPingDistanceMeters &&
         other.autoStopAfterIdle == autoStopAfterIdle &&
@@ -683,6 +703,8 @@ class UserPreferences {
       broadcastCoords,
       discDropEnabled,
       floodTrafficEnabled,
+      includeScopedFloods,
+      personalFloodScopes,
       deleteChannelOnDisconnect,
       minPingDistanceMeters,
       autoStopAfterIdle,

@@ -10,6 +10,8 @@ import '../utils/connection_messages.dart'
     show radioRegistrationMessages, radioRegistrationFailed;
 import '../utils/constants.dart' show AppConstants;
 import '../utils/reporting_watts.dart';
+import '../utils/zone_group.dart';
+import '../models/flood_scope.dart';
 import '../models/device_catalog.dart';
 import '../models/repeater.dart';
 import '../utils/debug_logger_io.dart';
@@ -255,6 +257,12 @@ class ApiService {
   bool _enforceDiscDrop = false;
   bool _floodDisabled = false;
   int _minModeInterval = 15;
+  bool _scopedAdmission = false;
+  bool _wardrivingScopeKnown = false;
+  String? _wardrivingScope;
+  String? _floodScope;
+  String? _floodReason;
+  int _minFloodInterval = 120;
   int _apiHopBytes = 1;
   bool _enforceSmartPing = false;
   int _apiSmartPingDays = 14;
@@ -292,6 +300,72 @@ class ApiService {
 
   /// Minimum auto-ping interval enforced by regional admin (seconds)
   int get minModeInterval => _minModeInterval;
+
+  /// A known null lets the mapper choose. A missing field is unknown.
+  bool get wardrivingScopeKnown => _wardrivingScopeKnown;
+  String? get wardrivingScope => _wardrivingScope;
+  String? get floodScope => txAllowed && _sameServer ? _floodScope : null;
+  String? get floodReason => _floodReason;
+  int get minFloodInterval => _minFloodInterval;
+
+  // A signed group transfer can keep the original session ID. Only the
+  // member policy changes. Legacy admission still requires an exact match.
+  bool _matchesMember(Map zone, String id, bool scoped) {
+    final holder = id.split('-').first;
+    final member = zone['code'];
+    if (member == holder) return true;
+    if (!scoped ||
+        member is! String ||
+        !RegExp(r'^[A-Z0-9]{2,8}$').hasMatch(member)) {
+      return false;
+    }
+    final group = parseZoneGroup(zone);
+    return group != null &&
+        group.members.contains(holder) &&
+        group.members.contains(member);
+  }
+
+  void _readFloodPolicy(Map data, Map member,
+      {required bool requested, String? choice}) {
+    final raw = member['wardriving_scope'];
+    _wardrivingScope = raw is String ? normalizeFloodScope(raw) : null;
+    _wardrivingScopeKnown = _wardrivingScope != null ||
+        (raw == null && member.containsKey('wardriving_scope'));
+    final minimum = data['min_flood_interval'];
+    _minFloodInterval =
+        minimum is int && const {30, 60, 120}.contains(minimum) ? minimum : 120;
+    _floodReason = null;
+    _floodScope = null;
+    if (!_scopedAdmission) return;
+    final name = data['flood_scope'];
+    final grant = name is String ? normalizeFloodScope(name) : null;
+    if (requested &&
+        _radioEligible &&
+        data['tx_allowed'] == true &&
+        data['flood_disabled'] == false &&
+        data['replayed'] != true &&
+        _wardrivingScopeKnown &&
+        grant != null &&
+        grant == (_wardrivingScope ?? choice) &&
+        (choice == null || grant == choice)) {
+      _floodScope = grant;
+    } else {
+      _floodReason =
+          data['reason'] is String ? data['reason'] : 'stale_admission';
+    }
+  }
+
+  // Activity may revoke an existing permission, never replace its name or
+  // grant a denied session. Refresh replies carry member fields at top level.
+  void _refreshFloodPolicy(Map data) {
+    if (!_scopedAdmission || data['replayed'] == true) return;
+    _readFloodPolicy(data, data,
+        requested: _floodScope != null, choice: _floodScope);
+    _floodDisabled = data['flood_disabled'] == true;
+    final width = data['hop_bytes'];
+    if (width is int && width >= 1 && width <= 3) _apiHopBytes = width;
+    if (_floodScope == null) withdrawMapping();
+  }
 
   /// Path hop bytes enforced by regional admin (1, 2, or 3)
   int get apiHopBytes => _apiHopBytes;
@@ -551,6 +625,7 @@ class ApiService {
     final sanitized = Map<String, dynamic>.from(payload);
     sanitized.remove('key');
     sanitized.remove('wire_key');
+    sanitized.remove('flood_scope');
     sanitized.remove('tags');
     sanitized.remove('wire_tag');
     sanitized.remove('session_id');
@@ -676,7 +751,8 @@ class ApiService {
   bool get hasSession => _sessionId != null;
 
   /// Whether this session holds a flood slot.
-  bool get txAllowed => _txAllowed && !mappingHeld;
+  bool get txAllowed =>
+      _txAllowed && !mappingHeld && (!_scopedAdmission || _floodScope != null);
 
   /// Check if RX is allowed
   bool get rxAllowed => _rxAllowed;
@@ -864,6 +940,7 @@ class ApiService {
             epoch == _driveEpoch &&
             permitEpoch == _permitEpoch &&
             !listeningOnly &&
+            (!_scopedAdmission || action == RadioAction.direct || txAllowed) &&
             (installation == null ||
                 (switch (action) {
                       RadioAction.direct => _rxAllowed,
@@ -1168,6 +1245,9 @@ class ApiService {
     // Dispatch order need not match the server's decision order. A late
     // refill can release the slot after an overtaking batch was approved.
     // current() has fenced out older admissions and other drive owners.
+    if (seq >= _applied || data['tx_allowed'] != true) {
+      _refreshFloodPolicy(data);
+    }
     if (data['tx_allowed'] != true) {
       _applied = max(_applied, seq);
       withdrawMapping();
@@ -1396,6 +1476,8 @@ class ApiService {
   /// @param offlineMode Set to true when uploading offline session data
   /// @param skipSessionStore When true, does not write to shared _sessionId/_txAllowed/etc. Caller manages session locally.
   /// @param sessionId Explicit session ID for disconnect. When provided, disconnect uses this instead of _sessionId and skips _clearSession().
+  /// Omit requestFlood for legacy admission. Include a personal floodScope
+  /// only with the member's iataCode. A move during admission cancels that choice.
   /// @param keepPolicy On a disconnect release that a connect for the same radio follows at once (a group handoff): clear the session itself but keep the zone policy the UI reads, see [_clearSession].
   /// @returns Map with success, session_id, tx_allowed, rx_allowed, expires_at, reason, message
   Future<Map<String, dynamic>?> requestAuth({
@@ -1418,6 +1500,8 @@ class ApiService {
     Map<String, dynamic>? extras,
     bool keepPolicy = false,
     bool configureBeforeTransmit = false,
+    bool? requestFlood,
+    String? floodScope,
   }) async {
     final live = installation != null &&
         !skipSessionStore &&
@@ -1458,6 +1542,8 @@ class ApiService {
       // server keys off `reason` alone and ignores keys it does not know.
       if (extras != null) {
         payload.addAll(extras);
+        payload.remove('request_flood');
+        payload.remove('flood_scope');
       }
 
       // For connect/register: add device metadata and GPS coords
@@ -1477,8 +1563,19 @@ class ApiService {
           throw Exception('GPS coordinates required for $reason');
         }
 
-        if (_mappingClient && !offlineMode && !skipSessionStore) {
+        if ((_mappingClient || requestFlood != null) &&
+            !offlineMode &&
+            !skipSessionStore) {
           payload['ping_transport'] = 'grp_data_v1';
+          if (requestFlood != null) {
+            final choice = floodScope == null || iataCode == null ||
+                    iataCode.trim().isEmpty
+                ? null
+                : normalizeFloodScope(floodScope);
+            payload['request_flood'] =
+                requestFlood && (floodScope == null || choice != null);
+            if (requestFlood && choice != null) payload['flood_scope'] = choice;
+          }
           if (!_radioEligible) payload['rx_only'] = true;
           if (installation != null) payload['tag_format'] = 'compact';
         }
@@ -1613,7 +1710,8 @@ class ApiService {
                 data['tx_allowed'] is! bool ||
                 data['rx_allowed'] is! bool ||
                 data['zone'] is! Map ||
-                data['zone']['code'] != newSessionId.split('-').first) {
+                !_matchesMember(
+                    data['zone'], newSessionId, requestFlood != null)) {
               throw invalidProof;
             }
             final owner = installation!.ownerFor(newSessionId, radio!);
@@ -1671,6 +1769,17 @@ class ApiService {
           if (_mappingClient && data['replayed'] != true) _applyMappingId(data);
           if (previousSessionId != _sessionId) _wardriveBlockedUntil = null;
           _rxAllowed = data['rx_allowed'] == true;
+          final scoped = payload.containsKey('request_flood');
+          if (_scopedAdmission || scoped) _permitEpoch++;
+          _scopedAdmission = scoped;
+          final member = data['zone'] is Map ? data['zone'] as Map : const {};
+          final choice = payload['flood_scope'];
+          final matches = choice == null ||
+              member['code'] == iataCode?.trim().toUpperCase();
+          _readFloodPolicy(data, member,
+              requested: matches && payload['request_flood'] == true,
+              choice: choice);
+          _floodDisabled = data['flood_disabled'] == true;
           if (admitting) {
             _configurationPending = configureBeforeTransmit;
             _terminal = false;
@@ -1712,8 +1821,6 @@ class ApiService {
             debugLog('[API] Regional admin enforces discovery drop');
           }
 
-          // Parse flood_disabled flag from auth response
-          _floodDisabled = data['flood_disabled'] == true;
           if (_floodDisabled) {
             debugLog('[API] Regional admin has disabled flood traffic');
           }
@@ -1922,6 +2029,7 @@ class ApiService {
       throw Exception('Cannot submit: no session_id');
     }
 
+    final permitEpoch = _permitEpoch;
     final stopwatch = Stopwatch()..start();
     try {
       final autoMode = currentAutoMode?.call();
@@ -2006,6 +2114,13 @@ class ApiService {
         response: data,
       );
 
+      if (installation == null &&
+          data['success'] == true &&
+          permitEpoch == _permitEpoch &&
+          payload['session_id'] == _sessionId) {
+        _refreshFloodPolicy(data);
+      }
+
       // Update expires_at and schedule heartbeat if provided
       if (installation == null &&
           data['success'] == true &&
@@ -2041,6 +2156,7 @@ class ApiService {
       return null;
     }
 
+    final permitEpoch = _permitEpoch;
     final stopwatch = Stopwatch()..start();
     try {
       final autoMode = currentAutoMode?.call();
@@ -2113,6 +2229,13 @@ class ApiService {
       // Check for maintenance mode
       if (_checkMaintenanceMode(data)) {
         return data;
+      }
+
+      if (installation == null &&
+          data['success'] == true &&
+          permitEpoch == _permitEpoch &&
+          payload['session_id'] == _sessionId) {
+        _refreshFloodPolicy(data);
       }
 
       // Update expires_at and schedule next heartbeat if provided
@@ -2571,7 +2694,17 @@ class ApiService {
     _fallbackTimer?.cancel();
     _pingCounter = 0;
     _sessionExpiresAt = null;
+    if (_scopedAdmission) {
+      _permitEpoch++;
+      _txAllowed = false;
+      _scopedAdmission = false;
+    }
+    _floodScope = null;
+    _floodReason = null;
     if (!keepPolicy) {
+      _wardrivingScopeKnown = false;
+      _wardrivingScope = null;
+      _minFloodInterval = 120;
       _txAllowed = false;
       _rxAllowed = false;
       _channels = [];
