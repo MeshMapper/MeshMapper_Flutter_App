@@ -729,6 +729,10 @@ Discovery pings use the MeshCore control data protocol to directly query nearby 
 
 **API Payload**: Type `"DISC"` with fields: `lat`, `lon`, `repeater_id`, `node_type`, `local_snr`, `local_rssi`, `remote_snr`, `public_key`, `timestamp`, `external_antenna`, `noisefloor`.
 
+### Stage 3 timing tests
+
+`lib/services/wardriving_schedule.dart` models a drive with a monotonic clock. Discovery runs every 30 seconds. Optional scheduled floods use the longer of the mapper's preference and the current member's minimum. Supply that minimum only after the server grants a slot and the radio accepts the scope. Call `beginDispatch` immediately before a radio write, then report success or failure. A pending write blocks overlapping sends even across a transfer. The scheduler is tested in isolation and has no connection to live controls yet.
+
 ### Auto-Ping Modes
 
 Four auto-ping modes are available after connecting:
