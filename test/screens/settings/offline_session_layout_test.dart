@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/providers/app_state_provider.dart';
 import 'package:mesh_mapper/screens/settings/data_settings_page.dart';
 import 'package:mesh_mapper/services/offline_session_service.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/utils/store_links.dart';
 import 'package:provider/provider.dart';
 
@@ -43,6 +44,12 @@ class _Sessions extends ChangeNotifier implements AppStateProvider {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+Future<void> _openSessions(WidgetTester tester) async {
+  if (!ServerConfig.isAlpha) return;
+  await tester.tap(find.text('Offline Sessions'));
+  await tester.pumpAndSettle();
+}
+
 void main() {
   testWidgets('closing verification does not add a misleading account warning',
       (tester) async {
@@ -50,6 +57,7 @@ void main() {
     addTearDown(state.dispose);
     await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
         value: state, child: const MaterialApp(home: DataSettingsPage())));
+    await _openSessions(tester);
     await tester.tap(find.widgetWithIcon(IconButton, Icons.cloud_upload).last);
     await tester.pumpAndSettle();
     expect(find.byType(SnackBar), findsNothing);
@@ -70,6 +78,7 @@ void main() {
                   platform: TargetPlatform.iOS,
                   visualDensity: VisualDensity.standard),
               home: const DataSettingsPage())));
+      await _openSessions(tester);
       expect(tester.takeException(), isNull);
       final title = find.text('2026-12-20.json');
       final button = find.widgetWithIcon(IconButton, Icons.cloud_upload).last;
