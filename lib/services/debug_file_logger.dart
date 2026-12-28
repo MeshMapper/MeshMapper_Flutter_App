@@ -306,6 +306,13 @@ class DebugFileLogger {
     _pendingLogs.clear();
   }
 
+  static final _timestampPattern = RegExp(r'meshmapper-debug-(\d{1,11})\.txt$');
+
+  static int? startedAtSeconds(File file) {
+    final match = _timestampPattern.firstMatch(file.uri.pathSegments.last);
+    return match == null ? null : int.tryParse(match.group(1)!);
+  }
+
   /// List debug files for the selected server.
   ///
   /// Returns files sorted newest first (by filename timestamp)
@@ -321,8 +328,14 @@ class DebugFileLogger {
                   file.uri.pathSegments.last.startsWith('meshmapper-debug-')))
           .toList();
 
-      // Sort by filename (contains timestamp) - newest first
-      files.sort((a, b) => b.path.compareTo(a.path));
+      // The older unprefixed names otherwise sort ahead of every Dev log.
+      files.sort((a, b) {
+        final byTime = (startedAtSeconds(b) ?? -1)
+            .compareTo(startedAtSeconds(a) ?? -1);
+        if (byTime != 0) return byTime;
+        if (ownsFile(a) != ownsFile(b)) return ownsFile(a) ? -1 : 1;
+        return b.path.compareTo(a.path);
+      });
       return files;
     } catch (e) {
       return [];

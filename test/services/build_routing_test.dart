@@ -61,15 +61,15 @@ void main() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(channel, (_) async => dir.path);
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    Future<File> log(String prefix) =>
-        File('${dir.path}/${prefix}meshmapper-debug-1700000000.txt')
+    Future<File> log(String prefix, int timestamp) =>
+        File('${dir.path}/${prefix}meshmapper-debug-$timestamp.txt')
             .writeAsString('sample');
-    final legacy = await log('');
-    final foreign = await log('${other.name}-');
-    final local = await log('${own.name}-');
+    final legacy = await log('', 1700000000);
+    final foreign = await log('${other.name}-', 1700000002);
+    final local = await log('${own.name}-', 1700000001);
     final visible = await DebugFileLogger.listLogFiles(includeLegacy: true);
     expect(visible.map((file) => file.path),
-        unorderedEquals([legacy.path, local.path]));
+        [local.path, legacy.path]);
     final selectable = await DebugFileLogger.listUploadableLogFiles();
     expect(selectable.single.path, local.path);
     await DebugFileLogger.deleteAll();

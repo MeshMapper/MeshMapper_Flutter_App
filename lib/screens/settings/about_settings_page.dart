@@ -256,16 +256,14 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
                     final sizeBytes = file.lengthSync();
                     final isCurrentLog =
                         file.path == DebugFileLogger.currentLogPath;
-                    final timestampMatch =
-                        RegExp(r'meshmapper-debug-(\d+)\.txt')
-                            .firstMatch(filename);
-                    final fileDate = timestampMatch != null
-                        ? DateTime.fromMillisecondsSinceEpoch(
-                            int.parse(timestampMatch.group(1)!) * 1000)
-                        : null;
-                    final dateStr = fileDate != null
-                        ? DateFormat('MMM d, h:mm a').format(fileDate)
-                        : filename;
+                    final started = DebugFileLogger.startedAtSeconds(file);
+                    final dateStr = started == null
+                        ? filename
+                        : DateFormat('MMM d, h:mm a').format(
+                            DateTime.fromMillisecondsSinceEpoch(started * 1000));
+                    final source = DebugFileLogger.ownsFile(file)
+                        ? (ServerConfig.isDev ? 'Dev' : 'Live')
+                        : 'Older log';
 
                     String sizeDisplay;
                     final partCount =
@@ -285,7 +283,7 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
                     return ListTile(
                       leading: const Icon(Icons.description, size: 20),
                       title:
-                          Text(dateStr, style: const TextStyle(fontSize: 13)),
+                          Text('$source · $dateStr', style: const TextStyle(fontSize: 13)),
                       subtitle: Text(
                         sizeDisplay,
                         style: const TextStyle(fontSize: 11),

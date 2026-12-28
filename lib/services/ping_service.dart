@@ -570,6 +570,11 @@ class PingService {
   /// Any TX already on air drains through its normal listening window first.
   void setSessionRecoveryInProgress(bool value) {
     _sessionRecoveryInProgress = value;
+    // A background scope lookup can hold the radio longer than the named
+    // scope command can wait. Let the lease finish its cleanup normally.
+    if (value && wardrivingMinimumSeconds != null) {
+      cancelScopeRunner('refreshing wardriving permission');
+    }
     debugLog(
         '[SESSION] TX ${value ? 'held for session recovery' : 'released after session recovery'}');
     if (value) return;
@@ -2751,6 +2756,8 @@ class PingService {
       List<Future<void>> discWrites) {
     final factory = scopeRunnerFactory;
     if (factory == null) return;
+    // A Discovery window opened before recovery may finish during it.
+    if (wardrivingMinimumSeconds != null && _sessionRecoveryInProgress) return;
     if (_pendingDisable ||
         !_autoPingEnabled ||
         (!_passiveModeEnabled && !_hybridModeEnabled)) {

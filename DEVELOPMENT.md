@@ -737,6 +737,10 @@ Discovery pings use the MeshCore control data protocol to directly query nearby 
 
 `lib/services/wardriving_schedule.dart` models a drive with a monotonic clock. Discovery runs every 30 seconds. Optional scheduled floods use the longer of the mapper's preference and the current member's minimum. Supply that minimum only after the server grants a slot and the radio accepts the scope. Call `beginDispatch` immediately before a radio write, then report success or failure. A pending write blocks overlapping sends even across a transfer. Alpha uses this schedule in PingService. The first scheduled flood is offset by 15 seconds. Manual sends share the cooldown. Recheck the current member, grant and radio state at dispatch.
 
+During an Alpha session refresh, cancel the optional background scope lookup and prevent a closing Discovery window from starting a new lookup. A repeater answer wait can hold the radio for seven seconds, longer than the three seconds available to begin programming the named scope. Leave the reply ledger, outstanding command cleanup and acknowledgement checks intact.
+
+In Alpha, Wardriving → Advanced contains scoped floods, minimum distance and radio settings. The paused message opens Advanced directly. The map header holds the antenna selection. The compact drive bar shows the active scope or paused state, keeps Stop accessible and disables manual sends without a current grant. Auto Skip retains the existing Smart Pinging settings.
+
 ### Auto-Ping Modes
 
 Outside Alpha, four auto-ping modes are available after connecting:
@@ -2257,6 +2261,7 @@ only list files from the selected server. Older logs without a server prefix
 remain available locally for deletion.
 
 **DebugFileLogger**:
+- About & Support sorts by the timestamp in each filename across both naming schemes. Dev and Live labels identify the selected environment. Older unmarked files remain local. The time shown is when logging started, which can precede a drive.
 - Writes timestamped log files (`{server}-meshmapper-debug-{unix_timestamp}.txt`) to app documents directory
 - Auto-rotation: max 10 files per server, max 4.5 MB per chunk (0.5 MB safety margin under 5 MB server limit)
 - 5-second flush timer (critical for iOS background suspension)

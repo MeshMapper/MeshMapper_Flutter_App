@@ -414,6 +414,44 @@ List<String> _timeline(
 }
 
 void main() {
+  test('Alpha flood refresh releases an active background scope listen', () {
+    fakeAsync((async) {
+      final s = _Scenario(async);
+      s.conn.replyDelay = const Duration(seconds: 5);
+      s.ping.wardrivingMinimumSeconds = () => null;
+      s.ping.enableAutoPing(passiveMode: true);
+      async.elapse(const Duration(seconds: 8));
+      expect(s.radio.inWait, isTrue);
+      final asks = s.radio.asks.length;
+      s.ping.setSessionRecoveryInProgress(true);
+      async.flushMicrotasks();
+      expect(s.radio.inWait, isFalse);
+      expect(s.ping.isScopeRunnerActive, isFalse);
+      async.elapse(const Duration(seconds: 4));
+      expect(s.radio.asks.length, asks);
+      s.ping.setSessionRecoveryInProgress(false);
+      expect(s.ping.autoPingEnabled, isTrue);
+      s.ping.forceDisableAutoPing();
+    });
+  });
+
+  test('Alpha flood refresh keeps a closing Discovery window from starting a scope query', () {
+    fakeAsync((async) {
+      final s = _Scenario(async);
+      s.ping.wardrivingMinimumSeconds = () => null;
+      s.ping.enableAutoPing(passiveMode: true);
+      async.elapse(const Duration(seconds: 6));
+      expect(s.ping.isDiscoveryListening, isTrue);
+      s.ping.setSessionRecoveryInProgress(true);
+      async.elapse(const Duration(seconds: 2));
+      expect(s.radio.asks, isEmpty);
+      expect(s.ping.isDiscoveryListening, isFalse);
+      expect(s.ping.autoPingEnabled, isTrue);
+      s.ping.setSessionRecoveryInProgress(false);
+      s.ping.forceDisableAutoPing();
+    });
+  });
+
   group('scope count', () {
     test('counts each answer and resets with the other stats', () {
       fakeAsync((async) {

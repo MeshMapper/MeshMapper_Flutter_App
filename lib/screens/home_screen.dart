@@ -97,7 +97,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 p.viewingHistorySession ||
                 p.infoPopupMinimized
             ? 0.0
-            : _getControlPanelHeight(),
+            : _getControlPanelHeight(p),
         ctrl: isLandscape ? _mapControlsExpanded : null,
       ),
       builder: (_, s, __) => MapWidget(
@@ -137,10 +137,13 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   /// Calculate the current control panel height for map centering offset (portrait mode)
-  double _getControlPanelHeight() {
+  double _getControlPanelHeight(AppStateProvider app) {
     // In landscape, panel is on the side, not bottom
     if (MediaQuery.of(context).orientation == Orientation.landscape) {
       return 0;
+    }
+    if (ServerConfig.isAlpha) {
+      return PingControls.portraitHeight(app, compact: _isControlsMinimized);
     }
     // Approximate heights including Card margins (8px * 2 = 16px)
     // Minimized: Row padding (12) + content (~32) + margin (16) = ~60px
@@ -204,8 +207,8 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  /// Portrait AppBar title (just MeshMapper + device name)
   Widget _buildPortraitAppBarTitle(AppStateProvider appState) {
+    if (ServerConfig.isAlpha) return _antennaMenu(appState, showTitle: true);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -223,6 +226,51 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _antennaMenu(AppStateProvider app, {bool showTitle = false}) {
+    final prefs = app.preferences;
+    final antenna = !prefs.externalAntennaSet
+        ? 'Set antenna'
+        : prefs.externalAntenna ? 'External' : 'Internal';
+    return PopupMenuButton<bool>(
+      tooltip: 'Antenna',
+      initialValue: prefs.externalAntennaSet ? prefs.externalAntenna : null,
+      onSelected: (value) => app.updatePreferences(app.preferences.copyWith(
+          externalAntenna: value, externalAntennaSet: true)),
+      itemBuilder: (_) => const [
+        PopupMenuItem(value: false, child: Text('Internal antenna')),
+        PopupMenuItem(value: true, child: Text('External antenna')),
+      ],
+      child: SizedBox(
+        height: 48,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (showTitle)
+                const Text('MeshMapper', style: TextStyle(fontSize: 18)),
+              Row(mainAxisSize: MainAxisSize.min, children: [
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 96),
+                  child: Text(app.headerRadioName ?? 'Disconnected',
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12)),
+                ),
+                const SizedBox(width: 6),
+                const Icon(Icons.settings_input_antenna, size: 14),
+                const SizedBox(width: 3),
+                Text(antenna, style: const TextStyle(fontSize: 12)),
+                const Icon(Icons.expand_more, size: 16),
+              ]),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -750,8 +798,51 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Widget _wardrivingPanel({AppStateProvider? landscape}) {
+    final compact = _isControlsMinimized;
+    return Card(
+      margin: const EdgeInsets.all(8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: compact
+            ? Row(children: [
+                const Expanded(child: CompactPingControls()),
+                IconButton(
+                  tooltip: 'Expand controls',
+                  icon: const Icon(Icons.open_in_full, size: 20),
+                  onPressed: () => setState(() => _isControlsMinimized = false),
+                ),
+              ])
+            : Column(mainAxisSize: MainAxisSize.min, children: [
+                PingControls(actions: Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(
+                    tooltip: 'Wardriving settings',
+                    icon: const Icon(Icons.tune, size: 20),
+                    onPressed: () => openWardrivingSettings(context),
+                  ),
+                  IconButton(
+                    tooltip: 'Minimize',
+                    icon: const Icon(Icons.close_fullscreen, size: 20),
+                    onPressed: () => setState(() => _isControlsMinimized = true),
+                  ),
+                ])),
+                if (landscape != null)
+                  Row(children: [
+                    Expanded(child: _antennaMenu(landscape)),
+                    IconButton(
+                      tooltip: 'Hide controls',
+                      icon: const Icon(Icons.close, size: 20),
+                      onPressed: _toggleControlPanel,
+                    ),
+                  ]),
+              ]),
+      ),
+    );
+  }
+
   /// Landscape floating control panel (compact, top-right corner)
   Widget _buildLandscapeControlPanel(AppStateProvider appState) {
+    if (ServerConfig.isAlpha) return SizedBox(width: 380, child: _wardrivingPanel(landscape: appState));
     return Container(
       width: _landscapePanelWidth,
       decoration: BoxDecoration(
@@ -786,11 +877,11 @@ class _HomeScreenState extends State<HomeScreen> {
                 Material(
                   color: Colors.transparent,
                   child: InkWell(
-                    onTap: () => ServerConfig.isAlpha ? openWardrivingSettings(context) : _showControlsHelp(context),
+                    onTap: () => _showControlsHelp(context),
                     borderRadius: BorderRadius.circular(20),
                     child: Padding(
                       padding: const EdgeInsets.all(8),
-                      child: Icon(ServerConfig.isAlpha ? Icons.tune : Icons.help_outline,
+                      child: Icon(Icons.help_outline,
                           size: 22, color: Colors.grey.shade400),
                     ),
                   ),
@@ -830,7 +921,7 @@ class _HomeScreenState extends State<HomeScreen> {
           Padding(
             padding: const EdgeInsets.all(10),
             child: LandscapePingControls(
-              onShowHelp: () => ServerConfig.isAlpha ? openWardrivingSettings(context) : _showControlsHelp(context),
+              onShowHelp: () => _showControlsHelp(context),
             ),
           ),
         ],
@@ -844,6 +935,7 @@ class _HomeScreenState extends State<HomeScreen> {
   /// #329). Status/zone stays visible via the floating status bar, so this only
   /// needs the ping controls + an expand affordance.
   Widget _buildLandscapeCompactControlPanel() {
+    if (ServerConfig.isAlpha) return SizedBox(width: 350, child: _wardrivingPanel());
     return Container(
       width: _landscapePanelWidth,
       decoration: BoxDecoration(
@@ -1212,6 +1304,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildControlPanel() {
+    if (ServerConfig.isAlpha) return _wardrivingPanel();
     return Card(
       margin: const EdgeInsets.all(8),
       child: Column(
@@ -1225,9 +1318,9 @@ class _HomeScreenState extends State<HomeScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 IconButton(
-                  icon: const Icon(ServerConfig.isAlpha ? Icons.tune : Icons.help_outline),
-                  onPressed: () => ServerConfig.isAlpha ? openWardrivingSettings(context) : _showControlsHelp(context),
-                  tooltip: ServerConfig.isAlpha ? 'Wardriving settings' : 'Help',
+                  icon: const Icon(Icons.help_outline),
+                  onPressed: () => _showControlsHelp(context),
+                  tooltip: 'Help',
                 ),
                 IconButton(
                   icon: const Icon(Icons.close_fullscreen),
@@ -1257,6 +1350,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// Build compact minimized control panel
   Widget _buildCompactControlPanel() {
+    if (ServerConfig.isAlpha) return _wardrivingPanel();
     return Card(
       margin: const EdgeInsets.all(8),
       child: Padding(

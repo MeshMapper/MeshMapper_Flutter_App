@@ -17,8 +17,11 @@ import 'package:mesh_mapper/widgets/log_upload_consent.dart';
 import 'package:provider/provider.dart';
 
 class _Log implements File {
+  _Log([this.path = 'meshmapper-debug-1700000000.txt']);
   @override
-  String get path => 'meshmapper-debug-1700000000.txt';
+  final String path;
+  @override
+  Uri get uri => Uri.file(path);
   @override
   int lengthSync() => 256;
   @override
@@ -41,7 +44,7 @@ class _State extends ChangeNotifier implements AppStateProvider {
   @override
   bool get debugLogsEnabled => false;
   @override
-  List<File> get debugLogFiles => [_Log()];
+  List<File> debugLogFiles = [_Log()];
   @override
   bool get isGpsSimulatorEnabled => false;
   @override
@@ -120,6 +123,16 @@ void main() {
       }
     });
   }
+
+  testWidgets('debug log rows distinguish the selected server from older files',
+      (tester) async {
+    const server = alpha ? 'dev' : 'live';
+    final state = _State()
+      ..debugLogFiles = [_Log('$server-meshmapper-debug-1700000001.txt'), _Log()];
+    await pump(tester, const AboutSettingsPage(), state);
+    expect(find.textContaining(alpha ? 'Dev · ' : 'Live · '), findsOneWidget);
+    expect(find.textContaining('Older log · '), findsOneWidget);
+  });
 
   testWidgets('log sharing confirms the recipient before sending',
       (tester) async {

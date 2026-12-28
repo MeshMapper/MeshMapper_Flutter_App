@@ -10,29 +10,142 @@ import '../../widgets/carpeater_setup_dialog.dart';
 import '../../widgets/scope_discovery_firmware_note.dart';
 import 'settings_section_card.dart';
 
+enum _Page {
+  overview('Wardriving'),
+  help('How mapping works'),
+  filters('Auto Skip'),
+  carpeaters('CARpeaters'),
+  advanced('Advanced');
+
+  const _Page(this.title);
+  final String title;
+}
+
 /// Settings folder: Wardriving.
 class WardrivingSettingsPage extends StatelessWidget {
-  const WardrivingSettingsPage({super.key});
+  const WardrivingSettingsPage({super.key}) : _page = _Page.overview;
+  const WardrivingSettingsPage._(this._page);
+
+  final _Page _page;
+
+  void _open(BuildContext context, _Page page) {
+    Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) => WardrivingSettingsPage._(page)));
+  }
+
+  Widget _overview(BuildContext context, AppStateProvider app) {
+    final active = app.currentFloodScope;
+    final count = app.regionalCarpeaterCount;
+    final skip = app.smartPingEnabled
+        ? 'Skip eligible checks in recently mapped squares.'
+        : 'Off. Check every eligible square.';
+    return Column(children: [
+      SettingsSectionCard(title: 'Mapping', children: [
+        ListTile(
+          leading: const Icon(Icons.radar),
+          title: const Text('How mapping works'),
+          subtitle: const Text('Listen for traffic and check nearby repeaters.'),
+          trailing: const Icon(Icons.info_outline),
+          onTap: () => _open(context, _Page.help),
+        ),
+        ListTile(
+          leading: const Icon(Icons.pause_circle_outline),
+          title: const Text('Auto Skip'),
+          subtitle: Text(skip),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => _open(context, _Page.filters),
+        ),
+      ]),
+      SettingsSectionCard(children: [
+        ListTile(
+          leading: const Icon(Icons.route_outlined),
+          title: const Text('Trace Mode'),
+          subtitle: Text(app.preferences.autoPingIntervalDisplay),
+          trailing: const Icon(Icons.chevron_right),
+          enabled: !app.autoPingEnabled,
+          onTap: app.autoPingEnabled
+              ? null
+              : () => _showIntervalSelector(context, app),
+        ),
+        ListTile(
+          leading: const Icon(Icons.directions_car_outlined),
+          title: const Text('CARpeaters'),
+          subtitle: Text(count == 0 ? 'Vehicle filters' : '$count regional'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => _open(context, _Page.carpeaters),
+        ),
+        ListTile(
+          leading: const Icon(Icons.tune),
+          title: const Text('Advanced'),
+          subtitle: Text(active != null
+              ? 'Scoped floods · #$active'
+              : app.preferences.includeScopedFloods
+                  ? 'Floods paused. Check scope and radio settings.'
+                  : 'Scoped floods and radio settings'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => _open(context, _Page.advanced),
+        ),
+      ]),
+    ]);
+  }
+
+  Widget _help(BuildContext context, AppStateProvider app) {
+    return Column(children: [
+      const SettingsSectionCard(title: 'During a drive', children: [
+        ListTile(
+          leading: Icon(Icons.hearing),
+          title: Text('Listen for traffic'),
+          subtitle: Text('Record packets your radio hears as you move.'),
+        ),
+        ListTile(
+          leading: Icon(Icons.radar),
+          title: Text('Check nearby repeaters'),
+          subtitle: Text('Every 30 seconds, Discovery checks whether you have '
+              'moved far enough to send a direct request.'),
+        ),
+        ListTile(
+          leading: Icon(Icons.sensors),
+          title: Text('Scoped floods'),
+          subtitle: Text('Optional floods use their own timer and need a named '
+              'scope, a free slot and radio confirmation. Discovery works without them.'),
+        ),
+      ]),
+      SettingsSectionCard(children: [
+        ListTile(
+          leading: const Icon(Icons.tune),
+          title: const Text('Advanced'),
+          subtitle: Text('Minimum distance · ${app.preferences.minPingDistanceDisplay}'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => _open(context, _Page.advanced),
+        ),
+      ]),
+    ]);
+  }
 
   @override
   Widget build(BuildContext context) {
     final appState = context.watch<AppStateProvider>();
     final prefs = appState.preferences;
     final isAutoMode = appState.autoPingEnabled;
+    const legacy = !ServerConfig.isAlpha;
+    final advanced = _page == _Page.advanced;
+    final filters = _page == _Page.filters;
 
     return Scaffold(
       appBar: AppBar(
         toolbarHeight: 40,
-        title: const Text('Wardriving', style: TextStyle(fontSize: 18)),
+        title: Text(_page.title, style: const TextStyle(fontSize: 18)),
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
         children: [
-          if (isAutoMode) const AutoPingLockBanner(),
-
-          if (ServerConfig.isAlpha) const ScopedFloodSettings(),
+          if (!legacy && _page == _Page.overview) _overview(context, appState),
+          if (_page == _Page.help) _help(context, appState),
+          if (isAutoMode && legacy) const AutoPingLockBanner(),
+          if (advanced) const ScopedFloodSettings(),
 
           // Privacy
+          if (legacy || advanced)
           SettingsSectionCard(title: 'Privacy', children: [
             SwitchListTile(
               secondary: const Icon(Icons.visibility_off),
@@ -68,10 +181,11 @@ class WardrivingSettingsPage extends StatelessWidget {
           ]),
 
           // Auto-ping timing
-          SettingsSectionCard(title: ServerConfig.isAlpha ? 'Timing and filters' : 'Auto-Ping', children: [
-            ListTile(
+          if (legacy || filters || advanced)
+          SettingsSectionCard(title: legacy ? 'Auto-Ping' : filters ? 'Timing and filters' : null, children: [
+            if (legacy) ListTile(
               leading: const Icon(Icons.timer),
-              title: const Text(ServerConfig.isAlpha ? 'Trace interval' : 'Auto-Ping Interval'),
+              title: const Text('Auto-Ping Interval'),
               subtitle: Text(prefs.autoPingIntervalDisplay),
               trailing: const Icon(Icons.chevron_right),
               enabled: !isAutoMode,
@@ -79,7 +193,7 @@ class WardrivingSettingsPage extends StatelessWidget {
                   ? null
                   : () => _showIntervalSelector(context, appState),
             ),
-            ListTile(
+            if (legacy || advanced) ListTile(
               leading: const Icon(Icons.straighten),
               title: const Text('Min Ping Distance'),
               subtitle: Text(prefs.minPingDistanceDisplay),
@@ -89,6 +203,7 @@ class WardrivingSettingsPage extends StatelessWidget {
                   ? null
                   : () => _showDistanceSelector(context, appState),
             ),
+            if (legacy || filters) ...[
             SwitchListTile(
               secondary: const Icon(Icons.auto_awesome),
               title: Row(
@@ -251,9 +366,11 @@ class WardrivingSettingsPage extends StatelessWidget {
                           prefs.copyWith(autoStopAfterIdle: value));
                     },
             ),
+            ],
           ]),
 
           // CARpeater filtering
+          if (legacy || _page == _Page.carpeaters)
           SettingsSectionCard(title: 'CARpeater', children: [
             SwitchListTile(
               secondary: const Icon(Icons.filter_alt),
@@ -323,6 +440,7 @@ class WardrivingSettingsPage extends StatelessWidget {
           ]),
 
           // Modes
+          if (legacy || advanced)
           SettingsSectionCard(title: ServerConfig.isAlpha ? 'Discovery' : 'Modes', children: [
             if (!ServerConfig.isAlpha) ...[
             SwitchListTile(
@@ -423,6 +541,7 @@ class WardrivingSettingsPage extends StatelessWidget {
           ]),
 
           // Radio Settings
+          if (legacy || advanced)
           SettingsSectionCard(title: 'Radio', children: [
             ListTile(
               leading: const Icon(Icons.linear_scale),
@@ -1347,7 +1466,10 @@ class _ScopedFloodSettingsState extends State<ScopedFloodSettings> {
       final saved = edit && !enable
           ? await app.savePersonalFloodScope(name!)
           : await app.setScopedFloods(enable, scope: enable ? name : null);
-      if (!saved && mounted) {
+      // A paused request already shows the reason beside its retry action.
+      final shownInline = app.preferences.includeScopedFloods &&
+          !app.scopedFloodsActive && app.floodUnavailableReason != null;
+      if (!saved && mounted && !shownInline) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: Text(app.floodUnavailableReason ?? 'Could not update scoped floods.')));
       }
@@ -1375,7 +1497,7 @@ class _ScopedFloodSettingsState extends State<ScopedFloodSettings> {
     final minimum = app.minimumFloodInterval;
     final seconds = prefs.scopedFloodInterval.clamp(minimum, 120);
 
-    return SettingsSectionCard(title: 'Wardriving', children: [
+    return SettingsSectionCard(title: 'Scoped Floods', children: [
       SwitchListTile(
         secondary: const Icon(Icons.sensors),
         title: const Text('Include Scoped Floods'),
@@ -1436,7 +1558,9 @@ class _ScopedFloodSettingsState extends State<ScopedFloodSettings> {
   }
 }
 
-void openWardrivingSettings(BuildContext context) {
+void openWardrivingSettings(BuildContext context, {bool advanced = false}) {
   Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => const WardrivingSettingsPage()));
+      builder: (_) => ServerConfig.isAlpha && advanced
+          ? const WardrivingSettingsPage._(_Page.advanced)
+          : const WardrivingSettingsPage()));
 }
