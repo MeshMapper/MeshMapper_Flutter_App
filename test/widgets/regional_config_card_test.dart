@@ -19,7 +19,9 @@ void main() {
       expect(find.text('#east'), findsOneWidget);
       expect(find.text('#mine'), findsNothing);
       expect(find.byIcon(Icons.lock_outline), findsOneWidget);
-      expect(find.text('Public, #wardriving, #west'), findsOneWidget);
+      for (final name in ['Public', '#wardriving', '#west']) {
+        expect(find.text(name), findsOneWidget);
+      }
 
       await tester.pumpWidget(_wrap(const RegionalConfigCard(
         canChooseScope: true,
@@ -58,7 +60,7 @@ void main() {
         zoneCode: 'YOW',
         groupCode: 'FINLAND',
         compact: true)));
-    expect(find.text('Region'), findsOneWidget);
+    expect(find.text(ServerConfig.isAlpha ? 'Ottawa' : 'Region'), findsOneWidget);
     expect(find.text('FINLAND'), findsOneWidget);
     expect(find.text('YOW'), findsOneWidget);
   });

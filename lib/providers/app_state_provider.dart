@@ -2727,11 +2727,16 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   bool get txAllowed => _apiService.txAllowed;
-  String get mappingHoldMessage =>
+  // Direct mapping normally has no flood slot. Only show a real hold.
+  String? get mappingRestriction =>
       _meshCoreConnection?.mappingHold ??
       (_apiService.mappingHeld
           ? 'Mapping pings are unavailable. You can still receive traffic.'
-          : 'This session has no TX slot. Manual pings, Active and Hybrid are unavailable. Discovery and Trace still work.');
+          : null);
+
+  String get mappingHoldMessage =>
+      mappingRestriction ??
+      'This session has no TX slot. Manual pings, Active and Hybrid are unavailable. Discovery and Trace still work.';
   bool get rxAllowed => _apiService.rxAllowed;
   bool get hasApiSession => _apiService.hasSession;
   bool get isApiRxOnlyMode => hasApiSession && listeningOnly && rxAllowed;

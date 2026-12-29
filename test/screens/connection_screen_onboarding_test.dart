@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/models/connection_state.dart';
 import 'package:mesh_mapper/models/user_preferences.dart';
@@ -59,6 +60,113 @@ void main() {
         find.textContaining('radio’s output stays the same'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  if (ServerConfig.isAlpha) {
+    testWidgets('direct mapping shows capacity once and keeps radio actions',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(393, 715);
+      addTearDown(tester.view.reset);
+      final app = _DirectState();
+      addTearDown(app.dispose);
+      await tester.pumpWidget(_host(app));
+      await tester.pumpAndSettle();
+      expect(find.text('Connected via TCP'), findsOneWidget);
+      expect(find.text('10/10 Open'), findsOneWidget);
+      expect(find.text('ONQC'), findsOneWidget);
+      expect(find.text('YOW'), findsOneWidget);
+      expect(find.textContaining('no TX slot'), findsNothing);
+      expect(find.textContaining('Listening only'), findsNothing);
+      expect(find.text('Public key'), findsNothing);
+      await tester.ensureVisible(find.text('Radio details'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Radio details'));
+      await tester.pumpAndSettle();
+      expect(find.text('62.5 kHz · SF7 · CR5'), findsOneWidget);
+      String? copied;
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+        return null;
+      });
+      addTearDown(() =>
+          messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      await tester.ensureVisible(find.text('Public key'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Public key'));
+      await tester.pump();
+      expect(copied, app.devicePublicKey);
+      await tester.ensureVisible(find.text('Registered via'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Registered via'));
+      await tester.pumpAndSettle();
+      expect(find.text('Registration Methods'), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.close));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Disconnect'));
+      await tester.pump();
+      expect(app.flushed, isTrue);
+    });
+
+    testWidgets('real holds and regional flood restrictions stay visible',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(393, 852);
+      addTearDown(tester.view.reset);
+      final app = _DirectState()
+        ..mappingRestriction = 'Radio settings could not be verified.'
+        ..floodDisabled = true;
+      addTearDown(app.dispose);
+      await tester.pumpWidget(_host(app));
+      await tester.pumpAndSettle();
+      expect(find.text(app.mappingRestriction!), findsOneWidget);
+      await tester.ensureVisible(find.text('Flood Off'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Flood Off'));
+      await tester.pumpAndSettle();
+      expect(find.text('Flood Traffic Disabled'), findsOneWidget);
+    });
+
+    testWidgets('location recovery stays visible and offline hides live data',
+        (tester) async {
+      final app = _DirectState()..gpsStatus = GpsStatus.permissionDenied;
+      addTearDown(app.dispose);
+      await tester.pumpWidget(_host(app));
+      await tester.pumpAndSettle();
+      expect(find.text('Location Off'), findsOneWidget);
+      expect(find.text('10/10 Open'), findsOneWidget);
+      app.gpsStatus = GpsStatus.locked;
+      app.offlineMode = true;
+      app.updatePreferences(app.preferences);
+      await tester.pumpAndSettle();
+      expect(find.text('Location Off'), findsNothing);
+      expect(find.text('10/10 Open'), findsNothing);
+      expect(find.text('ONQC'), findsNothing);
+      expect(find.text('#ottawa'), findsNothing);
+      expect(find.text('Go Online'), findsOneWidget);
+      expect(find.textContaining('MeshMapper Development'), findsOneWidget);
+    });
+
+    testWidgets('connected layout wraps at large text and keeps actions pinned',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.4;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final app = _DirectState();
+      addTearDown(app.dispose);
+      for (final size in [const Size(320, 540), const Size(720, 320)]) {
+        tester.view.physicalSize = size;
+        await tester.pumpWidget(_host(app));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('#analyzertest'));
+        await tester.pumpAndSettle();
+        expect(find.text('Disconnect').hitTestable(), findsOneWidget);
+        expect(find.text('Go Offline').hitTestable(), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }
+    });
+  }
 
   for (final state in [_NetworkErrorState(), _ZoneUnavailableState()]) {
     testWidgets('server reachability at ${state.runtimeType}', (tester) async {
@@ -296,6 +404,10 @@ class _ConnectedAppState extends ChangeNotifier implements AppStateProvider {
   }
 
   @override
+  TransportType get selectedTransport => TransportType.ble;
+  @override
+  bool get listeningOnly => false;
+  @override
   String get floodMember => 'YOW';
   @override
   bool get canChooseFloodScope => false;
@@ -346,6 +458,53 @@ class _ConnectedAppState extends ChangeNotifier implements AppStateProvider {
   dynamic noSuchMethod(Invocation invocation) {
     if (invocation.isGetter) return null;
     return super.noSuchMethod(invocation);
+  }
+}
+
+class _DirectState extends _ConnectedAppState {
+  @override
+  GpsStatus gpsStatus = GpsStatus.locked;
+  @override
+  bool offlineMode = false;
+  @override
+  TransportType get selectedTransport => TransportType.tcp;
+  @override
+  bool get txAllowed => false;
+  @override
+  String? mappingRestriction;
+  @override
+  bool floodDisabled = false;
+  @override
+  bool get inZone => true;
+  @override
+  String get displayZoneName => 'Ottawa–Quebec Corridor';
+  @override
+  String get zoneGroupCode => 'ONQC';
+  @override
+  String get zoneCode => 'YOW';
+  @override
+  int get zoneSlotsAvailable => 10;
+  @override
+  int get zoneSlotsMax => 10;
+  @override
+  List<String> get regionalChannels => ['#ottawa', '#testing', '#analyzertest'];
+  @override
+  String get displayDeviceName => 'Long companion name for narrow screens';
+  @override
+  String get devicePublicKey => '0123456789abcdef' * 4;
+  @override
+  String get authType => 'API';
+  @override
+  String get radioConfigDisplay => '910.525 MHz · 62.5 kHz · SF7 · CR5';
+
+  bool flushed = false;
+  @override
+  Future<void> disconnect({
+    bool closeApp = true,
+    Map<String, dynamic>? releaseExtras,
+    bool flushQueue = false,
+  }) async {
+    flushed = flushQueue;
   }
 }
 

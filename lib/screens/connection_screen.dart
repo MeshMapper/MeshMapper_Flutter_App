@@ -27,8 +27,8 @@ import '../services/transport/web_serial_factory.dart';
 import '../widgets/offline_mode_toggle.dart';
 import '../widgets/regional_config_card.dart';
 import '../widgets/update_required_panel.dart';
+import 'connected_radio.dart';
 import 'onboarding/onboarding_prompt_gate.dart';
-import 'settings/connection_antenna.dart';
 
 /// BLE device selection and connection screen
 class ConnectionScreen extends StatefulWidget {
@@ -183,7 +183,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
     // All other states: zone bar top, content middle, action bar bottom
     return Column(
       children: [
-        _buildZoneStatusBar(context, appState),
+        if (!_inlineRegion(appState)) _buildZoneStatusBar(context, appState),
         Expanded(child: _buildStateContent(context, appState)),
         _buildBottomBar(context, appState),
       ],
@@ -270,6 +270,47 @@ class _ConnectionScreenState extends State<ConnectionScreen>
   Widget _buildBottomBar(BuildContext context, AppStateProvider appState) {
     final isLandscape =
         MediaQuery.of(context).orientation == Orientation.landscape;
+
+    if (ServerConfig.isAlpha && appState.isConnected) {
+      final offline = appState.offlineMode;
+      final colors = Theme.of(context).colorScheme;
+      return SafeArea(
+        top: false,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(16, 8, 16, isLandscape ? 8 : 14),
+          child: Row(children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 48),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  foregroundColor: colors.onSurface,
+                  side: BorderSide(color: colors.outline),
+                ),
+                onPressed: () => OfflineModeToggle.handleOfflineModeToggle(
+                    context, appState, offline, true),
+                icon: Icon(offline ? Icons.cloud_off : Icons.cloud_queue, size: 19),
+                label: Text(offline ? 'Go Online' : 'Go Offline'),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(0, 48),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  backgroundColor: const Color(0xFFC43840),
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: () => appState.disconnect(flushQueue: true),
+                icon: const Icon(Icons.link_off, size: 19),
+                label: const Text('Disconnect'),
+              ),
+            ),
+          ]),
+        ),
+      );
+    }
 
     // Landscape has little vertical room: stacking the transport picker under
     // the action row pushed the Scan/Connect button off-screen, making it
@@ -741,8 +782,96 @@ class _ConnectionScreenState extends State<ConnectionScreen>
         prefs.powerLevelSet ||
         appState.deviceModel != null;
 
-    // Compact device summary card
-    final deviceSummaryCard = Card(
+    final deviceSummaryCard = ServerConfig.isAlpha
+        ? ConnectedRadio(
+            app: appState,
+            name: deviceName,
+            hardware: hardware,
+            version: version,
+            platform: platform,
+            power: isPowerSet ? prefs.powerLevelDisplay : 'Set power',
+            editPower: isAutoMode
+                ? null
+                : () => _showPowerLevelSelector(context, appState),
+            explainAuth: (type) => _showAuthMethodInfo(context, type),
+          )
+        : _buildLegacyRadio(context, appState, deviceName, hardware, version,
+            platform, isPowerSet, isAutoMode, prefs);
+
+    // Use the same scoped-flood policy as Advanced. The companion's default
+    // scope is unrelated to the names permitted for wardriving.
+    final member = ServerConfig.isAlpha ? appState.floodMember : null;
+    final canChoose = member != null && appState.canChooseFloodScope;
+    final channelsCard = RegionalConfigCard(
+      zoneName: appState.offlineMode
+          ? null
+          : ServerConfig.isAlpha
+              ? appState.displayZoneName
+              : appState.zoneName,
+      slots: _inlineRegion(appState) && !appState.offlineMode
+          ? _slots(appState)
+          : null,
+      explainFloods: () => _showFloodDisabledInfo(context),
+      zoneCode: appState.offlineMode ? null : appState.zoneCode,
+      groupCode: appState.offlineMode ? null : appState.zoneGroupCode,
+      channels: appState.offlineMode ? [] : appState.regionalChannels,
+      scope: appState.offlineMode
+          ? null
+          : ServerConfig.isAlpha
+              ? appState.regionalFloodScope
+              : appState.scope,
+      canChooseScope: canChoose,
+      personalScope: canChoose ? prefs.personalFloodScopes[member] : null,
+      isOfflineMode: appState.offlineMode,
+      compact: true,
+    );
+
+    if (isLandscape) {
+      return SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: SingleChildScrollView(child: deviceSummaryCard),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: SingleChildScrollView(child: channelsCard),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    // Portrait: compact vertical layout (bottom bar provided by _buildBody)
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, ServerConfig.isAlpha ? 12 : 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          deviceSummaryCard,
+          const SizedBox(height: ServerConfig.isAlpha ? 22 : 12),
+          channelsCard,
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLegacyRadio(
+    BuildContext context,
+    AppStateProvider appState,
+    String deviceName,
+    String hardware,
+    String? version,
+    String? platform,
+    bool isPowerSet,
+    bool isAutoMode,
+    UserPreferences prefs,
+  ) {
+    return Card(
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
@@ -792,36 +921,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
               ],
             ),
 
-            if (ServerConfig.isAlpha) ...[
-              const Divider(),
-              ConnectionAntennaRow(app: appState),
-              const Divider(height: 1, indent: 40),
-              ListTile(
-                enabled: !isAutoMode,
-                contentPadding: EdgeInsets.zero,
-                minLeadingWidth: 24,
-                leading: const Icon(Icons.bolt),
-                title: const Text('Reported power'),
-                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                  Text(isPowerSet ? prefs.powerLevelDisplay : 'Set power'),
-                  if (prefs.autoPowerSet)
-                    Text(' Auto',
-                        style: TextStyle(
-                            color: Theme.of(context).colorScheme.primary,
-                            fontWeight: FontWeight.bold))
-                  else if (prefs.powerLevelSet && appState.deviceModel != null)
-                    const Text(' Override'),
-                  if (!isAutoMode) const Icon(Icons.chevron_right, size: 18),
-                ]),
-                onTap: isAutoMode
-                    ? null
-                    : () => _showPowerLevelSelector(context, appState),
-              ),
-              const Divider(height: 1),
-            ] else ...[
-              const SizedBox(height: 4),
-              _buildPowerRow(context, appState, isPowerSet, isAutoMode, prefs),
-            ],
+            const SizedBox(height: 4),
+            _buildPowerRow(context, appState, isPowerSet, isAutoMode, prefs),
 
             // Radio config row (freq/bandwidth/SF/CR), under Power Level
             if (appState.radioConfigDisplay != null) ...[
@@ -847,59 +948,6 @@ class _ConnectionScreenState extends State<ConnectionScreen>
             ],
           ],
         ),
-      ),
-    );
-
-    // Use the same scoped-flood policy as Advanced. The companion's default
-    // scope is unrelated to the names permitted for wardriving.
-    final member = ServerConfig.isAlpha ? appState.floodMember : null;
-    final canChoose = member != null && appState.canChooseFloodScope;
-    final channelsCard = RegionalConfigCard(
-      zoneName: appState.offlineMode ? null : appState.zoneName,
-      zoneCode: appState.offlineMode ? null : appState.zoneCode,
-      groupCode: appState.offlineMode ? null : appState.zoneGroupCode,
-      channels: appState.offlineMode ? [] : appState.regionalChannels,
-      scope: appState.offlineMode
-          ? null
-          : ServerConfig.isAlpha
-              ? appState.regionalFloodScope
-              : appState.scope,
-      canChooseScope: canChoose,
-      personalScope: canChoose ? prefs.personalFloodScopes[member] : null,
-      isOfflineMode: appState.offlineMode,
-      compact: true,
-    );
-
-    if (isLandscape) {
-      return SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: SingleChildScrollView(child: deviceSummaryCard),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: SingleChildScrollView(child: channelsCard),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    // Portrait: compact vertical layout (bottom bar provided by _buildBody)
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          deviceSummaryCard,
-          const SizedBox(height: 12),
-          channelsCard,
-        ],
       ),
     );
   }
@@ -1622,6 +1670,28 @@ class _ConnectionScreenState extends State<ConnectionScreen>
     );
   }
 
+  // Only fold routine status into the connected page. Keep the banner and
+  // its recovery actions during permission, location and transfer problems.
+  bool _inlineRegion(AppStateProvider app) =>
+      ServerConfig.isAlpha &&
+      app.isConnected &&
+      !app.isZoneTransferInProgress &&
+      !app.isInZoneGracePeriod &&
+      !app.isAirborne &&
+      app.gpsStatus != GpsStatus.permissionDenied &&
+      (app.offlineMode ||
+          (app.inZone == true &&
+              !app.maintenanceMode &&
+              app.zoneCheckErrorReason == null &&
+              !app.isCheckingZone));
+
+  SlotsChipState _slots(AppStateProvider appState) => slotsChipState(
+      authFloodDisabled: appState.floodDisabled,
+      zoneFloodDisabled: appState.zoneFloodDisabled,
+      slotsAvailable: appState.zoneSlotsAvailable,
+      slotsMax: appState.zoneSlotsMax,
+    );
+
   /// Builds a compact zone status bar matching StatusBar design
   Widget _buildZoneStatusBar(BuildContext context, AppStateProvider appState) {
     final theme = Theme.of(context);
@@ -1694,12 +1764,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
 
     // Slots info. Flood is per radio preset and independent of the slot
     // count, so a 0-slot preset with flood on reads "0 Slots", not "Flood Off".
-    final slotsChip = slotsChipState(
-      authFloodDisabled: appState.floodDisabled,
-      zoneFloodDisabled: appState.zoneFloodDisabled,
-      slotsAvailable: appState.zoneSlotsAvailable,
-      slotsMax: appState.zoneSlotsMax,
-    );
+    final slotsChip = _slots(appState);
 
     return Container(
       width: double.infinity,

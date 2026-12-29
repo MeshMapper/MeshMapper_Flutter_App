@@ -74,29 +74,3 @@ Future<void> showAntennaPositionPicker(
   app.updatePreferences(app.preferences
       .copyWith(externalAntenna: choice, externalAntennaSet: true));
 }
-
-class ConnectionAntennaRow extends StatelessWidget {
-  const ConnectionAntennaRow({super.key, required this.app});
-
-  final AppStateProvider app;
-
-  @override
-  Widget build(BuildContext context) {
-    final prefs = app.preferences;
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      minLeadingWidth: 24,
-      leading: const Icon(Icons.settings_input_antenna),
-      title: const Text('Antenna position'),
-      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-        Text(!prefs.externalAntennaSet
-            ? 'Set antenna'
-            : prefs.externalAntenna
-                ? 'In the open'
-                : 'Enclosed'),
-        const Icon(Icons.chevron_right, size: 18),
-      ]),
-      onTap: () => showAntennaPositionPicker(context, app),
-    );
-  }
-}

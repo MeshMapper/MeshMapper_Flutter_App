@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/server_config.dart';
+import '../utils/slots_chip.dart';
 
 /// Card displaying regional configuration (zone + channels)
 /// Shows the current zone and RX channels available for monitoring
@@ -18,6 +19,8 @@ class RegionalConfigCard extends StatelessWidget {
   final String? personalScope;
   final bool isOfflineMode;
   final bool compact;
+  final SlotsChipState? slots;
+  final VoidCallback? explainFloods;
 
   const RegionalConfigCard({
     super.key,
@@ -30,6 +33,8 @@ class RegionalConfigCard extends StatelessWidget {
     this.personalScope,
     this.isOfflineMode = false,
     this.compact = false,
+    this.slots,
+    this.explainFloods,
   });
 
   @override
@@ -143,52 +148,111 @@ class RegionalConfigCard extends StatelessWidget {
                 : personalScope != null
                     ? '#$personalScope'
                     : 'Choose in Advanced';
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Regional configuration',
-                style: theme.textTheme.titleSmall?.copyWith(
-                    color: theme.colorScheme.primary,
-                    fontWeight: FontWeight.bold)),
-            if (!isOfflineMode && groupCode != null) ...[
-              const SizedBox(height: 12),
-              _buildCompactRow(context, 'Region', [
-                _buildChannelChip(context, groupCode!, isDefault: true),
-                if (zoneCode != null) _buildChannelChip(context, zoneCode!),
-              ]),
-            ],
-            const SizedBox(height: 12),
-            Row(children: [
-              const Expanded(child: Text('Wardriving scope')),
-              Flexible(child: Text(label, textAlign: TextAlign.end)),
-              if (fixed) ...[
-                const SizedBox(width: 4),
-                const Icon(Icons.lock_outline,
-                    size: 16, semanticLabel: 'Set by your region'),
-              ],
-            ]),
-            const SizedBox(height: 12),
-            Row(children: [
-              const Expanded(child: Text('Receive filters')),
-              Flexible(
-                child: Text(
-                  ['Public', '#wardriving', if (!isOfflineMode) ...channels]
-                      .join(', '),
-                  textAlign: TextAlign.end,
-                ),
-              ),
-            ]),
-            if (isOfflineMode) ...[
-              const SizedBox(height: 12),
-              const Text(
-                  'Drives are saved on this device for later upload to MeshMapper Development.'),
-            ],
-          ],
+    final colors = theme.colorScheme;
+    final muted = TextStyle(fontSize: 14, color: colors.onSurfaceVariant);
+    final disabled = slots?.kind == SlotsChipKind.floodOff;
+    final filters = {'Public', '#wardriving', if (!isOfflineMode) ...channels};
+    final location = isOfflineMode ? null : zoneName;
+    final codes = [groupCode, zoneCode].nonNulls.toList();
+    final showSlots = !isOfflineMode && slots != null &&
+        slots!.kind != SlotsChipKind.unknown;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 4, bottom: 10),
+          child: Text('Regional configuration',
+              style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w600, letterSpacing: -0.2)),
         ),
-      ),
+        Material(
+          color: colors.surface,
+          borderRadius: BorderRadius.circular(16),
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (!isOfflineMode && (location != null || codes.isNotEmpty)) ...[
+                  SizedBox(
+                    width: double.infinity,
+                    child: Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 10,
+                      runSpacing: 6,
+                      children: [
+                        if (location != null)
+                          Row(mainAxisSize: MainAxisSize.min, children: [
+                            Icon(Icons.location_on_outlined, size: 20,
+                                color: colors.onSurfaceVariant),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(location, style: const TextStyle(
+                                  fontSize: 15, fontWeight: FontWeight.w600)),
+                            ),
+                          ]),
+                        Wrap(
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 3,
+                          children: [
+                            for (final code in codes) ...[
+                              if (code != codes.first)
+                                Icon(Icons.chevron_right, size: 16,
+                                    color: colors.onSurfaceVariant),
+                              Text(code, style: muted.copyWith(
+                                  fontWeight: FontWeight.w600)),
+                            ],
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  Divider(height: 26, color: colors.outline),
+                ],
+                Row(children: [
+                  const Expanded(child: Text('Wardriving scope')),
+                  Expanded(child: Text(label, textAlign: TextAlign.end,
+                      style: const TextStyle(fontWeight: FontWeight.w600))),
+                  if (fixed) ...[
+                    const SizedBox(width: 5),
+                    Icon(Icons.lock_outline, size: 16, color: colors.onSurfaceVariant,
+                        semanticLabel: zoneCode == null ? 'Set by your region' : 'Set by $zoneCode'),
+                  ],
+                ]),
+                if (showSlots)
+                  InkWell(
+                    onTap: disabled ? explainFloods : null,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(minHeight: disabled ? 48 : 42),
+                      child: Row(children: [
+                        const Expanded(child: Text('Flood slots')),
+                        Expanded(child: Text(slots!.label,
+                            textAlign: TextAlign.end, style: muted)),
+                        if (disabled) ...[
+                          const SizedBox(width: 6),
+                          Icon(Icons.info_outline, size: 18, color: colors.onSurfaceVariant),
+                        ],
+                      ]),
+                    ),
+                  ),
+                if (!showSlots) const SizedBox(height: 14),
+                const Text('Receive filters'),
+                const SizedBox(height: 7),
+                Wrap(spacing: 12, runSpacing: 4, children: [
+                  for (final filter in filters) Text(filter, style: muted),
+                ]),
+                if (isOfflineMode) ...[
+                  const SizedBox(height: 12),
+                  Text('Drives are saved on this device for later upload to MeshMapper Development.',
+                      style: muted),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 
