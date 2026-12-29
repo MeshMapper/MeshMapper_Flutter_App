@@ -12,6 +12,9 @@ import '../services/repeater_admin/repeater_admin_session.dart';
 import '../utils/debug_logger_io.dart';
 import '../utils/ping_colors.dart';
 import 'app_toast.dart';
+import '../services/server_config.dart';
+import '../utils/repeater_marker_style.dart';
+import 'map_widget.dart' show MapRepeaterChip;
 
 /// Which tap set [RepeaterAdminSession.lastError]. The session keeps one
 /// error field, so the sheet remembers whose it is and shows it under the
@@ -35,7 +38,7 @@ bool shouldRememberAdminPassword({
 /// Open the Manage sheet for [target]. Refuses (with a toast) when the
 /// provider cannot open a session right now.
 Future<void> showRepeaterAdminSheet(
-    BuildContext context, RepeaterTarget target) async {
+    BuildContext context, RepeaterTarget target, {VoidCallback? onBack}) async {
   final appState = context.read<AppStateProvider>();
   final session = await appState.openRepeaterAdminSession(target);
   if (!context.mounted) {
@@ -57,17 +60,27 @@ Future<void> showRepeaterAdminSheet(
     return;
   }
   debugLog('[RADMIN] Manage sheet opened for ${target.shortId}');
+  var back = false;
   await showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     // Same ground as the repeater detail sheet on the map, so Manage reads
     // as the next page of the same thing.
-    backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
+    backgroundColor: ServerConfig.isAlpha && Theme.of(context).brightness == Brightness.dark
+        ? const Color(0xff1e293b) : Theme.of(context).colorScheme.surfaceContainerHighest,
     shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      borderRadius: BorderRadius.vertical(top: Radius.circular(ServerConfig.isAlpha ? 24 : 16)),
     ),
-    builder: (_) => DraggableScrollableSheet(
+    builder: (context) => ServerConfig.isAlpha
+        ? Padding(
+            padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+            child: _RepeaterAdminBody(session: session, rememberedPassword: remembered,
+              onBack: onBack == null ? null : () {
+                back = true;
+                Navigator.pop(context);
+              }))
+        : DraggableScrollableSheet(
       initialChildSize: 0.92,
       minChildSize: 0.4,
       maxChildSize: 0.95,
@@ -82,17 +95,20 @@ Future<void> showRepeaterAdminSheet(
     debugLog('[RADMIN] Manage sheet closed for ${target.shortId}');
     unawaited(appState.closeRepeaterAdminSession());
   });
+  if (back && context.mounted && appState.isConnected) onBack?.call();
 }
 
 class _RepeaterAdminBody extends StatefulWidget {
   final RepeaterAdminSession session;
   final String? rememberedPassword;
-  final ScrollController scrollController;
+  final ScrollController? scrollController;
+  final VoidCallback? onBack;
 
   const _RepeaterAdminBody({
     required this.session,
     required this.rememberedPassword,
-    required this.scrollController,
+    this.scrollController,
+    this.onBack,
   });
 
   @override
@@ -272,11 +288,15 @@ class _RepeaterAdminBodyState extends State<_RepeaterAdminBody> {
         final canUseNeighbours = session.isLoggedIn &&
             (!NeighboursModule().needsAdmin || session.isAdmin);
         return ListView(
+          shrinkWrap: ServerConfig.isAlpha,
           controller: widget.scrollController,
-          padding: EdgeInsets.fromLTRB(
-              20, 20, 20, 24 + MediaQuery.of(context).viewPadding.bottom),
+          padding: ServerConfig.isAlpha
+              ? EdgeInsets.fromLTRB(16, 10, 16, 16 + MediaQuery.paddingOf(context).bottom)
+              : EdgeInsets.fromLTRB(20, 20, 20, 24 + MediaQuery.of(context).viewPadding.bottom),
           children: [
-            _header(context, badgeColor),
+            if (ServerConfig.isAlpha)
+              _compactHeader(context, badgeColor, rep.firstOrNull)
+            else _header(context, badgeColor),
             const SizedBox(height: 16),
             // The card goes away once admin: the header says so, and the
             // session cannot be re-logged without closing the sheet anyway.
@@ -284,6 +304,13 @@ class _RepeaterAdminBodyState extends State<_RepeaterAdminBody> {
             if (!session.isAdmin) _loginCard(context),
             if (canUseClaim) _claimCard(context, claimed, admins),
             if (canUseNeighbours) _neighboursCard(context),
+            if (ServerConfig.isAlpha && session.isLoggedIn)
+              FilledButton.tonal(onPressed: () => Navigator.pop(context),
+                  style: FilledButton.styleFrom(minimumSize: const Size(0, 48),
+                      backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+                      foregroundColor: Theme.of(context).colorScheme.onSurface,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+                  child: const Text('Done')),
           ],
         );
       },
@@ -323,6 +350,52 @@ class _RepeaterAdminBodyState extends State<_RepeaterAdminBody> {
     if (r.isDead) return PingColors.repeaterDead;
     if (r.isNew) return PingColors.repeaterNew;
     return PingColors.repeaterActive;
+  }
+
+  Widget _compactHeader(BuildContext context, Color accent, Repeater? repeater) {
+    final scheme = Theme.of(context).colorScheme;
+    final (state, _) = _stateLabel(context);
+    return Column(children: [
+      Container(width: 36, height: 4, decoration: BoxDecoration(
+          color: scheme.onSurfaceVariant, borderRadius: BorderRadius.circular(4))),
+      Row(children: [
+        if (widget.onBack != null && !session.isLoggedIn)
+          BackButton(onPressed: widget.onBack)
+        else ...[
+          Icon(Icons.admin_panel_settings_outlined, color: scheme.primary),
+          const SizedBox(width: 10),
+        ],
+        Expanded(child: Text(session.isLoggedIn ? 'Repeater admin' : 'Repeater login',
+          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600))),
+        const CloseButton(),
+      ]),
+      const SizedBox(height: 10),
+      Row(children: [
+        SizedBox(width: 76, child: FittedBox(fit: BoxFit.scaleDown,
+          child: Semantics(label: session.target.displayId, child: MapRepeaterChip(
+            hex: session.target.displayId, accent: accent,
+            bodyRadius: RepeaterMarkerStyle.chipCornerRadius,
+            isNew: repeater?.isNew ?? false)))),
+        const SizedBox(width: 10),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(session.target.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+          if (session.isLoggedIn)
+            Text(state, style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13))
+          else if (session.route == null)
+            const Text('Enter the repeater password', style: TextStyle(fontSize: 13)),
+        ])),
+      ]),
+      if (session.route != null)
+        Row(children: [
+          Expanded(child: _routeLine(context)),
+          if (!session.isLoggedIn)
+            TextButton(
+              style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 4)),
+              onPressed: session.busy ? null : _resetRoute, child: const Text('Reset route')),
+        ]),
+      if (_ownedError(_ErrorOwner.route) case final w?) w,
+    ]);
   }
 
   Widget _header(BuildContext context, Color badgeColor) {
@@ -525,6 +598,22 @@ class _RepeaterAdminBodyState extends State<_RepeaterAdminBody> {
   Widget _card(BuildContext context, String title, List<Widget> children,
       {Widget? trailing, bool busy = false}) {
     final scheme = Theme.of(context).colorScheme;
+    if (ServerConfig.isAlpha) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (busy) const LinearProgressIndicator(minHeight: 3)
+        else Divider(height: 3, color: scheme.outline),
+        const SizedBox(height: 16),
+        if (trailing != null) ...[
+          Row(children: [
+            Expanded(child: Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600))),
+            trailing,
+          ]),
+          const SizedBox(height: 6),
+        ],
+        ...children,
+        const SizedBox(height: 14),
+      ]);
+    }
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Card(
@@ -639,7 +728,11 @@ class _RepeaterAdminBodyState extends State<_RepeaterAdminBody> {
         decoration: InputDecoration(
           labelText: 'Admin password',
           isDense: true,
-          border: const OutlineInputBorder(),
+          border: ServerConfig.isAlpha
+              ? OutlineInputBorder(borderRadius: BorderRadius.circular(12))
+              : const OutlineInputBorder(),
+          filled: ServerConfig.isAlpha ? true : null,
+          fillColor: ServerConfig.isAlpha ? Theme.of(context).colorScheme.surfaceContainerHighest : null,
           prefixIcon: const Icon(Icons.lock_outline, size: 18),
           suffixIcon: IconButton(
             icon: Icon(_showPassword ? Icons.visibility_off : Icons.visibility,
@@ -657,6 +750,18 @@ class _RepeaterAdminBodyState extends State<_RepeaterAdminBody> {
         onChanged: busy ? null : (v) => setState(() => _remember = v),
       ),
       const SizedBox(height: 10),
+      if (ServerConfig.isAlpha) ...[
+        if (_hasRemembered)
+          TextButton(onPressed: busy ? null : _forget, child: const Text('Forget password')),
+        FilledButton.icon(
+          style: FilledButton.styleFrom(minimumSize: const Size(0, 48),
+              backgroundColor: const Color(0xff08795f), foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+          onPressed: busy ? null : _login,
+          icon: const Icon(Icons.admin_panel_settings_outlined, size: 19),
+          label: Text(busy ? 'Logging in' : 'Log in'),
+        ),
+      ] else
       Row(
         children: [
           if (_hasRemembered)
@@ -715,6 +820,13 @@ class _RepeaterAdminBodyState extends State<_RepeaterAdminBody> {
     final detail = claimed
         ? (shown.isNotEmpty ? shown.join(', ') : 'Listed on the map')
         : 'List yourself as an administrator on the map';
+    if (ServerConfig.isAlpha) {
+      return _card(context, 'Claim', busy: _serverBusy, [
+        _adminAction(context, Icons.verified_user_outlined, claimed ? headline : 'Repeater claim',
+            detail, claimed ? 'Unclaim' : 'Claim', busy ? null : claimed ? _unclaim : _claim),
+        if (_claimError != null) _notice(context, _claimError!),
+      ]);
+    }
     // One row: the fact on the left, its one action on the right, nothing
     // stacked under it.
     // The headline shares its row with the button; the detail gets the
@@ -760,6 +872,31 @@ class _RepeaterAdminBodyState extends State<_RepeaterAdminBody> {
   // Neighbours
   // ---------------------------------------------------------------------
 
+  Widget _adminAction(BuildContext context, IconData icon, String label,
+      String detail, String action, VoidCallback? onTap) {
+    final scheme = Theme.of(context).colorScheme;
+    return Row(children: [
+      Icon(icon, size: 22, color: scheme.onSurfaceVariant),
+      const SizedBox(width: 10),
+      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(label, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 4),
+        Text(detail, style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant)),
+      ])),
+      const SizedBox(width: 10),
+      OutlinedButton(
+        style: OutlinedButton.styleFrom(
+          minimumSize: const Size(76, 44),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          backgroundColor: scheme.primary.withValues(alpha: .13),
+          foregroundColor: scheme.brightness == Brightness.dark
+              ? const Color(0xff85eed2) : scheme.primary,
+          side: BorderSide(color: scheme.primary.withValues(alpha: .55)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+        onPressed: onTap, child: Text(action)),
+    ]);
+  }
+
   Widget _neighboursCard(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final busy = session.busy || _serverBusy;
@@ -773,6 +910,14 @@ class _RepeaterAdminBodyState extends State<_RepeaterAdminBody> {
     final canUpload =
         !busy && fetched && session.neighbours.isNotEmpty && !uploaded;
 
+    if (ServerConfig.isAlpha && !fetched) {
+      return _card(context, 'Neighbours', busy: session.busy && inUse, [
+        _adminAction(context, Icons.hub_outlined, 'Neighbours',
+            'See which radios this repeater heard directly.', 'Fetch',
+            busy ? null : _fetchNeighbours),
+        if (_ownedError(_ErrorOwner.neighbours) case final w?) w,
+      ]);
+    }
     return _card(
       context,
       'Neighbours',

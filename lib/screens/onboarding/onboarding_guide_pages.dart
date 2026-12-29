@@ -556,12 +556,12 @@ Widget buildModesPage(BuildContext context) {
         GuideIconRow(
           icon: Icons.stop_circle,
           title: 'Stop Wardriving',
-          text: 'When parked, tap Stop Wardriving or Stop in the minimized bar. Wait for the drive to finish before disconnecting.',
+          text: 'When parked, tap Stop Wardriving. Wait for the drive to finish before disconnecting.',
         ),
         GuideIconRow(
           icon: Icons.route,
           title: 'Trace Mode',
-          text: 'To test one repeater, stop wardriving, select the repeater on the map and tap Trace Mode. Tap Stop Trace when finished.',
+          text: 'Stop wardriving, tap Trace, choose a repeater and tap Start Trace. Tap the ID to switch targets or Stop Trace to finish.',
         ),
       ],
     );

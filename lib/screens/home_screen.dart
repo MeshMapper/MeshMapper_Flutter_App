@@ -42,8 +42,8 @@ class _HomeScreenState extends State<HomeScreen> {
       kDebugMode && StoreCaptureConfig.active != null ? true : null;
 
   bool get _isControlsMinimized =>
-      _storeCaptureControlsMinimized ??
-      _appState.mapViewState.controlsMinimized;
+      ServerConfig.isAlpha ||
+      (_storeCaptureControlsMinimized ?? _appState.mapViewState.controlsMinimized);
   set _isControlsMinimized(bool value) {
     if (_storeCaptureControlsMinimized != null) {
       _storeCaptureControlsMinimized = value;
@@ -143,7 +143,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return 0;
     }
     if (ServerConfig.isAlpha) {
-      return PingControls.portraitHeight(app, compact: _isControlsMinimized);
+      return PingControls.portraitHeight(app);
     }
     // Approximate heights including Card margins (8px * 2 = 16px)
     // Minimized: Row padding (12) + content (~32) + margin (16) = ~60px
@@ -839,9 +839,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _wardrivingPanel({bool landscape = false}) => WardrivingPanel(
-        compact: _isControlsMinimized,
         landscape: landscape,
-        onToggleSize: () => setState(() => _isControlsMinimized = !_isControlsMinimized),
         onHide: landscape ? _toggleControlPanel : null,
       );
 
@@ -1501,7 +1499,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 color: Colors.cyan,
                 title: 'Trace Mode',
                 description:
-                    'Sends a zero-hop trace to a specific repeater by its hex ID at your set interval. Shows signal quality (SNR/RSSI) for that one repeater over time — useful for antenna alignment or testing a specific node.',
+                    ServerConfig.isAlpha
+                        ? 'Tap Trace, choose a repeater and tap Start Trace. Tap the ID to change targets.'
+                        : 'Sends a zero-hop trace to a specific repeater by its hex ID at your set interval. Shows signal quality (SNR/RSSI) for that one repeater over time — useful for antenna alignment or testing a specific node.',
               ),
 
               const SizedBox(height: 8),

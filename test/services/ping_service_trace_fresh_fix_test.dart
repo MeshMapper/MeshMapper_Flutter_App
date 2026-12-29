@@ -84,7 +84,9 @@ class _FakeConnection implements MeshCoreConnection {
       const Stream.empty();
 
   @override
-  Stream<Uint8List> get traceDataStream => const Stream.empty();
+  Stream<Uint8List> get traceDataStream => replies.stream;
+  final replies = StreamController<Uint8List>.broadcast();
+  final posted = <String>[];
 
   final targets = <List<int>>[];
 
@@ -101,8 +103,13 @@ class _FakeConnection implements MeshCoreConnection {
 }
 
 class _FakeApiQueue implements ApiQueueService {
+  _FakeApiQueue(this.posted);
+  final List<String> posted;
   @override
   dynamic noSuchMethod(Invocation invocation) {
+    if (invocation.memberName == #enqueueTrace) {
+      posted.add(invocation.namedArguments[#repeaterId] as String);
+    }
     if (invocation.memberName.toString().contains('enqueue')) {
       return Future<void>.value();
     }
@@ -143,7 +150,7 @@ PingService _buildService(_FakeGps gps, _FakeConnection conn,
       radioPermit: (_) => RadioPermit(() => true),
       gpsService: gps,
       connection: conn,
-      apiQueue: _FakeApiQueue(),
+      apiQueue: _FakeApiQueue(conn.posted),
       wakelockService: _FakeWakelock(),
       cooldownTimer: CooldownTimer(),
       manualPingCooldownTimer: ManualPingCooldownTimer(),
@@ -153,6 +160,33 @@ PingService _buildService(_FakeGps gps, _FakeConnection conn,
     );
 
 void main() {
+  test('switch preserves in-flight attribution and waits for the scheduled slot', () {
+    fakeAsync((time) {
+      final gps = _FakeGps()..position = _pos(45, -75);
+      final radio = _FakeConnection();
+      final ping = _buildService(gps, radio,
+          now: () => time.elapsed.inMilliseconds)
+        ..traceHopBytes = 2
+        ..setAutoPingInterval(15000);
+      expect(ping.switchTraceTarget('AB00'), isFalse);
+      ping.enableAutoPing(targetedMode: true, targetRepeaterId: 'AB00');
+      time.elapse(const Duration(seconds: 1));
+      expect(ping.switchTraceTarget('11'), isFalse);
+      expect(ping.switchTraceTarget('ZZZZ'), isFalse);
+      expect(ping.switchTraceTarget('CAFE'), isTrue);
+      radio.replies.add(Uint8List.fromList(
+          [0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0xab, 0, 12, 24]));
+      gps.fresh = _pos(45.1, -75.1);
+      time.elapse(const Duration(seconds: 18));
+      expect(radio.posted, ['AB00']);
+      expect(radio.targets, hasLength(1));
+      time.elapse(const Duration(seconds: 1));
+      expect(radio.targets, [[0xab, 0], [0xca, 0xfe]]);
+      ping.dispose();
+      radio.replies.close();
+    });
+  });
+
   test('transfer preserves the Trace target and remaining interval', () {
     fakeAsync((time) {
       final gps = _FakeGps()..position = _pos(45, -75);

@@ -44,6 +44,7 @@ import '../utils/marker_data_version.dart';
 import '../utils/serial_task_gate.dart';
 import 'cell_summary_sheet.dart';
 import 'repeater_admin_sheet.dart';
+import 'repeater_picker_sheet.dart' show showDrivePicker;
 import 'repeater_id_chip.dart';
 import 'repeater_nickname_dialog.dart';
 import 'repeater_nickname_widgets.dart';
@@ -11107,9 +11108,11 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                 final hasKey = isFullPublicKey(repeater.hexId);
                 final hint = !hasKey ? 'Full key unknown' : block;
                 final manage = FilledButton.tonalIcon(
+                  style: ServerConfig.isAlpha ? FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 4)) : null,
                   icon:
                       const Icon(Icons.admin_panel_settings_outlined, size: 18),
-                  label: const Text('Manage'),
+                  label: const Text(ServerConfig.isAlpha ? 'Admin' : 'Manage'),
                   onPressed: hint == null
                       ? () {
                           Navigator.pop(context);
@@ -11124,6 +11127,17 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                       if (hasKey)
                         Row(
                           children: [
+                            if (ServerConfig.isAlpha && !appState.autoPingEnabled &&
+                                appState.isConnected && !appState.isRepeaterAdminActive) ...[
+                              Expanded(child: FilledButton.tonal(
+                                style: FilledButton.styleFrom(padding: EdgeInsets.zero),
+                                onPressed: () {
+                                  Navigator.pop(context);
+                                  showDrivePicker(this.context, initial: repeater);
+                                },
+                                child: const Text('Trace'))),
+                              const SizedBox(width: 8),
+                            ],
                             Expanded(child: manage),
                             const SizedBox(width: 8),
                             Expanded(

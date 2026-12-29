@@ -2951,6 +2951,18 @@ class PingService {
   // Targeted Mode (Zero-Hop Trace)
   // ============================================
 
+  /// Only the next scheduled attempt reads this value. Keep the current
+  /// window, distance anchor and deadline intact across a target change.
+  bool switchTraceTarget(String id) {
+    if (!_autoPingEnabled || !_targetedModeEnabled || _pendingDisable ||
+        _disposed || id.length != _traceHopBytes * 2 ||
+        !RegExp(r'^[0-9A-F]+$').hasMatch(id)) {
+      return false;
+    }
+    _targetRepeaterId = id;
+    return true;
+  }
+
   /// Start targeted mode - subscribes to trace data and sends first trace
   Future<void> _startTargetedMode(bool Function()? abort,
       {required bool restore}) async {
@@ -3237,7 +3249,7 @@ class PingService {
   Future<void> _handleTraceWindowComplete(TraceResult? result) async {
     _discoveryWindowCountdown.stop();
     final position = _lastTargetedPosition;
-    final targetId = _targetRepeaterId ?? '';
+    // The user may already have chosen a different target for the next slot.
 
     if (result != null && result.success && position != null) {
       debugLog(
@@ -3248,7 +3260,7 @@ class PingService {
       _apiQueue.enqueueTrace(
         latitude: position.latitude,
         longitude: position.longitude,
-        repeaterId: targetId,
+        repeaterId: result.targetRepeaterId,
         localSnr: result.localSnr,
         localRssi: result.localRssi,
         remoteSnr: result.remoteSnr,
@@ -3268,7 +3280,7 @@ class PingService {
       // Play receive sound for successful trace
       _audioService?.playReceiveSound();
     } else {
-      debugLog('[TRACE] Trace failed: no response from $targetId');
+      debugLog('[TRACE] Trace failed: no response');
       // Failed traces are NOT posted to API (local visual only)
     }
 

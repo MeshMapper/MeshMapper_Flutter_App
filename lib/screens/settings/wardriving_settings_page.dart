@@ -197,13 +197,13 @@ class WardrivingSettingsPage extends StatelessWidget {
       const SettingsSectionCard(title: 'On the map', children: [
         ListTile(
           leading: Icon(Icons.list),
-          title: Text('Select a repeater'),
+          title: Text('Tap Trace'),
           subtitle: Text('Choose a repeater or enter its ID.'),
         ),
         ListTile(
           leading: Icon(Icons.route_outlined),
-          title: Text('Tap Trace Mode'),
-          subtitle: Text('Track signal strength and quality as you move.'),
+          title: Text('Start Trace'),
+          subtitle: Text('Tap the repeater ID to switch targets while tracing.'),
         ),
         ListTile(
           leading: Icon(Icons.stop_circle_outlined),

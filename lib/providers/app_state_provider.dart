@@ -10295,6 +10295,30 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     return ExternalCommandReason.other(_getErrorMessage(reason, null));
   }
 
+  // In-memory only. A picker can promote the last full key if still local.
+  String? _recentRepeaterKey;
+  String? get recentRepeaterKey => _recentRepeaterKey;
+
+  Future<bool> applyTraceTarget(String id, {required bool switching,
+      String? fullKey}) async {
+    if (!isConnected || isAutoReconnecting || isPendingDisable ||
+        isRepeaterAdminActive || isAutoPingStarting || _autoPingStopping ||
+        id.length != traceHopBytes * 2 || !RegExp(r'^[0-9A-F]+$').hasMatch(id)) {
+      return false;
+    }
+    if (switching) {
+      if (!isTargetedModeRunning || _pingService?.switchTraceTarget(id) != true) {
+        return false;
+      }
+    } else if (autoPingEnabled || !sessionStartAvailability(AutoMode.targeted).allowed) {
+      return false;
+    }
+    _recentRepeaterKey = fullKey?.toUpperCase();
+    setTargetRepeaterId(id);
+    if (switching) return true;
+    return toggleAutoPing(AutoMode.targeted);
+  }
+
   /// Set the target repeater ID for targeted mode
   void setTargetRepeaterId(String? id) {
     _targetRepeaterId = id;
@@ -10326,6 +10350,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       neighbourNameFor: repeaterNameForPrefix,
     );
     _repeaterAdminSession = session;
+    if (ServerConfig.isAlpha) _recentRepeaterKey = target.hexId;
     _cancelIdleDisconnectTimer();
     notifyListeners();
     return session;

@@ -2611,7 +2611,14 @@ a connection.** Mobile only (`!kIsWeb`). Server contract:
 
 ### Repeater Administrators
 
-A connected user picks a repeater (the Trace row's Manage button, the repeater detail sheet,
+The Alpha map bar keeps Start and Stop in the centre. Trace and Admin open
+a shared picker. Trace accepts a hex ID at the configured Trace width. Changing
+a running target updates the next scheduled attempt without resetting the
+timer or distance check. The tracker retains the original target for each
+in-flight reply. Admin requires the selected repeater's full key. Recent
+selection is held in memory and filtered against the loaded list.
+
+A connected user picks a repeater (Admin in Alpha, the legacy Trace row's Manage button, the repeater detail sheet,
 or My Repeaters in Settings > MeshMapper Account), opens the Manage sheet and logs in with the
 repeater's admin or guest password over the mesh. Either login can fetch the repeater's
 neighbour table a page per tap and upload it without a MeshMapper claim. Only an admin login

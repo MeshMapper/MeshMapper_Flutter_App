@@ -6269,7 +6269,14 @@ void main() {
           expect(find.byIcon(Icons.directions_car), findsOneWidget);
           expect(find.byIcon(Icons.send), findsNothing);
           if (controls is PingControls) {
+            expect(find.byType(TextField), findsNothing);
+            await tester.tap(find.text('Trace'));
+            await tester.pumpAndSettle();
             await tester.enterText(find.byType(TextField), 'AB');
+            await tester.pump();
+            expect(find.text('Start Trace · AB'), findsOneWidget);
+            await tester.tap(find.byType(CloseButton));
+            await tester.pumpAndSettle();
           }
           await tester.pump();
           final trace = find.widgetWithIcon(OutlinedButton, Icons.route);
@@ -6295,7 +6302,7 @@ void main() {
         }
       }
       if (ServerConfig.isAlpha) {
-        expect(app.targetRepeaterId, 'AB');
+        expect(app.targetRepeaterId, isNull, reason: 'Dismiss leaves the target alone');
         expect(find.text('Start Wardriving'), findsOneWidget);
       } else {
         app.setTargetRepeaterId('ab');
