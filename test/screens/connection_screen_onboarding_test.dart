@@ -62,6 +62,59 @@ void main() {
   });
 
   if (ServerConfig.isAlpha) {
+    testWidgets('restoring a saved antenna never opens the picker',
+        (tester) async {
+      final app = _DirectState()
+        ..preferences = const UserPreferences()
+        ..antennaSetupConnection = null;
+      addTearDown(app.dispose);
+      await tester.pumpWidget(_host(app));
+      await tester.pumpAndSettle();
+      expect(find.byType(CloseButton), findsNothing);
+      app.antennaSetupConnection = 1;
+      app.updatePreferences(app.preferences.copyWith(
+          externalAntennaSet: true, externalAntenna: true));
+      await tester.pumpAndSettle();
+      expect(find.text('Where’s the antenna?'), findsNothing);
+      expect(find.text('In the open'), findsOneWidget);
+    });
+
+    testWidgets('unset antenna prompts once, dismissal leaves a required row',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(393, 852);
+      addTearDown(tester.view.reset);
+      final app = _DirectState()..preferences = const UserPreferences();
+      addTearDown(app.dispose);
+      Widget host(bool allow) => ChangeNotifierProvider<AppStateProvider>.value(
+          value: app, child: MaterialApp(
+              home: ConnectionScreen(allowAntennaPrompt: allow)));
+      await tester.pumpWidget(host(false));
+      await tester.pumpAndSettle();
+      expect(find.text('Where’s the antenna?'), findsNothing);
+      await tester.pumpWidget(host(true));
+      await tester.pumpAndSettle();
+      expect(find.text('Where’s the antenna?'), findsOneWidget);
+      await tester.tap(find.byType(CloseButton));
+      await tester.pumpAndSettle();
+      app.updatePreferences(app.preferences);
+      await tester.pumpAndSettle();
+      expect(find.text('Where’s the antenna?'), findsNothing);
+      expect(app.preferences.externalAntennaSet, isFalse);
+      expect(find.text('Set antenna position'), findsOneWidget);
+      await tester.ensureVisible(find.text('Required before wardriving'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Required before wardriving'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('In the open'));
+      await tester.pumpAndSettle();
+      expect(app.preferences.externalAntenna, isTrue);
+      expect(app.preferences.externalAntennaSet, isTrue);
+      expect(find.text('Set antenna position'), findsNothing);
+      expect(find.text('Antenna position'), findsOneWidget);
+      expect(app.autoPingEnabled, isFalse);
+    });
+
     testWidgets('direct mapping shows capacity once and keeps radio actions',
         (tester) async {
       tester.view.devicePixelRatio = 1;
@@ -71,7 +124,9 @@ void main() {
       addTearDown(app.dispose);
       await tester.pumpWidget(_host(app));
       await tester.pumpAndSettle();
-      expect(find.text('Connected via TCP'), findsOneWidget);
+      expect(find.byIcon(Icons.lan), findsOneWidget);
+      expect(find.text('Connected'), findsOneWidget);
+      expect(find.text('Where’s the antenna?'), findsNothing);
       expect(find.text('10/10 Open'), findsOneWidget);
       expect(find.text('ONQC'), findsOneWidget);
       expect(find.text('YOW'), findsOneWidget);
@@ -82,7 +137,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Radio details'));
       await tester.pumpAndSettle();
-      expect(find.text('62.5 kHz · SF7 · CR5'), findsOneWidget);
+      expect(find.text('LoRa settings'), findsOneWidget);
+      expect(find.text('62.5 kHz · SF7 · CR5', findRichText: true), findsOneWidget);
       String? copied;
       final messenger = tester.binding.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
@@ -396,13 +452,16 @@ Widget _host(_ConnectedAppState appState,
 // The actual screen owns all warning scheduling and dialog presentation.
 class _ConnectedAppState extends ChangeNotifier implements AppStateProvider {
   @override
-  UserPreferences preferences = const UserPreferences(powerLevelSet: true);
+  UserPreferences preferences = const UserPreferences(
+      powerLevelSet: true, externalAntennaSet: true, externalAntenna: true);
   @override
   void updatePreferences(UserPreferences value) {
     preferences = value;
     notifyListeners();
   }
 
+  @override
+  int? antennaSetupConnection = 1;
   @override
   TransportType get selectedTransport => TransportType.ble;
   @override

@@ -54,11 +54,11 @@ class _MainScaffoldState extends State<MainScaffold> {
 
   // Built per frame so the Log screen knows when it is the tab on screen:
   // the IndexedStack keeps every tab alive, so being built says nothing.
-  List<Widget> get _screens => [
+  List<Widget> _screens(bool allowAntennaPrompt) => [
         const HomeScreen(),
         LogScreen(active: _selectedIndex == 1),
         const GraphScreen(),
-        const ConnectionScreen(),
+        ConnectionScreen(allowAntennaPrompt: allowAntennaPrompt),
         const SettingsScreen(),
       ];
 
@@ -639,7 +639,17 @@ class _MainScaffoldState extends State<MainScaffold> {
         children: [
           IndexedStack(
             index: _selectedIndex,
-            children: _screens,
+            children: _screens(ServerConfig.isAlpha &&
+                (_selectedIndex == 0 || _selectedIndex == 3) &&
+                !_capturing &&
+                _startupPromptsSettled &&
+                !onboardingModalLaneReserved &&
+                !onboardingPresentationReserved &&
+                !_onboardingGuideOpen &&
+                !_linkPromptDialogOpen &&
+                !_preciseLocationDialogOpen &&
+                !_carpeaterPromptOpen &&
+                !appState.isAnonymousReconnectInProgress),
           ),
           if (appState.isAnonymousReconnectInProgress)
             Positioned.fill(

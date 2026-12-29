@@ -60,7 +60,7 @@ void main() {
         zoneCode: 'YOW',
         groupCode: 'FINLAND',
         compact: true)));
-    expect(find.text(ServerConfig.isAlpha ? 'Ottawa' : 'Region'), findsOneWidget);
+    expect(find.text('Region'), findsOneWidget);
     expect(find.text('FINLAND'), findsOneWidget);
     expect(find.text('YOW'), findsOneWidget);
   });

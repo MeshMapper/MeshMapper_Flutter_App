@@ -15,6 +15,8 @@ import 'package:provider/provider.dart';
 
 class _Drive extends ChangeNotifier implements AppStateProvider {
   @override
+  int get antennaSetupConnection => 1;
+  @override
   UserPreferences preferences = const UserPreferences();
   @override
   String floodMember = 'YOW';

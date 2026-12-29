@@ -28,11 +28,14 @@ import '../widgets/offline_mode_toggle.dart';
 import '../widgets/regional_config_card.dart';
 import '../widgets/update_required_panel.dart';
 import 'connected_radio.dart';
+import 'settings/connection_antenna.dart';
 import 'onboarding/onboarding_prompt_gate.dart';
 
 /// BLE device selection and connection screen
 class ConnectionScreen extends StatefulWidget {
-  const ConnectionScreen({super.key});
+  const ConnectionScreen({super.key, this.allowAntennaPrompt = true});
+
+  final bool allowAntennaPrompt;
 
   @override
   State<ConnectionScreen> createState() => _ConnectionScreenState();
@@ -48,6 +51,40 @@ class _ConnectionScreenState extends State<ConnectionScreen>
   Future<List<SavedTcpConnection>>? _savedTcpFuture;
   final _onboardingCoordinator = OnboardingGuideCoordinator.shared;
   bool _pathHashWarningScheduled = false;
+  bool _antennaPromptScheduled = false;
+  int? _promptedConnection;
+
+  // The tab stays mounted behind the map. Defer to startup, registration
+  // and radio warnings, then ask once per connection, even after dismissal.
+  void _offerAntennaSetup(AppStateProvider app) {
+    if (!ServerConfig.isAlpha) return;
+    final connection = app.antennaSetupConnection;
+    if (connection == null ||
+        connection == _promptedConnection ||
+        _antennaPromptScheduled) {
+      return;
+    }
+
+    bool ready() =>
+        widget.allowAntennaPrompt &&
+        app.antennaSetupConnection == connection &&
+        !app.preferences.externalAntennaSet &&
+        !_onboardingCoordinator.isReserved &&
+        app.pendingPathHashWarning == null &&
+        !app.isZoneTransferInProgress &&
+        !app.isInZoneGracePeriod &&
+        !app.autoPingEnabled &&
+        ModalRoute.isCurrentOf(context) == true;
+    if (!ready()) return;
+
+    _antennaPromptScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _antennaPromptScheduled = false;
+      if (!mounted || !ready()) return;
+      _promptedConnection = connection;
+      showAntennaPositionPicker(context, app);
+    });
+  }
 
   @override
   void initState() {
@@ -139,6 +176,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
   Widget build(BuildContext context) {
     final appState = context.watch<AppStateProvider>();
 
+    _offerAntennaSetup(appState);
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
       onTap: () => FocusScope.of(context).unfocus(),
@@ -183,7 +221,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
     // All other states: zone bar top, content middle, action bar bottom
     return Column(
       children: [
-        if (!_inlineRegion(appState)) _buildZoneStatusBar(context, appState),
+        _buildZoneStatusBar(context, appState),
         Expanded(child: _buildStateContent(context, appState)),
         _buildBottomBar(context, appState),
       ],
@@ -270,47 +308,6 @@ class _ConnectionScreenState extends State<ConnectionScreen>
   Widget _buildBottomBar(BuildContext context, AppStateProvider appState) {
     final isLandscape =
         MediaQuery.of(context).orientation == Orientation.landscape;
-
-    if (ServerConfig.isAlpha && appState.isConnected) {
-      final offline = appState.offlineMode;
-      final colors = Theme.of(context).colorScheme;
-      return SafeArea(
-        top: false,
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(16, 8, 16, isLandscape ? 8 : 14),
-          child: Row(children: [
-            Expanded(
-              child: OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(0, 48),
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  foregroundColor: colors.onSurface,
-                  side: BorderSide(color: colors.outline),
-                ),
-                onPressed: () => OfflineModeToggle.handleOfflineModeToggle(
-                    context, appState, offline, true),
-                icon: Icon(offline ? Icons.cloud_off : Icons.cloud_queue, size: 19),
-                label: Text(offline ? 'Go Online' : 'Go Offline'),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(0, 48),
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  backgroundColor: const Color(0xFFC43840),
-                  foregroundColor: Colors.white,
-                ),
-                onPressed: () => appState.disconnect(flushQueue: true),
-                icon: const Icon(Icons.link_off, size: 19),
-                label: const Text('Disconnect'),
-              ),
-            ),
-          ]),
-        ),
-      );
-    }
 
     // Landscape has little vertical room: stacking the transport picker under
     // the action row pushed the Scan/Connect button off-screen, making it
@@ -786,9 +783,9 @@ class _ConnectionScreenState extends State<ConnectionScreen>
         ? ConnectedRadio(
             app: appState,
             name: deviceName,
-            hardware: hardware,
-            version: version,
-            platform: platform,
+            hardware: _buildDetailChip(context, Icons.memory, hardware),
+            version: version == null ? null : _buildDetailChip(context, Icons.code, version),
+            platform: platform == null ? null : _buildDetailChip(context, Icons.developer_board, platform),
             power: isPowerSet ? prefs.powerLevelDisplay : 'Set power',
             editPower: isAutoMode
                 ? null
@@ -803,15 +800,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
     final member = ServerConfig.isAlpha ? appState.floodMember : null;
     final canChoose = member != null && appState.canChooseFloodScope;
     final channelsCard = RegionalConfigCard(
-      zoneName: appState.offlineMode
-          ? null
-          : ServerConfig.isAlpha
-              ? appState.displayZoneName
-              : appState.zoneName,
-      slots: _inlineRegion(appState) && !appState.offlineMode
-          ? _slots(appState)
-          : null,
-      explainFloods: () => _showFloodDisabledInfo(context),
+      zoneName: appState.offlineMode ? null : appState.zoneName,
       zoneCode: appState.offlineMode ? null : appState.zoneCode,
       groupCode: appState.offlineMode ? null : appState.zoneGroupCode,
       channels: appState.offlineMode ? [] : appState.regionalChannels,
@@ -848,12 +837,12 @@ class _ConnectionScreenState extends State<ConnectionScreen>
 
     // Portrait: compact vertical layout (bottom bar provided by _buildBody)
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, ServerConfig.isAlpha ? 12 : 0),
+      padding: const EdgeInsets.fromLTRB(16, ServerConfig.isAlpha ? 10 : 16, 16, ServerConfig.isAlpha ? 8 : 0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           deviceSummaryCard,
-          const SizedBox(height: ServerConfig.isAlpha ? 22 : 12),
+          const SizedBox(height: ServerConfig.isAlpha ? 10 : 12),
           channelsCard,
         ],
       ),
@@ -1092,11 +1081,13 @@ class _ConnectionScreenState extends State<ConnectionScreen>
         children: [
           Icon(icon, size: 12, color: theme.colorScheme.onSurfaceVariant),
           const SizedBox(width: 4),
-          Text(
-            text,
-            style: TextStyle(
-              fontSize: 11,
-              color: theme.colorScheme.onSurfaceVariant,
+          Flexible(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: 11,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
             ),
           ),
         ],
@@ -1670,28 +1661,6 @@ class _ConnectionScreenState extends State<ConnectionScreen>
     );
   }
 
-  // Only fold routine status into the connected page. Keep the banner and
-  // its recovery actions during permission, location and transfer problems.
-  bool _inlineRegion(AppStateProvider app) =>
-      ServerConfig.isAlpha &&
-      app.isConnected &&
-      !app.isZoneTransferInProgress &&
-      !app.isInZoneGracePeriod &&
-      !app.isAirborne &&
-      app.gpsStatus != GpsStatus.permissionDenied &&
-      (app.offlineMode ||
-          (app.inZone == true &&
-              !app.maintenanceMode &&
-              app.zoneCheckErrorReason == null &&
-              !app.isCheckingZone));
-
-  SlotsChipState _slots(AppStateProvider appState) => slotsChipState(
-      authFloodDisabled: appState.floodDisabled,
-      zoneFloodDisabled: appState.zoneFloodDisabled,
-      slotsAvailable: appState.zoneSlotsAvailable,
-      slotsMax: appState.zoneSlotsMax,
-    );
-
   /// Builds a compact zone status bar matching StatusBar design
   Widget _buildZoneStatusBar(BuildContext context, AppStateProvider appState) {
     final theme = Theme.of(context);
@@ -1719,7 +1688,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
       // Offline mode: show greyed out with "-"
     } else if (appState.offlineMode) {
       locationIcon = Icons.gps_off;
-      locationText = '-';
+      locationText = ServerConfig.isAlpha ? 'Offline' : '-';
       locationColor = Colors.grey;
       // Check maintenance mode
     } else if (appState.maintenanceMode) {
@@ -1764,7 +1733,12 @@ class _ConnectionScreenState extends State<ConnectionScreen>
 
     // Slots info. Flood is per radio preset and independent of the slot
     // count, so a 0-slot preset with flood on reads "0 Slots", not "Flood Off".
-    final slotsChip = _slots(appState);
+    final slotsChip = slotsChipState(
+      authFloodDisabled: appState.floodDisabled,
+      zoneFloodDisabled: appState.zoneFloodDisabled,
+      slotsAvailable: appState.zoneSlotsAvailable,
+      slotsMax: appState.zoneSlotsMax,
+    );
 
     return Container(
       width: double.infinity,
@@ -1812,17 +1786,17 @@ class _ConnectionScreenState extends State<ConnectionScreen>
               ),
             ),
 
-            const SizedBox(width: 8),
-
-            // Slots chip
-            _buildChip(
-              icon: slotsChip.icon,
-              text: slotsChip.label,
-              color: slotsChip.color,
-              onTap: slotsChip.tappable
-                  ? () => _showFloodDisabledInfo(context)
-                  : null,
-            ),
+            if (!ServerConfig.isAlpha || !appState.offlineMode) ...[
+              const SizedBox(width: 8),
+              _buildChip(
+                icon: slotsChip.icon,
+                text: slotsChip.label,
+                color: slotsChip.color,
+                onTap: slotsChip.tappable
+                    ? () => _showFloodDisabledInfo(context)
+                    : null,
+              ),
+            ],
           ],
         ),
       ),
@@ -1839,7 +1813,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: ServerConfig.isAlpha ? 6 : 8, vertical: 4),
         decoration: BoxDecoration(
           color: color.withValues(alpha: 0.15),
           borderRadius: BorderRadius.circular(8),
@@ -1857,7 +1831,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                 softWrap: false,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 12,
+                  fontSize: ServerConfig.isAlpha ? 11.5 : 12,
+                  letterSpacing: ServerConfig.isAlpha ? 0 : null,
                   fontWeight: FontWeight.w600,
                   color: color,
                 ),

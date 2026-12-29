@@ -962,6 +962,13 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// finds its captured generation stale has been superseded by a newer
   /// attempt and must not touch shared provider state (#500 review).
   int _connectGeneration = 0;
+
+  // The transport reports connected before saved antenna preferences load.
+  int? _antennaSetupGeneration;
+  int? get antennaSetupConnection =>
+      isConnected && _antennaSetupGeneration == _connectGeneration
+          ? _antennaSetupGeneration
+          : null;
   bool _isAutoReconnecting = false;
 
   /// True while a connect re-run (#500) is waiting to start. Both this and
@@ -6761,6 +6768,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     int? tcpPort,
     String? serialPortPath,
   }) async {
+    final setupGeneration = _connectGeneration;
     // Per-connection account-link flags. Reset HERE, not in a teardown path:
     // this is the ONE point all four transports funnel through, whereas
     // disconnect(), _fullDisconnectCleanup() and _startAutoReconnect() each
@@ -7619,6 +7627,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     } else {
       debugLog('[RADMIN] Claims reconcile skipped on reconnect: refreshed '
           '${now.difference(_lastConnectClaimsReconcileAt!).inSeconds}s ago');
+    }
+
+    if (ServerConfig.isAlpha && setupGeneration == _connectGeneration) {
+      _antennaSetupGeneration = setupGeneration;
+      notifyListeners();
     }
   }
 

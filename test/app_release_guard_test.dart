@@ -178,14 +178,18 @@ List<String> _plannedBuilds(String output) => output
     .toList();
 
 class _RetiredKey implements ServerKeyStore {
+  int reads = 0;
   String? value;
 
   @override
-  Future<RetiredKeyPresence> readRetiredDevKey() async => value == null
-      ? RetiredKeyPresence.absent
-      : value!.trim().isEmpty
-          ? RetiredKeyPresence.blank
-          : RetiredKeyPresence.nonblank;
+  Future<RetiredKeyPresence> readRetiredDevKey() async {
+    reads++;
+    return value == null
+        ? RetiredKeyPresence.absent
+        : value!.trim().isEmpty
+            ? RetiredKeyPresence.blank
+            : RetiredKeyPresence.nonblank;
+  }
 
   @override
   Future<void> deleteRetiredDevKey() async => value = null;
@@ -284,7 +288,15 @@ void main() {
 
       expect(effectiveServer, ServerEnvironment.dev);
       expect(settings.dev, isTrue);
-      expect(keys.value, isNull, reason: 'the saved key is retired');
+      if (ServerConfig.isAlpha) {
+        // Alpha pins Dev without opening or migrating developer settings.
+        expect(keys.reads, 0);
+        expect(keys.value, 'synthetic-retired-dev-key');
+        ServerConfig.useLive();
+        expect(ServerConfig.environment, ServerEnvironment.dev);
+      } else {
+        expect(keys.value, isNull, reason: 'the saved key is retired');
+      }
       expect(ServerConfig.apiKey, isEmpty);
     });
 

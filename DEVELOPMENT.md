@@ -749,7 +749,9 @@ Map groups offline tiles, coverage and markers. The previews draw a local sample
 
 Wardriving groups mapping help, Auto Skip, Trace Mode, CARpeaters and Advanced. Advanced contains scoped floods, minimum distance, Path Bytes and Strong Signal Filter. Trace Mode holds Trace interval and Trace Bytes. Connection and the map header share the per-radio antenna choice. First-use setup never starts a drive by itself.
 
-The connected Alpha tab groups the companion name, transport and hardware above Antenna position and Reported power. Expand Radio details for modulation, public key copy and registration help. Regional configuration shows group and member, scope, flood capacity and receive filters. Capacity describes the region. Direct mapping can work without a flood slot, so only actual radio or session holds warrant a warning. Keep location recovery and transfer states visible, with offline and disconnect controls pinned below the scrollable content.
+The connected Alpha tab keeps regional capacity in the status strip and receive filters in the regional card. Expand Radio details for LoRa settings, public key copy and registration help. Direct mapping can work without a flood slot. Only actual radio or session holds warrant a warning.
+
+A connected companion without a saved antenna position opens the picker once on Map or Connection after startup and earlier dialogs settle. Dismissing it leaves a red setup row. Choosing a position uses the same per-radio preference as the map and never starts wardriving. The drive bar still requires antenna setup before Start.
 
 Account & Access lists Profile Visibility between MeshMapper Account and Installation Status. Until the server can confirm the owner's choice, the Alpha row explains that visibility is unavailable. Keep the existing radio name preference separate. Changing an advertised name cannot protect a profile or remove it from public rankings.
 

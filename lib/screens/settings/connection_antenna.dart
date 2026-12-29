@@ -6,6 +6,7 @@ import '../../providers/app_state_provider.dart';
 Future<void> showAntennaPositionPicker(
     BuildContext context, AppStateProvider app) async {
   if (!app.isConnected) return;
+  final connection = app.antennaSetupConnection;
   final radio = app.devicePublicKey;
   final name = app.displayDeviceName;
   final prefs = app.preferences;
@@ -67,6 +68,7 @@ Future<void> showAntennaPositionPicker(
   if (!context.mounted ||
       choice == null ||
       !app.isConnected ||
+      app.antennaSetupConnection != connection ||
       app.devicePublicKey != radio ||
       app.displayDeviceName != name) {
     return;
