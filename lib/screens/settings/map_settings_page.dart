@@ -212,7 +212,6 @@ class MapSettingsPage extends StatelessWidget {
   Widget _mapOverview(BuildContext context, AppStateProvider app) {
     final prefs = app.preferences;
     final count = app.repeaterNicknameCount;
-    final days = app.smartPingDays;
     final grid = prefs.coverageGridSize == 100
         ? 'Detailed · 100 m'
         : 'Simplified · 300 m';
@@ -255,16 +254,10 @@ class MapSettingsPage extends StatelessWidget {
           SwitchListTile(
             secondary: const Icon(Icons.layers_outlined),
             title: const Text('Recent Only'),
-            subtitle: Text(!app.smartPingEnabled
-                ? 'Turn on Auto Skip to filter recent coverage.'
-                : days == 1
-                    ? 'Show coverage from the last day.'
-                    : 'Show coverage from the last $days days.'),
-            value: app.smartPingEnabled && prefs.smartPingRecentCoverageOnly,
-            onChanged: !app.smartPingEnabled
-                ? null
-                : (value) => app.updatePreferences(
-                    prefs.copyWith(smartPingRecentCoverageOnly: value)),
+            subtitle: const Text(
+                'Show coverage from the last ${AppStateProvider.recentOnlyDays} days.'),
+            value: prefs.smartPingRecentCoverageOnly,
+            onChanged: app.setRecentCoverageOnly,
           ),
           ListTile(
             leading: const Icon(Icons.grid_on),

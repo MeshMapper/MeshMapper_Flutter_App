@@ -19,9 +19,8 @@ class _State extends ChangeNotifier implements AppStateProvider {
   @override
   int get repeaterNicknameCount => 0;
   @override
-  bool get smartPingEnabled => preferences.smartPingEnabled;
-  @override
-  int get smartPingDays => preferences.smartPingDays;
+  void setRecentCoverageOnly(bool value) => updatePreferences(
+      preferences.copyWith(smartPingRecentCoverageOnly: value));
   @override
   bool autoPingEnabled = false;
 
@@ -110,10 +109,10 @@ void main() {
   }
 
   testWidgets(
-      'effective recent window, saved grid and independent marker visibility',
+      'seven-day display filter, saved grid and independent marker visibility',
       (tester) async {
     final state = await _open(tester);
-    expect(find.text('Show coverage from the last 12 days.'), findsOneWidget);
+    expect(find.text('Show coverage from the last 7 days.'), findsOneWidget);
     await _tap(tester, 'Recent Only');
     await _tap(tester, 'Show Deferred Markers');
     await _tap(tester, 'Grid Mode');
@@ -129,15 +128,18 @@ void main() {
     state
         .updatePreferences(state.preferences.copyWith(smartPingEnabled: false));
     await tester.pumpAndSettle();
-    for (final label in ['Recent Only', 'Show Deferred Markers']) {
-      expect(
-          tester
-              .widget<SwitchListTile>(
-                  find.widgetWithText(SwitchListTile, label))
-              .onChanged,
-          isNull);
-    }
-    expect(state.preferences.smartPingRecentCoverageOnly, true);
+    final recent = find.widgetWithText(SwitchListTile, 'Recent Only');
+    expect(tester.widget<SwitchListTile>(recent).value, isTrue);
+    expect(tester.widget<SwitchListTile>(recent).onChanged, isNotNull);
+    await _tap(tester, 'Recent Only');
+    expect(state.preferences.smartPingRecentCoverageOnly, isFalse);
+    await _tap(tester, 'Recent Only');
+    expect(state.preferences.smartPingRecentCoverageOnly, isTrue);
+    expect(state.preferences.smartPingEnabled, isFalse);
+    expect(state.preferences.smartPingDays, 12);
+    expect(state.autoPingEnabled, isTrue);
+    final deferred = find.widgetWithText(SwitchListTile, 'Show Deferred Markers');
+    expect(tester.widget<SwitchListTile>(deferred).onChanged, isNull);
   });
 
   testWidgets('offline area counts wait for initialization', (tester) async {
@@ -158,6 +160,7 @@ void main() {
       (tester) async {
     final state = await _open(tester);
     expect(find.text('No saved areas'), findsOneWidget);
+    await _tap(tester, 'Recent Only');
     await _tap(tester, 'Offline Maps');
     await _tap(tester, 'Use Downloaded Tiles Only');
     await _tap(tester, 'Manage Storage');
@@ -175,6 +178,8 @@ void main() {
     await _tap(tester, 'Use Downloaded Tiles Only');
     await _back(tester);
     expect(find.text('Grid Mode'), findsOneWidget);
+    final recent = find.widgetWithText(SwitchListTile, 'Recent Only');
+    expect(tester.widget<SwitchListTile>(recent).value, isTrue);
   });
 
   testWidgets('all map samples use the live repeater chip', (tester) async {

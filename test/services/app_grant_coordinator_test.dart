@@ -5393,6 +5393,27 @@ void main() {
     });
   }
 
+  test('Recent Only filters the map independently of Alpha radio settings',
+      () async {
+    final app = await provider((_, __, ___, ____) async => fail('no send'));
+    expect(app.coverageOverlayDays, isNull);
+    for (final enabled in [false, true]) {
+      app.updatePreferences(app.preferences.copyWith(
+          smartPingEnabled: enabled, smartPingDays: 12));
+      final revision = app.mapRevision;
+      final before = app.preferences;
+      app.setRecentCoverageOnly(true);
+      expect(app.coverageOverlayDays,
+          ServerConfig.isAlpha ? 7 : (enabled ? 12 : null));
+      expect(app.preferences,
+          before.copyWith(smartPingRecentCoverageOnly: true));
+      app.setRecentCoverageOnly(false);
+      expect(app.coverageOverlayDays, isNull);
+      expect(app.preferences, before);
+      expect(app.mapRevision, revision);
+    }
+  });
+
   test('clearing live markers keeps the logs, statistics and History', () async {
     final app = await provider((_, __, ___, ____) async => fail('no send'));
     final first = buildStoreCaptureSample(

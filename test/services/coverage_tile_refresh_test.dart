@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mesh_mapper/models/api_queue_item.dart';
 import 'package:mesh_mapper/services/api_service.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/services/coverage_tile_refresh.dart';
 import 'package:mesh_mapper/utils/mvt_cells.dart';
 import 'package:mesh_mapper/utils/radio_filter.dart';
@@ -69,6 +70,9 @@ const first = Duration(seconds: 7);
 const retry = Duration(seconds: 3);
 
 void main() {
+  const expectedHost =
+      ServerConfig.isAlpha ? 'onqc.dev.meshmapper.net' : 'onqc.meshmapper.net';
+
   test('filtered group hits use one unconditional z14 GET for duplicate fixes', () {
     fakeAsync((time) {
       final d = Drive((_) => tile(3, 7))
@@ -82,7 +86,7 @@ void main() {
       final request = d.requests.single;
       expect(request.method, 'GET');
       expect(request.headers, isNot(contains('if-none-match')));
-      expect(request.url.host, 'onqc.meshmapper.net');
+      expect(request.url.host, expectedHost);
       expect(request.url.queryParameters, {
         'z': '14', 'x': '8193', 'y': '8191', 'gsize': '300', 'cf': '2',
         'fresh': '1', 'f_freq': '910.525', 'f_bw': '62.5', 'f_sf': '7',
@@ -313,7 +317,7 @@ void main() {
       d.refresh.upload([fix(-.012, .029)]);
       time.elapse(first);
       expect(d.keys, ['14/8193/8192']);
-      expect(d.requests.single.url.host, 'onqc.meshmapper.net');
+      expect(d.requests.single.url.host, expectedHost);
     });
   });
 }

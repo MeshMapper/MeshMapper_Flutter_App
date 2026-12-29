@@ -74,7 +74,7 @@ class UserPreferences {
   /// Pinging.
   final bool smartPingFloodOnly;
 
-  /// Limit the map overlay to the effective Smart Pinging coverage window.
+  /// Saved display filter. Keep the original key for existing installations.
   final bool smartPingRecentCoverageOnly;
 
   /// Scope discovery: after each discovery sweep, ask the repeaters found for

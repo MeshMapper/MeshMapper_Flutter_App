@@ -4,12 +4,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mesh_mapper/services/api_service.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 
 /// Every read of region data carries the radio preset filter (f_freq, f_bw,
 /// f_sf, never f_cr) when the radio reported its parameters, and nothing at
 /// all otherwise. One getter feeds all four readers so none of their
 /// signatures change.
 void main() {
+  const expectedHost =
+      ServerConfig.isAlpha ? 'yow.dev.meshmapper.net' : 'yow.meshmapper.net';
+
   const filter = {'f_freq': '910.525', 'f_bw': '62.5', 'f_sf': '7'};
 
   http.Request? seen;
@@ -111,7 +115,7 @@ void main() {
   group('repeater list', () {
     test('carries the slots as a query string', () async {
       await api(answer: filter).fetchRepeaters('yow');
-      expect(seen!.url.host, 'yow.meshmapper.net');
+      expect(seen!.url.host, expectedHost);
       expect(seen!.url.path, '/get_repeaters.php');
       final q = seen!.url.queryParameters;
       expect(q['f_freq'], '910.525');
@@ -122,7 +126,7 @@ void main() {
     test('no filter leaves the URL exactly as before', () async {
       await api(answer: null).fetchRepeaters('yow');
       expect(
-          seen!.url.toString(), 'https://yow.meshmapper.net/get_repeaters.php');
+          seen!.url.toString(), 'https://$expectedHost/get_repeaters.php');
     });
   });
 }

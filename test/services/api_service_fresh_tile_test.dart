@@ -2,8 +2,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mesh_mapper/services/api_service.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 
 void main() {
+  const expectedHost =
+      ServerConfig.isAlpha ? 'yow.dev.meshmapper.net' : 'yow.meshmapper.net';
+
   group('lower-zoom fresh tiles keep the verdict without downloading a body',
       () {
     for (final z in [11, 12, 13]) {
@@ -12,7 +16,7 @@ void main() {
         final api = ApiService(client: MockClient((request) async {
           expect(request.method, 'GET');
           expect(request.headers['if-none-match'], '*');
-          expect(request.url.host, 'yow.meshmapper.net');
+          expect(request.url.host, expectedHost);
           expect(request.url.queryParameters, {
             'z': '$z',
             'x': '4173',

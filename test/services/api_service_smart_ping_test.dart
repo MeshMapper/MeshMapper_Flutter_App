@@ -5,11 +5,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mesh_mapper/services/api_service.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 
 /// Smart Pinging rides two `/auth` fields. `smart_ping: true` forces the
 /// feature on with the server's window; anything else leaves the user's own
 /// settings in force, and a missing or invalid window falls back to 14 days.
 void main() {
+  const expectedHost =
+      ServerConfig.isAlpha ? 'yow.dev.meshmapper.net' : 'yow.meshmapper.net';
+
   Map<String, dynamic> authBody(Map<String, dynamic> extra) => {
         'success': true,
         'session_id': 'YOW-20260905-0001',
@@ -118,7 +122,7 @@ void main() {
       final body = await api.fetchRecentCoverageTile(
           zone: 'YOW', x: 2385, y: 2926, gsize: 300, days: 14);
       expect(body, [1, 2, 3]);
-      expect(seen!.url.host, 'yow.meshmapper.net');
+      expect(seen!.url.host, expectedHost);
       expect(seen!.url.path, '/vector_tile.php');
       expect(seen!.url.queryParameters, {
         'z': '13',

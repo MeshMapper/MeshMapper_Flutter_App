@@ -2803,11 +2803,22 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   bool get scopeCannotAskNonContacts =>
       _meshCoreConnection?.scopeCannotAskNonContacts ?? false;
 
-  /// Null means the ordinary all-time overlay. Regional window overrides apply.
-  int? get coverageOverlayDays =>
-      smartPingEnabled && _preferences.smartPingRecentCoverageOnly
-          ? smartPingDays
-          : null;
+  /// Alpha's display window is independent of the radio's Auto Skip policy.
+  static const int recentOnlyDays = 7;
+
+  int? get coverageOverlayDays {
+    if (!_preferences.smartPingRecentCoverageOnly) return null;
+    if (ServerConfig.isAlpha) return recentOnlyDays;
+    return smartPingEnabled ? smartPingDays : null;
+  }
+
+  /// The map listens to the filter directly. Leave the active drive alone.
+  void setRecentCoverageOnly(bool value) {
+    if (_preferences.smartPingRecentCoverageOnly == value) return;
+    _preferences = _preferences.copyWith(smartPingRecentCoverageOnly: value);
+    notifyListeners();
+    _savePreferences();
+  }
 
   /// A patch must come from the same region or group, grid, preset and time
   /// filter.

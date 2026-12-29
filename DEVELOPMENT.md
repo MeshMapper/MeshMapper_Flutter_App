@@ -745,7 +745,7 @@ After admission, Alpha allows six seconds for the named scope write and its own 
 
 General offers System, Light and Dark themes, units, independent sounds and platform controls. The first sound enabled after a muted upgrade leaves the other two silent. System follows device appearance at launch and while the app is open.
 
-Map groups offline tiles, coverage and markers. The previews draw a local sample neighbourhood using the map's repeater chips, GPS shapes and ping symbols. They need no location or tile requests. Coverage Appearance stages palette and opacity until Apply. The live map, History, Legend & Info and the preview use six fixed Alpha symbols and ignore any saved ping shape. Show Coverage Lines lives under the selected repeater's coverage totals. Offline Maps holds the downloaded-only switch and Manage Storage. Recent Only uses the effective Auto Skip window.
+Map groups offline tiles, coverage and markers. The previews draw a local sample neighbourhood using the map's repeater chips, GPS shapes and ping symbols. They need no location or tile requests. Coverage Appearance stages palette and opacity until Apply. The live map, History, Legend & Info and the preview use six fixed Alpha symbols and ignore any saved ping shape. Show Coverage Lines lives under the selected repeater's coverage totals. Offline Maps holds the downloaded-only switch and Manage Storage. Recent Only shows the last seven days of coverage even with Auto Skip off or a drive in progress.
 
 Wardriving groups mapping help, Auto Skip, Trace Mode, CARpeaters and Advanced. Advanced contains scoped floods, minimum distance, Path Bytes and Strong Signal Filter. Trace Mode holds Trace interval and Trace Bytes. Connection and the map header share the per-radio antenna choice. First-use setup never starts a drive by itself.
 
@@ -881,9 +881,10 @@ untouched. On by default with a 14 day window.
   Hive field 8 to the existing enum (type ID 11); earlier values keep their indices.
   Both the map and graph legends use the hollow Deferred swatch.
 - **Optional recent-coverage view**: `smartPingRecentCoverageOnly` defaults to false.
-  Settings shows "Show only recent coverage" beneath the time window while effective
-  Smart Pinging is enabled. `coverageOverlayDays` uses that effective window, including
-  regional overrides, and is null when the view is off or Smart Pinging is disabled.
+  Alpha keeps the saved key and uses a fixed seven-day window under Map → Coverage
+  Overlay. Its display switch bypasses the radio preference update path. Other builds
+  retain the Smart Pinging window, including regional overrides, while enabled.
+  An unfiltered overlay uses a null `coverageOverlayDays` in every build.
   A direct map listener observes the effective window even on UI-only auth/release
   notifications. The overlay and live fresh-tile requests use `f_days` with all coverage
   types, so recent grey, purple, orange and red results remain visible alongside green
