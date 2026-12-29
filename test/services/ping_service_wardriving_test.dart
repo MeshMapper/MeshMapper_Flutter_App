@@ -220,6 +220,29 @@ void main() {
     });
   });
 
+  test('a visible transfer preserves both offsets and actual cooldown', () {
+    drive((time, radio, ping) {
+      time.elapse(const Duration(seconds: 21));
+      ping.forceDisableAutoPing(crossingBorder: true);
+      time.elapse(const Duration(seconds: 2));
+      ping.wardrivingMinimumSeconds = () => 120;
+      ping.enableAutoPing(passiveMode: true, restore: true);
+      time.flushMicrotasks();
+      expect(ping.getRemainingManualCooldownSeconds(), 7);
+      time.elapse(const Duration(seconds: 53));
+      expect(radio.sweeps, [0, 30, 60]);
+      expect(radio.floods, [15]);
+      // Admission at the next border misses 90 and 105. No catch-up.
+      ping.forceDisableAutoPing(crossingBorder: true);
+      time.elapse(const Duration(seconds: 34));
+      ping.wardrivingMinimumSeconds = () => 30;
+      ping.enableAutoPing(passiveMode: true, restore: true);
+      time.elapse(const Duration(seconds: 27));
+      expect(radio.sweeps, [0, 30, 60, 120]);
+      expect(radio.floods, [15, 135]);
+    }, minimum: 30);
+  });
+
   test('a held flood releases once without moving the next Discovery', () {
     drive((time, radio, ping) {
       ping.checkRecentCoverage = (_, __, kind) => kind == BankedPingType.tx

@@ -11,6 +11,8 @@ import 'package:mesh_mapper/services/portal_token_store.dart';
 import 'package:mesh_mapper/services/server_config.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'server_revision_fixture.dart';
+
 /// The keystore as a plain map, so the names written can be inspected.
 class _MapSecureStorage extends FlutterSecureStorage {
   final Map<String, String> values = {};
@@ -92,8 +94,13 @@ void main() {
       final pending = PendingPkce(
           verifier: 'v' * 43, state: 'live-state', createdAt: DateTime.now());
 
-      await store.writeToken('live-token');
-      await store.writePendingPkce(pending);
+      if (ServerConfig.isAlpha) {
+        storage.values['portal_app_token'] = 'live-token';
+        storage.values['portal_pending_pkce'] = jsonEncode(pending.toJson());
+      } else {
+        await store.writeToken('live-token');
+        await store.writePendingPkce(pending);
+      }
 
       _useDev();
       expect(await store.readToken(), isNull,
@@ -103,8 +110,9 @@ void main() {
       expect(await store.readToken(), 'dev-token');
 
       ServerConfig.useLive();
-      expect(await store.readToken(), 'live-token');
-      expect((await store.readPendingPkce())?.state, 'live-state');
+      expect(await store.readToken(), ServerConfig.isAlpha ? 'dev-token' : 'live-token');
+      expect((await store.readPendingPkce())?.state, ServerConfig.isAlpha ? null : 'live-state');
+      expect(storage.values['portal_pending_pkce'], jsonEncode(pending.toJson()));
 
       expect(storage.values['portal_app_token'], 'live-token');
       expect(
@@ -114,14 +122,19 @@ void main() {
     test('signing out on one server leaves the other signed in', () async {
       final storage = _MapSecureStorage();
       final store = SecureTokenStore(storage: storage);
-      await store.writeToken('live-token');
+      if (ServerConfig.isAlpha) {
+        storage.values['portal_app_token'] = 'live-token';
+      } else {
+        await store.writeToken('live-token');
+      }
       _useDev();
       await store.writeToken('dev-token');
       await store.deleteToken();
       await store.deletePendingPkce();
       expect(await store.readToken(), isNull);
       ServerConfig.useLive();
-      expect(await store.readToken(), 'live-token');
+      expect(await store.readToken(), ServerConfig.isAlpha ? null : 'live-token');
+      expect(storage.values['portal_app_token'], 'live-token');
     });
   });
 
@@ -160,6 +173,16 @@ void main() {
       await service.refreshMe(force: true);
       expect(service.account?.username, 'live-user');
 
+      if (ServerConfig.isAlpha) {
+        ServerConfig.useLive();
+        await service.reloadForServer();
+        expect(service.isSignedIn, isTrue);
+        expect(service.account, isNull);
+        expect(await service.refreshMe(force: true), isTrue);
+        expect(requests.map((r) => r.url.host),
+            ['portal.dev.meshmapper.net', 'portal.dev.meshmapper.net']);
+        return;
+      }
       _useDev();
       await service.reloadForServer();
       expect(service.isSignedIn, isFalse);
@@ -197,13 +220,15 @@ void main() {
       await service.refreshMe(force: true);
 
       expect(requests, hasLength(2));
-      expect(requests[0].url.host, 'portal.meshmapper.net');
-      expect(requests[0].headers['X-MM-App-Token'], 'L' * 64);
+      expect(requests[0].url.host, ServerConfig.isAlpha
+          ? 'portal.dev.meshmapper.net' : 'portal.meshmapper.net');
+      expect(requests[0].headers['X-MM-App-Token'],
+          (ServerConfig.isAlpha ? 'C' : 'L') * 64);
       expect(requests[1].url.host, 'portal.dev.meshmapper.net');
       expect(requests[1].headers['X-MM-App-Token'], 'C' * 64);
     });
 
-    test('a pending Live sign-out cannot touch Dev after a switch', () async {
+    test('a pending sign-out cannot touch the new Dev login', () async {
       final paused = _PausePortalDelete()..token = 'L' * 64;
       final service = PortalAccountService(
         store: paused,
@@ -216,7 +241,7 @@ void main() {
       final logout = service.logout();
       await paused.deleting.future;
 
-      _useDev();
+      invalidateServerRevision();
       paused.token = 'D' * 64;
       await paused.writePendingPkce(PendingPkce(
           verifier: 'v' * 43, state: 'dev-state', createdAt: DateTime.now()));
@@ -234,7 +259,7 @@ void main() {
       store.token = 'L' * 64;
       final service = build((_) async {
         // The server changes while the request is on the wire.
-        _useDev();
+        invalidateServerRevision();
         return http.Response(
             jsonEncode({
               'ok': true,
@@ -261,15 +286,15 @@ void main() {
       return service;
     }
 
-    test('a session recorded on Live is untagged, as it always was', () async {
+    test('recordings are untagged only on Live', () async {
       SharedPreferences.setMockInitialValues({});
       final service = await fresh();
       await service.saveSession(_pings(2), deviceName: 'Radio');
       final stored = (await SharedPreferences.getInstance())
           .getStringList('offline_sessions')!;
       final json = jsonDecode(stored.single) as Map<String, dynamic>;
-      expect(json.containsKey('server'), isFalse);
-      expect(service.sessions.single.server, isNull);
+      expect(json.containsKey('server'), ServerConfig.isAlpha);
+      expect(service.sessions.single.server, ServerConfig.isAlpha ? 'dev.meshmapper.net' : null);
     });
 
     test('a session recorded on the dev server names it', () async {
@@ -294,7 +319,7 @@ void main() {
         ],
       });
       final service = await fresh();
-      expect(service.sessions, hasLength(1));
+      expect(service.sessions, hasLength(ServerConfig.isAlpha ? 0 : 1));
       _useDev();
       service.onServerChanged();
       expect(service.sessions, isEmpty);
@@ -336,12 +361,43 @@ void main() {
           stored.map((row) => row['data']['pings']), everyElement(_pings(1)));
     });
 
-    test('only the active server can list, read, change or delete its own',
-        () async {
+    Future<(OfflineSessionService, String)> withLiveSession(int count,
+        {bool recording = false}) async {
+      if (ServerConfig.isAlpha) {
+        // An upgrade can already have Live data on disk.
+        SharedPreferences.setMockInitialValues({
+          'offline_sessions': [
+            jsonEncode(OfflineSession(
+              filename: 'live.json',
+              createdAt: DateTime.utc(2026),
+              pingCount: count,
+              data: {'pings': _pings(count)},
+            ).toJson()),
+          ]
+        });
+        return (await fresh(), 'live.json');
+      }
       SharedPreferences.setMockInitialValues({});
       final service = await fresh();
-      await service.saveSession(_pings(3));
-      final liveName = service.sessions.single.filename;
+      if (recording) {
+        await service.updateCurrentSession(_pings(count));
+      } else {
+        await service.saveSession(_pings(count));
+      }
+      return (service, service.sessions.single.filename);
+    }
+
+    Future<OfflineSession> readLive(String filename) async {
+      final rows = (await SharedPreferences.getInstance())
+          .getStringList('offline_sessions')!;
+      final live = rows.map(jsonDecode).singleWhere((r) => r['filename'] == filename);
+      expect(live['server'], isNull);
+      return OfflineSession.fromJson(live);
+    }
+
+    test('only the active server can list, read, change or delete its own',
+        () async {
+      final (service, liveName) = await withLiveSession(3);
 
       _useDev();
       service.onServerChanged();
@@ -361,7 +417,8 @@ void main() {
 
       ServerConfig.useLive();
       service.onServerChanged();
-      final live = service.sessions.single;
+      if (ServerConfig.isAlpha) expect(service.sessions, isEmpty);
+      final live = ServerConfig.isAlpha ? await readLive(liveName) : service.sessions.single;
       expect(live.filename, liveName);
       expect(live.pingCount, 3);
       expect(live.uploaded, isFalse);
@@ -385,10 +442,7 @@ void main() {
 
     test('an auto-save after a switch never updates the other server\'s file',
         () async {
-      SharedPreferences.setMockInitialValues({});
-      final service = await fresh();
-      await service.updateCurrentSession(_pings(2));
-      final liveName = service.sessions.single.filename;
+      final (service, liveName) = await withLiveSession(2, recording: true);
 
       _useDev();
       service.onServerChanged();
@@ -398,7 +452,12 @@ void main() {
 
       ServerConfig.useLive();
       service.onServerChanged();
-      expect(service.sessions.single.pingCount, 2);
+      if (ServerConfig.isAlpha) {
+        expect(service.sessions.single.pingCount, 9);
+        expect((await readLive(liveName)).data['pings'], _pings(2));
+      } else {
+        expect(service.sessions.single.pingCount, 2);
+      }
     });
 
     test('listeners get the new server\'s list on a switch', () async {
@@ -409,7 +468,8 @@ void main() {
       service.onSessionsUpdated = (sessions) => seen = sessions;
       _useDev();
       service.onServerChanged();
-      expect(seen, isEmpty);
+      expect(seen, hasLength(ServerConfig.isAlpha ? 1 : 0));
+      if (ServerConfig.isAlpha) expect(seen!.single.server, 'dev.meshmapper.net');
     });
   });
 }

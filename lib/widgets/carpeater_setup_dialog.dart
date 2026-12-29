@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../models/user_preferences.dart';
 import '../providers/app_state_provider.dart';
+import '../services/server_config.dart';
 import '../utils/debug_logger_io.dart';
 import '../utils/public_key.dart';
 import 'app_toast.dart';
@@ -35,6 +37,7 @@ class _CarpeaterSetupDialog extends StatefulWidget {
 
 class _CarpeaterSetupDialogState extends State<_CarpeaterSetupDialog> {
   late final TextEditingController _controller;
+  final _name = TextEditingController();
 
   AppStateProvider get _appState => widget.appState;
 
@@ -42,13 +45,14 @@ class _CarpeaterSetupDialogState extends State<_CarpeaterSetupDialog> {
   void initState() {
     super.initState();
     _controller = TextEditingController(
-      text: _appState.preferences.carpeaterPublicKey ?? '',
+      text: ServerConfig.isAlpha ? '' : _appState.preferences.carpeaterPublicKey ?? '',
     );
   }
 
   @override
   void dispose() {
     _controller.dispose();
+    _name.dispose();
     super.dispose();
   }
 
@@ -71,7 +75,11 @@ class _CarpeaterSetupDialogState extends State<_CarpeaterSetupDialog> {
 
   void _save() {
     final text = _controller.text.trim();
-    if (text.isEmpty) {
+    if (_appState.autoPingEnabled) {
+      AppToast.warning(context, 'Stop your drive before editing CARpeaters.');
+      return;
+    }
+    if (text.isEmpty && !ServerConfig.isAlpha) {
       _appState.updatePreferences(_appState.preferences.copyWith(
         clearCarpeaterPublicKey: true,
         ignoreCarpeater: false,
@@ -92,6 +100,16 @@ class _CarpeaterSetupDialogState extends State<_CarpeaterSetupDialog> {
       return;
     }
 
+    if (ServerConfig.isAlpha) {
+      if (!_appState.saveCarpeater(key, _name.text)) {
+        AppToast.warning(context, _appState.preferences.savedCarpeaters.containsKey(key)
+            ? 'That CARpeater is already saved.'
+            : 'You can save up to ${UserPreferences.maxSavedCarpeaters} CARpeaters.');
+        return;
+      }
+      Navigator.of(context).pop();
+      return;
+    }
     _appState.updatePreferences(_appState.preferences.copyWith(
       carpeaterPublicKey: key,
       ignoreCarpeater: true,
@@ -104,7 +122,8 @@ class _CarpeaterSetupDialogState extends State<_CarpeaterSetupDialog> {
   Widget build(BuildContext context) {
     final hasList = _appState.repeaters.isNotEmpty;
     return AlertDialog(
-      title: const Text('My CARpeater'),
+      title: const Text(ServerConfig.isAlpha ? 'Add CARpeater' : 'My CARpeater'),
+      scrollable: ServerConfig.isAlpha,
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -145,9 +164,25 @@ class _CarpeaterSetupDialogState extends State<_CarpeaterSetupDialog> {
               }
             },
           ),
+          if (ServerConfig.isAlpha) ...[
+            const SizedBox(height: 12),
+            TextField(
+              controller: _name,
+              maxLength: 40,
+              decoration: const InputDecoration(
+                labelText: 'Local name (optional)',
+                hintText: 'Truck',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
           const SizedBox(height: 8),
           Text(
-            'The key is shared with MeshMapper so every wardriver in your '
+            ServerConfig.isAlpha
+                ? 'All saved keys are filtered offline and shared with each region '
+                    'when you connect online, even if the radio is parked elsewhere. '
+                    'Names stay on this phone.'
+                : 'The key is shared with MeshMapper so every wardriver in your '
             'region filters it too. Packets through your own CARpeater are '
             'stripped to credit the repeater behind it.',
             style: TextStyle(fontSize: 12, color: Colors.grey[600]),

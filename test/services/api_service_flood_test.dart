@@ -4,7 +4,9 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:mesh_mapper/models/carpeater_report.dart';
 import 'package:mesh_mapper/services/api_service.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/services/app_auth/drive_deadline.dart';
 import 'package:mesh_mapper/services/app_auth/enrollment_client.dart';
 import 'package:mesh_mapper/services/app_auth/grant_coordinator.dart';
@@ -113,8 +115,102 @@ void main() {
     expect(request['request_flood'], isTrue);
   });
 
+  if (ServerConfig.isAlpha) {
+    test('signed report changes target the confirmed origin, never the saved list', () async {
+      final api = create(signed: true);
+      final car = 'EF' * 32;
+      Map<String, dynamic> row(String region, bool withdrawn) => {
+        'key': car.toLowerCase(), 'region': region, 'withdrawn': withdrawn,
+        'remains_filtered': true,
+      };
+      reply['zone']['group'] = {
+        'code': 'ONQC', 'members': ['YOW', 'YGK'],
+      };
+      reply['my_carpeater_reports'] = [row('YGK', false), row('YOW', false)];
+      await connect(api, flood: false);
+      expect(request['carpeaters'], isEmpty);
+      final prior = api.myCarpeaterReports.first;
+      expect(prior.region, 'YGK');
+      Future<void> change(CarpeaterReport report) async {
+        await api.requestAuth(reason: 'connect', publicKey: key,
+            lat: 45, lon: -75, iataCode: 'YOW', requestFlood: false,
+            changeCarpeaterReport: report);
+      }
+      api.carpeaterKeys = [car];
+      reply['my_carpeater_reports'] = [row('YGK', true), row('YOW', false)];
+      await change(prior);
+      expect(request['carpeater_change'], {
+        'action': 'withdraw', 'key': car, 'region': 'YGK',
+      });
+      expect(request.containsKey('carpeaters'), isFalse);
+      expect(request['request_flood'], isFalse);
+      final withdrawn = prior.confirmation(api.myCarpeaterReports)!;
+      expect(withdrawn.remainsFiltered, isTrue);
+      expect(api.carpeaterKeys, [car]);
+      await expectLater(change(prior), throwsA(isA<GrantFailure>()));
+      api.carpeaterKeys = const [];
+      reply['my_carpeater_reports'] = [row('YGK', false), row('YOW', false)];
+      await change(withdrawn);
+      expect(request['carpeater_change'], {
+        'action': 'restore', 'key': car, 'region': 'YGK',
+      });
+      expect(request.containsKey('carpeaters'), isFalse);
+      expect(withdrawn.confirmation(api.myCarpeaterReports)?.withdrawn, isFalse);
+      final restored = api.myCarpeaterReports.first;
+      reply.remove('my_carpeater_reports');
+      await change(restored);
+      expect(restored.confirmation(api.myCarpeaterReports), isNull);
+      expect(api.myCarpeaterReports, isEmpty);
+    });
+
+    test('unsigned, ambiguous or missing report rows cannot authorize changes', () async {
+      final row = {'key': 'AB' * 32, 'region': 'YOW',
+          'withdrawn': false, 'remains_filtered': true};
+      final rows = [row, row, {...row, 'region': ''}, {...row, 'withdrawn': 0}];
+      expect(CarpeaterReport.parse(rows), isEmpty);
+      final api = create();
+      reply['my_carpeater_reports'] = [row];
+      await connect(api, flood: false);
+      expect(api.myCarpeaterReports, isEmpty);
+      await expectLater(api.requestAuth(reason: 'connect', publicKey: key,
+          lat: 45, lon: -75, changeCarpeaterReport: CarpeaterReport.parse([row]).single),
+          throwsA(isA<GrantFailure>()));
+    });
+  }
+
   for (final signed in [false, true]) {
     group(signed ? 'signed' : 'App key', () {
+      if (ServerConfig.isAlpha) {
+        test('direct sessions report both cars and refresh only changed path policy',
+            () async {
+          final api = create(signed: signed);
+          final cars = ['AB' * 32, 'CD' * 32];
+          api.carpeaterKeys = cars;
+          final changes = <int>[];
+          api.onPathPolicyChanged = () => changes.add(api.apiHopBytes);
+          reply['tx_allowed'] = false;
+          reply['flood_disabled'] = true;
+          reply['flood_scope'] = null;
+          await connect(api, flood: false, register: true);
+          expect(request['carpeaters'], cars);
+          expect(api.apiHopBytes, 2);
+          reply['zone']['code'] = 'YYZ';
+          reply['session_id'] = 'YYZ-20261228-0002';
+          await connect(api, flood: false, member: 'YYZ');
+          expect(request['carpeaters'], cars);
+          reply.remove('zone');
+          for (final width in [2, 3, 3, 1, 1]) {
+            reply['hop_bytes'] = width;
+            await api.sendHeartbeat(lat: 45, lon: -75);
+            expect(request.containsKey('carpeaters'), isFalse);
+          }
+          expect(changes, [3, 1]);
+          expect(api.enforceHopBytes, isFalse);
+          await connect(api, flood: false, offline: true);
+          expect(request.containsKey('carpeaters'), isFalse);
+        });
+      }
+
       test('fixed policy and personal choice remain separate on registration',
           () async {
         final api = create(signed: signed);

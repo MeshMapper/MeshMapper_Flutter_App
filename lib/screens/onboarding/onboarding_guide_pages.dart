@@ -690,7 +690,7 @@ Widget buildSmartPingingPage(BuildContext context) {
       accent: accent,
       children: [
         GuideParagraph(
-            'Auto Skip saves airtime by holding eligible automatic requests in squares with recent coverage.'),
+            'Auto Skip saves airtime by skipping automatic Discovery requests and scoped floods in squares with qualifying coverage from the last 7 days.'),
         GuideIconRow(
           icon: Icons.hearing,
           title: 'Listening continues',
@@ -703,7 +703,7 @@ Widget buildSmartPingingPage(BuildContext context) {
         ),
         GuideCallout(
           icon: Icons.tune,
-          text: 'See Settings > Wardriving > Auto Skip for the current rules. Your region may set them.',
+          text: 'Auto Skip uses your map grid. A flood echo alone doesn’t count. See Settings > Wardriving > Auto Skip.',
         ),
       ],
     );
@@ -844,7 +844,9 @@ Widget buildCarpeaterPage(BuildContext context) {
       ),
       const GuideCallout(
         text:
-            "Enable the filter and add your CARpeater's public key (its radio ID). Coverage involving an unreported CARpeater is dropped.",
+            ServerConfig.isAlpha
+                ? 'Add each CARpeater by its full public key. All saved radios are filtered online and offline.'
+                : "Enable the filter and add your CARpeater's public key (its radio ID). Coverage involving an unreported CARpeater is dropped.",
         icon: Icons.key,
         color: accent,
       ),
@@ -871,7 +873,9 @@ Widget buildCarpeaterPage(BuildContext context) {
           ),
           GuideCallout(
             text:
-                'While enabled, the public key is shared with MeshMapper so nearby wardrivers can filter the same CARpeater.',
+                ServerConfig.isAlpha
+                    ? 'Online connections share all saved keys with each region, even when a car is parked elsewhere. Names stay on your phone.'
+                    : 'While enabled, the public key is shared with MeshMapper so nearby wardrivers can filter the same CARpeater.',
             icon: Icons.public,
             color: Colors.blue,
           ),

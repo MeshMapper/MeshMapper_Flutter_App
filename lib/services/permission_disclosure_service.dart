@@ -50,8 +50,11 @@ class PermissionDisclosureService {
     else
       'While a mode is running, your pings are uploaded with their locations '
           'to meshmapper.net and shown on public coverage maps.',
-    'If you turn on Broadcast My Coordinates, your pings also carry your '
-        'location over the mesh radio.',
+    if (ServerConfig.isAlpha)
+      'Mapping pings omit your coordinates over the radio. Companion advertisements are separate.'
+    else
+      'If you turn on Broadcast My Coordinates, your pings also carry your '
+          'location over the mesh radio.',
     if (!ServerConfig.isAlpha)
       'If you set up a Custom API Endpoint, your uploaded pings are also sent '
           'there.',

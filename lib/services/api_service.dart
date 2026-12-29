@@ -11,6 +11,7 @@ import '../utils/connection_messages.dart'
 import '../utils/constants.dart' show AppConstants;
 import '../utils/reporting_watts.dart';
 import '../utils/zone_group.dart';
+import '../models/carpeater_report.dart';
 import '../models/flood_scope.dart';
 import '../models/device_catalog.dart';
 import '../models/repeater.dart';
@@ -275,6 +276,10 @@ class ApiService {
   /// register auths, never on an offline-mode auth. Null while the CARpeater
   /// switch is off or no full key is set. Owned by AppStateProvider.
   String? carpeaterKey;
+  List<String> carpeaterKeys = const [];
+  List<CarpeaterReport> _myCarpeaterReports = const [];
+  List<CarpeaterReport> get myCarpeaterReports =>
+      driveCurrent && installation != null ? _myCarpeaterReports : const [];
 
   List<String> _regionalCarpeaters = const [];
   String? _lastCarpeaterError;
@@ -357,13 +362,19 @@ class ApiService {
 
   // Activity may revoke an existing permission, never replace its name or
   // grant a denied session. Refresh replies carry member fields at top level.
-  void _refreshFloodPolicy(Map data) {
+  void Function()? onPathPolicyChanged;
+
+  void _refreshFloodPolicy(Map data, {bool currentWidth = true}) {
     if (!_scopedAdmission || data['replayed'] == true) return;
     _readFloodPolicy(data, data,
         requested: _floodScope != null, choice: _floodScope);
     _floodDisabled = data['flood_disabled'] == true;
     final width = data['hop_bytes'];
-    if (width is int && width >= 1 && width <= 3) _apiHopBytes = width;
+    if (width is int && width >= 1 && width <= 3 && width != _apiHopBytes &&
+        (!ServerConfig.isAlpha || currentWidth)) {
+      _apiHopBytes = width;
+      if (ServerConfig.isAlpha) onPathPolicyChanged?.call();
+    }
     if (_floodScope == null) withdrawMapping();
   }
 
@@ -636,6 +647,8 @@ class ApiService {
     // auth lane logs its own count instead.
     sanitized.remove('carpeater');
     sanitized.remove('carpeaters');
+    sanitized.remove('carpeater_change');
+    sanitized.remove('my_carpeater_reports');
     return sanitized;
   }
 
@@ -1246,7 +1259,7 @@ class ApiService {
     // refill can release the slot after an overtaking batch was approved.
     // current() has fenced out older admissions and other drive owners.
     if (seq >= _applied || data['tx_allowed'] != true) {
-      _refreshFloodPolicy(data);
+      _refreshFloodPolicy(data, currentWidth: seq >= _applied);
     }
     if (data['tx_allowed'] != true) {
       _applied = max(_applied, seq);
@@ -1500,6 +1513,7 @@ class ApiService {
     Map<String, dynamic>? extras,
     bool keepPolicy = false,
     bool configureBeforeTransmit = false,
+    CarpeaterReport? changeCarpeaterReport,
     bool? requestFlood,
     String? floodScope,
   }) async {
@@ -1509,6 +1523,11 @@ class ApiService {
         sessionId == null;
     final revision = ServerConfig.revision.value;
     final admitting = live && reason != 'disconnect';
+    if (changeCarpeaterReport != null &&
+        (!ServerConfig.isAlpha || !admitting || reason != 'connect' ||
+            !myCarpeaterReports.contains(changeCarpeaterReport))) {
+      throw unavailable;
+    }
     final epoch = live ? ++_driveEpoch : _driveEpoch;
     if (admitting) _admitting = true;
     bool current() =>
@@ -1544,6 +1563,8 @@ class ApiService {
         payload.addAll(extras);
         payload.remove('request_flood');
         payload.remove('flood_scope');
+        payload.remove('carpeater_change');
+        payload.remove('carpeaters');
       }
 
       // For connect/register: add device metadata and GPS coords
@@ -1594,7 +1615,12 @@ class ApiService {
         // The user's own CARpeater, shared with the region. Never on an
         // offline-mode auth: that one bypasses the zone gate and would file
         // the key under the upload zone, not the zone the car drives in.
-        if (carpeaterKey != null && !offlineMode) {
+        if (changeCarpeaterReport != null) {
+          payload['carpeater_change'] = changeCarpeaterReport.change;
+        } else if (ServerConfig.isAlpha && !offlineMode && !skipSessionStore &&
+            carpeaterKey == null) {
+          payload['carpeaters'] = RegionalCarpeaterFilter.sanitize(carpeaterKeys);
+        } else if (carpeaterKey != null && !offlineMode) {
           payload['carpeater'] = carpeaterKey;
         }
         payload['coords'] = {
@@ -1890,6 +1916,9 @@ class ApiService {
         // that answers it without the field would wipe the very cache
         // Offline Mode exists to keep.
         if (!offlineMode && !skipSessionStore) {
+          _myCarpeaterReports = ServerConfig.isAlpha && live
+              ? CarpeaterReport.parse(data['my_carpeater_reports'])
+              : const [];
           _regionalCarpeaters =
               RegionalCarpeaterFilter.sanitize(data['carpeaters']);
           final carpeaterError = data['carpeater_error'];
@@ -2678,6 +2707,7 @@ class ApiService {
   /// UI (the ping buttons, the status bar, the Smart Pinging lookup) does not
   /// read the release-to-mint gap as "Flood unavailable" with no session.
   void _clearSession({bool keepPolicy = false}) {
+    _myCarpeaterReports = const [];
     _sessionId = null;
     _sessionRevision = null;
     _configurationPending = false;

@@ -7,6 +7,8 @@ import 'package:mesh_mapper/services/portal_account_cache_writer.dart';
 import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/services/server_switch_rules.dart';
 
+import '../services/server_revision_fixture.dart';
+
 void main() {
   setUp(ServerConfig.resetForTest);
   tearDown(ServerConfig.resetForTest);
@@ -19,7 +21,7 @@ void main() {
     final connects =
         preflight.future.then((_) => guard.beginConnection(revision));
     expect(guard.beginSwitch(), isTrue);
-    ServerConfig.useDev();
+    invalidateServerRevision();
     guard.finishSwitch();
     preflight.complete();
     expect(await connects, isFalse);
@@ -46,7 +48,7 @@ void main() {
     guard.finishSwitch();
   });
 
-  test('a paused Live cache write cannot overwrite populated Dev fields',
+  test('a paused cache write cannot overwrite the other server',
       () async {
     final directory =
         await Directory.systemTemp.createTemp('portal_cache_test');
@@ -59,33 +61,40 @@ void main() {
     final writer = PortalAccountCacheWriter();
     final opening = Completer<void>();
     final allowOpen = Completer<Box<dynamic>?>();
-    final live = <String, Object?>{
-      'portal_companions': ['live-companion'],
+    final pendingFields = <String, Object?>{
+      'portal_companions': ['pending-companion'],
       'portal_overview': {'points': 7},
-      'portal_link_declined_devices': {'live-radio': true},
+      'portal_link_declined_devices': {'pending-radio': true},
     };
     final pending = writer.save(() {
       opening.complete();
       return allowOpen.future;
-    }, accountFields: live, deviceFields: {'global-device-setting': true});
+    }, accountFields: pendingFields, deviceFields: {'global-device-setting': true});
     await opening.future;
-    (live['portal_companions']! as List).clear();
-    (live['portal_overview']! as Map)['points'] = 0;
-    ServerConfig.useDev();
-    final dev = <String, Object?>{
-      ServerConfig.scoped('portal_companions'): ['dev-companion'],
-      ServerConfig.scoped('portal_overview'): {'points': 52},
-      ServerConfig.scoped('portal_link_declined_devices'): {'dev-radio': true},
+    (pendingFields['portal_companions']! as List).clear();
+    (pendingFields['portal_overview']! as Map)['points'] = 0;
+    if (ServerConfig.isAlpha) {
+      ServerConfig.useLive();
+      expect(ServerConfig.isDev, isTrue);
+    } else {
+      ServerConfig.useDev();
+    }
+    const savedSuffix = ServerConfig.isAlpha ? '' : '@dev.meshmapper.net';
+    const pendingSuffix = ServerConfig.isAlpha ? '@dev.meshmapper.net' : '';
+    final saved = <String, Object?>{
+      'portal_companions$savedSuffix': ['saved-companion'],
+      'portal_overview$savedSuffix': {'points': 52},
+      'portal_link_declined_devices$savedSuffix': {'saved-radio': true},
     };
-    await box.putAll(dev);
+    await box.putAll(saved);
     allowOpen.complete(box);
     await pending;
     expect(box.toMap(), {
-      'portal_companions': ['live-companion'],
-      'portal_overview': {'points': 7},
-      'portal_link_declined_devices': {'live-radio': true},
+      'portal_companions$pendingSuffix': ['pending-companion'],
+      'portal_overview$pendingSuffix': {'points': 7},
+      'portal_link_declined_devices$pendingSuffix': {'pending-radio': true},
       'global-device-setting': true,
-      ...dev,
+      ...saved,
     });
   });
 

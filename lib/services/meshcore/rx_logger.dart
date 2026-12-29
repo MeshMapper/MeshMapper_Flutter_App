@@ -49,6 +49,12 @@ class RxLogger {
   /// CARpeater prefix — when set, multi-hop packets with this firstHop are stripped
   /// to report the underlying repeater with null SNR/RSSI
   String? carpeaterPrefix;
+  Iterable<String> carpeaterKeys = const [];
+
+  bool _personalHop(String hop) =>
+      (carpeaterPrefix != null &&
+          PacketValidator.isCarpeaterIdMatch(hop, carpeaterPrefix!)) ||
+      carpeaterKeys.any((key) => PacketValidator.isCarpeaterIdMatch(hop, key));
 
   /// Regional CARpeater check (the region's shared list). A delivering hop
   /// that matches is a plain drop, unlike the user's own, which is stripped.
@@ -122,14 +128,15 @@ class RxLogger {
 
       // CARpeater check: the carpeater is co-located with us, so it only
       // appears as the last hop (the delivery repeater) on RX packets
-      if (carpeaterPrefix != null &&
-          PacketValidator.isCarpeaterIdMatch(lastHopHex, carpeaterPrefix!)) {
+      if (_personalHop(lastHopHex)) {
         if (metadata.pathHashCount < 2) {
           debugLog('[RX LOG] CARpeater pass-through: single-hop, dropping');
           return false;
         }
         // Second-to-last hop = the real repeater that forwarded to our carpeater
         repeaterId = metadata.getHopHex(metadata.pathHashCount - 2)!;
+        // A second saved car cannot be credited as a fixed repeater.
+        if (carpeaterKeys.isNotEmpty && _personalHop(repeaterId)) return false;
         carpeaterStripped = true;
         reportedSnr = null;
         reportedRssi = null;

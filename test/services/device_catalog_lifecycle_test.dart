@@ -8,13 +8,14 @@ import 'package:http/testing.dart';
 import 'package:mesh_mapper/models/device_catalog.dart';
 import 'package:mesh_mapper/services/api_service.dart';
 import 'package:mesh_mapper/services/device_model_service.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 
 import 'device_catalog_storage_races_test.dart' show DurableStorage, settle;
 import 'device_model_service_catalog_test.dart' show catalogJson;
 
 Map<String, String> committedCache() => {
-      'device_catalog_active_slot_v1': 'a',
-      'device_catalog_slot_a_v1':
+      ServerConfig.scoped('device_catalog_active_slot_v1'): 'a',
+      ServerConfig.scoped('device_catalog_slot_a_v1'):
           DeviceCatalog.fromJson(catalogJson(1)).toJsonString(),
     };
 

@@ -13,11 +13,12 @@ import '../../utils/public_key.dart';
 /// The instance is immutable; the provider builds a new one on every auth
 /// answer and every preference change.
 class RegionalCarpeaterFilter {
-  RegionalCarpeaterFilter({Iterable<String> keys = const [], String? ownKey})
+  RegionalCarpeaterFilter({Iterable<String> keys = const [], String? ownKey, Iterable<String> ownKeys = const []})
       : keys = List.unmodifiable(sanitize(keys)),
         ownKey = normalizePublicKey(ownKey) {
     final drop = Set<String>.of(this.keys);
     if (this.ownKey != null) drop.remove(this.ownKey);
+    drop.removeAll(sanitize(ownKeys));
     _dropSet = Set.unmodifiable(drop);
   }
 

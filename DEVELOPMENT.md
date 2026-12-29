@@ -10,6 +10,16 @@ MeshMapper Flutter App is a cross-platform wardriving application for MeshCore m
 
 **Tech Stack**: Flutter 3.47.5 (Dart 3.13.4), Hive for local storage, Provider for state management
 
+## 1.6 Alpha drive behaviour
+
+Only the Dev Alpha selects DriveAutomation's fixed rules. Older preference values remain readable for standard builds. An existing mapper gets the one-time Wardriving note after startup prompts. New installs see the guide instead.
+
+- Direct Discovery has a 30-second schedule. Automatic Discovery and scoped floods defer on eligible recent coverage in the selected grid for seven days. Recent Only controls display separately. Reception, manual sends and Trace keep their own checks.
+- A complete Discovery with no eligible response records one failure. Aborts, deferred checks and unanswered scope requests do not. Automatic scope checks use spare time between transmissions, prefer the strongest replies and respect a 14-day refresh and backoff.
+- The idle clock stops mapping after 30 minutes, including offline. Three different fixes beyond 150 metres move its anchor. The separate connection timeout stays independent.
+- Personal CARpeaters filter online and offline. Only online admissions share full keys. Forgetting a saved radio and withdrawing a signed regional report are independent actions.
+- Scoped floods require permission for the current member, a confirmed named scope and a valid slot. Never infer permission from a received scope. Alpha radio mapping payloads omit coordinates. Coverage uploads still need location.
+
 ## Common Commands
 
 ### Development
@@ -2266,6 +2276,10 @@ Continuous RSSI measurement of the idle channel, providing ambient noise data fo
 
 ### Carpeater Filtering
 
+In Alpha, `UserPreferences.savedCarpeaters` stores up to 16 normalized full keys and local names. An enabled legacy key migrates on load. A disabled key stays available to restore. Live connect and register requests send all saved keys as `carpeaters`, including on transfer. The regional cap still applies. Each saved key gets personal pass-through online and offline. Neither a second personal hop nor a regional CARpeater can receive credit behind a saved car. Discovery compares full keys and displays six uppercase hex characters for each responder, independent of packet path width. Forgetting a key changes only this phone. The single-key controls below remain in earlier builds.
+
+Signed online Alpha admissions send an empty list when no radios are saved so the server can return `my_carpeater_reports` for this installation, including withdrawn contributions. These stay in memory for this session. A confirmed change uses the serialized live refresh with one `carpeater_change` scoped to the original region and key, omitting the automatic report list. A stale account, session or region invalidates the action. The returned report must confirm the requested state. An independent contributor or administrator can keep the key filtered in that region.
+
 "Carpeater" = co-located repeater with very strong signal, indicating the device is too close for meaningful coverage data. Three layers, checked in `TxTracker` and `RxLogger` in this order, and in `DiscTracker` with the regional check first:
 
 - **The user's own CARpeater** (`UserPreferences.carpeaterPublicKey`, a full upper-case 64-hex public key, on while `ignoreCarpeater` is set; entered in Settings by the trace repeater picker or a validated text field). Pass-through: a TX echo or RX packet whose hop matches is stripped and the repeater behind it is credited with null SNR/RSSI; a single-hop packet via it is dropped; a discovery response from it is dropped. The hop is compared at its own width (2 to 8 hex) via `PacketValidator.isCarpeaterIdMatch`. The pre-share 6-hex prefix is wiped at load (`UserPreferences.stripLegacyCarpeater`), never migrated, and a persisted `carpeater_reentry_pending` flag makes `MainScaffold` prompt for the full key after the next connect (with a button to the Wardriving settings page; "Not now" repeats after the next connect, "I don't use a CARpeater" clears it, so does setting a key). Saving the setup dialog with the field EMPTY clears the flag too (`carpeater_setup_dialog.dart` calls `dismissCarpeaterReentry()` on that path): it is the same answer as "I don't use a CARpeater" and takes the same provider path, and the provider only dismisses the prompt when a key is SET, so without it the prompt came back after every connect.
@@ -3975,6 +3989,8 @@ The app builds receive filters in memory. Connection, reconnect and disconnect l
 - Encrypted message payload (AES-ECB with channel key)
 
 ### Multi-Byte Path Support (v1.14.0+)
+
+Alpha stores independent Path Bytes (2 or 3, default 3) and Trace Bytes (2 or 4, default 4). Only a regional `hop_bytes` of 2 or 3 overrides Path Bytes, including on direct drives. A companion without width support uses one byte. `PathWidthSession` serializes changes and tracks the original width by companion across a lost link. The connection takes an exclusive command lease and checks the radio's reply for every change, including restoration on clean disconnect. A failed change leaves the effective width unconfirmed and blocks scoped floods.
 - **Purpose**: Expands repeater ID space from 256 (1-byte) to 65K (2-byte) or 16M (3-byte) unique IDs
 - **TX mode**: Configured via `CMD_SET_PATH_HASH_MODE = 61 (0x3D)` — `[0x3D][0x00][mode]` where mode=0→1-byte, 1→2-byte, 2→3-byte
 - **RX auto-detect**: Each received packet's `pathLen` byte is decoded to determine hash size, regardless of the user's TX setting

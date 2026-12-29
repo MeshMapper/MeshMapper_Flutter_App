@@ -1,3 +1,5 @@
+import '../services/server_config.dart';
+import '../utils/public_key.dart';
 import '../utils/reporting_watts.dart';
 import 'scope_log_entry.dart';
 
@@ -384,13 +386,18 @@ class DiscoveredNodeEntry {
       pubkeyHex; // Full public key hex (64 chars) for exact repeater matching
 
   DiscoveredNodeEntry({
-    required this.repeaterId,
+    required String repeaterId,
     required this.nodeType,
     required this.localSnr,
     required this.localRssi,
     required this.remoteSnr,
     this.pubkeyHex,
-  });
+  }) : repeaterId = displayId(repeaterId, pubkeyHex);
+
+  static String displayId(String recorded, String? fullKey) =>
+      ServerConfig.isAlpha
+          ? normalizePublicKey(fullKey)?.substring(0, 6) ?? recorded
+          : recorded;
 
   /// Get short display label: "(R)" for REPEATER, "(RM)" for ROOM
   String get nodeTypeLabel => nodeType == 'REPEATER' ? '(R)' : '(RM)';

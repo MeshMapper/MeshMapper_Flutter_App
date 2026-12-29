@@ -13,6 +13,7 @@ import 'package:mesh_mapper/services/meshcore/protocol_constants.dart';
 import 'package:mesh_mapper/services/meshcore/scope_lease.dart';
 import 'package:mesh_mapper/services/scope_discovery/scope_discovery_rules.dart';
 import 'package:mesh_mapper/services/scope_discovery/scope_runner.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 
 import '../meshcore/scope_test_support.dart' as support;
 
@@ -529,6 +530,18 @@ void main() {
       });
     });
 
+    test('a shorter answer can fit after a stronger candidate is skipped', () {
+      _run((async, h) {
+        _start(
+            async,
+            h.build(hardStop: clock.now().add(const Duration(seconds: 10))),
+            [_cand(0x11, rssi: -50, reply: null), _cand(0x22, rssi: -60)]);
+        async.elapse(const Duration(seconds: 10));
+        expect(h.radio.asks.map((a) => a.key),
+            ServerConfig.isAlpha ? [_key(0x22)] : isEmpty);
+      });
+    });
+
     test('an unknown reply time reserves the full 7 s', () {
       _run((async, h) {
         final done = _start(
@@ -599,7 +612,11 @@ void main() {
       });
     }
 
-    test('301 m before the 2nd ask stops the runner', () => check(301, 1));
+    for (final meters in [301.0, 600.0]) {
+      test('travel of $meters m limits only standard sweeps',
+          () => check(meters, ServerConfig.isAlpha ? 2 : 1));
+    }
+    test('300 m continues', () => check(300 - 1e-6, 2));
     test('299 m continues', () => check(299, 2));
     test('a null position does not block', () {
       _run((async, h) {

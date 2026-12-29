@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:clock/clock.dart';
 
 import '../../utils/debug_logger_io.dart';
+import '../server_config.dart';
 import 'packet_validator.dart';
 import 'protocol_constants.dart';
 
@@ -14,7 +15,7 @@ class DiscTracker {
   bool isListening = false;
   DateTime? startTime;
 
-  /// Map of repeaterId (hex) -> DiscoveredNode (best SNR)
+  /// Best SNR per full key in Alpha, per path prefix in earlier builds.
   final Map<String, DiscoveredNode> nodes = {};
 
   Timer? _windowTimer;
@@ -99,7 +100,7 @@ class DiscTracker {
     // Log final results
     if (nodes.isNotEmpty) {
       for (final entry in nodes.entries) {
-        debugLog('[DISC] Final: ${entry.key} -> ${entry.value.nodeTypeName}, '
+        debugLog('[DISC] Final: ${entry.value.repeaterId} -> ${entry.value.nodeTypeName}, '
             'localSnr=${entry.value.localSnr}, remoteSnr=${entry.value.remoteSnr}');
       }
     }
@@ -180,8 +181,8 @@ class DiscTracker {
           .join('')
           .toUpperCase();
 
-      // Get repeater ID (first N hex chars based on hopBytes setting)
-      final repeaterId = pubkeyHex.substring(0, hopBytes * 2);
+      final repeaterId = pubkeyHex.substring(0, ServerConfig.isAlpha ? 6 : hopBytes * 2);
+      final identity = ServerConfig.isAlpha ? pubkeyHex : repeaterId;
 
       // Regional CARpeaters (the shared list), matched on the full key.
       if (isRegionalCarpeaterKey != null &&
@@ -192,7 +193,7 @@ class DiscTracker {
       }
 
       // Check if this repeater should be ignored (user carpeater filter)
-      if (shouldIgnoreRepeater != null && shouldIgnoreRepeater!(repeaterId)) {
+      if (shouldIgnoreRepeater != null && shouldIgnoreRepeater!(identity)) {
         debugLog(
             '[DISC] Ignoring repeater $repeaterId (user carpeater filter)');
         return false;
@@ -220,13 +221,13 @@ class DiscTracker {
 
       // Check if we already have this node
       bool isNew = false;
-      if (nodes.containsKey(repeaterId)) {
-        final existing = nodes[repeaterId]!;
+      if (nodes.containsKey(identity)) {
+        final existing = nodes[identity]!;
         // Keep the best (highest) local SNR
         if (localSnr > existing.localSnr) {
           debugLog('[DISC] Updating $repeaterId with better localSnr: '
               '${existing.localSnr.toStringAsFixed(2)} -> ${localSnr.toStringAsFixed(2)}');
-          nodes[repeaterId] = DiscoveredNode(
+          nodes[identity] = DiscoveredNode(
             repeaterId: repeaterId,
             nodeType: lowerNibble,
             localSnr: localSnr,
@@ -243,13 +244,13 @@ class DiscTracker {
         } else if (existing.discoveryReplyAfter == null &&
             replyAfter != null &&
             existing.pubkeyFull == pubkeyHex) {
-          nodes[repeaterId] = existing.withReplyAfter(replyAfter);
+          nodes[identity] = existing.withReplyAfter(replyAfter);
         }
       } else {
         // New node
         isNew = true;
         debugLog('[DISC] Adding new node: $repeaterId ($nodeType)');
-        nodes[repeaterId] = DiscoveredNode(
+        nodes[identity] = DiscoveredNode(
           repeaterId: repeaterId,
           nodeType: lowerNibble,
           localSnr: localSnr,
@@ -261,7 +262,7 @@ class DiscTracker {
       }
 
       // Notify callback
-      onNodeDiscovered?.call(nodes[repeaterId]!, isNew);
+      onNodeDiscovered?.call(nodes[identity]!, isNew);
 
       return true;
     } catch (e, stackTrace) {

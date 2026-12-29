@@ -3836,6 +3836,36 @@ class MeshCoreConnection {
     debugLog('[CONN] Stopped battery polling');
   }
 
+  /// Command 61 changes a persistent preference. Claim its own bare OK under
+  /// the same exclusive lease as a scope change, without changing the scope.
+  Future<bool> applyPathWidth(int bytes, bool Function() current) async {
+    if (bytes < 1 || bytes > 3 || !current()) return false;
+    final lease = await _acquireScopeLease(
+        admissionWait: ownReplyTimeout,
+        cancel: ScopeCancelToken(),
+        hold: _namedScopeTimeout);
+    if (lease == null) return false;
+    try {
+      if (!current() || !lease.active) return false;
+      final reply = Completer<bool>();
+      _scopeHost.setLeaseReplyWaiter(lease, (frame) {
+        reply.complete(frame.length == 1 && frame.first == ResponseCodes.ok);
+      });
+      final frame = Uint8List.fromList([CommandCodes.setPathHashMode, 0, bytes - 1]);
+      _mappingRevision++;
+      final results = await Future.wait([
+        _scopeHost.writeForLease(lease, frame),
+        reply.future,
+      ], eagerError: true).timeout(_namedScopeTimeout);
+      return lease.active && !results.contains(false);
+    } catch (_) {
+      debugWarn('[PATH] Radio did not confirm Path Bytes');
+      return false;
+    } finally {
+      await lease.release();
+    }
+  }
+
   /// Set path hash mode on the radio
   /// mode: 0=1-byte, 1=2-byte, 2=3-byte (persisted in radio prefs)
   Future<void> setPathHashMode(int mode) async {

@@ -2437,15 +2437,16 @@ class WardrivingPanel extends StatelessWidget {
     final scope = app.isConnected && !trace && app.scopedFloodsActive ? app.currentFloodScope : null;
     final hint = !started && !canStart ? blockingHint(_hintFactsOf(app), app.pingValidation) : null;
     final listening = app.discoveryWindowTimer.isRunning || app.rxWindowTimer.isRunning;
-    final note = paused
-        ? (started ? 'Direct checks · Floods paused' : 'Floods paused')
-        : scope != null
-            ? 'Scoped floods · #$scope'
-            : !started ? hint?.text
-            : listening ? 'Listening for replies'
-            : app.sessionStatus.activity == SessionActivity.deferred
-                ? 'Auto Skip · Recently mapped'
-                : 'Direct checks';
+    final deferred = started && !listening &&
+        app.sessionStatus.activity == SessionActivity.deferred;
+    final note = deferred
+        ? (paused ? 'Recently mapped · Floods paused' : 'Recently mapped · Still listening')
+        : paused
+            ? (started ? 'Direct checks · Floods paused' : 'Floods paused')
+            : scope != null
+                ? 'Scoped floods · #$scope'
+                : !started ? hint?.text
+                : listening ? 'Listening for replies' : 'Direct checks';
     final running = started || (trace && compact);
     final setup = !started && !trace && app.isConnected && !app.preferences.externalAntennaSet;
     final enabled = !stopping && (running || (!trace && canStart));

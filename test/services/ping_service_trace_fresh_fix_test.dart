@@ -86,10 +86,14 @@ class _FakeConnection implements MeshCoreConnection {
   @override
   Stream<Uint8List> get traceDataStream => const Stream.empty();
 
+  final targets = <List<int>>[];
+
   @override
   Future<Uint8List> sendTracePath(Uint8List repeaterIdBytes,
-          {int hopBytes = 1}) =>
-      Future.value(Uint8List(4));
+          {int hopBytes = 1}) {
+    targets.add(repeaterIdBytes);
+    return Future.value(Uint8List(4));
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>
@@ -133,7 +137,9 @@ Position _pos(double lat, double lon, {int ageSeconds = 0}) => Position(
       speedAccuracy: 1.0,
     );
 
-PingService _buildService(_FakeGps gps, _FakeConnection conn) => PingService(
+PingService _buildService(_FakeGps gps, _FakeConnection conn,
+        {int Function() now = elapsedMilliseconds}) => PingService(
+      wardrivingClock: now,
       radioPermit: (_) => RadioPermit(() => true),
       gpsService: gps,
       connection: conn,
@@ -147,6 +153,34 @@ PingService _buildService(_FakeGps gps, _FakeConnection conn) => PingService(
     );
 
 void main() {
+  test('transfer preserves the Trace target and remaining interval', () {
+    fakeAsync((time) {
+      final gps = _FakeGps()..position = _pos(45, -75);
+      final radio = _FakeConnection();
+      final ping = _buildService(gps, radio,
+          now: () => time.elapsed.inMilliseconds)
+        ..wardrivingMinimumSeconds = (() => null)
+        ..traceHopBytes = 4
+        ..setAutoPingInterval(15000);
+      const target = '12345678';
+      ping.enableAutoPing(targetedMode: true, targetRepeaterId: target);
+      time.elapse(const Duration(seconds: 8));
+      ping.forceDisableAutoPing(crossingBorder: true);
+      time.elapse(const Duration(seconds: 2));
+      gps.fresh = _pos(45.1, -75.1);
+      ping.enableAutoPing(targetedMode: true, targetRepeaterId: target,
+          restore: true);
+      time.elapse(const Duration(seconds: 9));
+      expect(radio.targets, hasLength(1));
+      time.elapse(const Duration(seconds: 1));
+      expect(radio.targets, [
+        [0x12, 0x34, 0x56, 0x78],
+        [0x12, 0x34, 0x56, 0x78],
+      ]);
+      ping.dispose();
+    });
+  });
+
   test('a trace skips stale coordinates and retries with the next fix', () {
     fakeAsync((async) {
       final gps = _FakeGps()..position = _pos(45, -75, ageSeconds: 54);

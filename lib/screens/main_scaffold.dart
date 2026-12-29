@@ -23,6 +23,7 @@ import 'connection_screen.dart';
 import 'settings_screen.dart';
 import 'settings/installation_status_page.dart';
 import 'settings/wardriving_settings_page.dart';
+import 'settings/wardriving_upgrade_page.dart';
 import 'graph_screen.dart';
 import 'onboarding/onboarding_prompt_gate.dart';
 
@@ -47,6 +48,7 @@ class _MainScaffoldState extends State<MainScaffold> {
   final _onboardingGuidePresenter = OnboardingGuidePresenter();
   bool _startupPromptsSettled = false;
   bool _onboardingGuideOpen = false;
+  bool _driveNoticeOpen = false;
 
   /// Debug-only store capture mode: opens on a chosen tab and skips the
   /// startup prompts so screenshots show the screen, not a dialog.
@@ -631,6 +633,47 @@ class _MainScaffoldState extends State<MainScaffold> {
       });
     }
 
+    final promptsReady = ServerConfig.isAlpha &&
+        !_capturing &&
+        _startupPromptsSettled &&
+        !onboardingModalLaneReserved &&
+        !onboardingPresentationReserved &&
+        !_onboardingGuideOpen &&
+        !_linkPromptDialogOpen &&
+        !_preciseLocationDialogOpen &&
+        !_carpeaterPromptOpen &&
+        !appState.isAnonymousReconnectInProgress;
+    if (promptsReady &&
+        !_driveNoticeOpen &&
+        _selectedIndex == 0 &&
+        appState.driveNoticeDue &&
+        access?.hasUploadReturn != true &&
+        !appState.autoPingEnabled &&
+        !appState.isAutoPingStarting &&
+        ModalRoute.isCurrentOf(context) == true) {
+      _driveNoticeOpen = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        try {
+          if (_selectedIndex != 0 || appState.autoPingEnabled ||
+              appState.isAutoPingStarting || ModalRoute.isCurrentOf(context) != true) {
+            return;
+          }
+          final advanced = await Navigator.of(context).push<bool>(
+            MaterialPageRoute(builder: (_) => WardrivingUpgradePage(
+              floodsOn: appState.preferences.includeScopedFloods,
+            )),
+          );
+          await appState.dismissDriveNotice();
+          if (context.mounted && advanced == true) {
+            openWardrivingSettings(context, advanced: true);
+          }
+        } finally {
+          if (mounted) setState(() => _driveNoticeOpen = false);
+        }
+      });
+    }
+
     final isLandscape =
         MediaQuery.of(context).orientation == Orientation.landscape;
 
@@ -639,17 +682,8 @@ class _MainScaffoldState extends State<MainScaffold> {
         children: [
           IndexedStack(
             index: _selectedIndex,
-            children: _screens(ServerConfig.isAlpha &&
-                (_selectedIndex == 0 || _selectedIndex == 3) &&
-                !_capturing &&
-                _startupPromptsSettled &&
-                !onboardingModalLaneReserved &&
-                !onboardingPresentationReserved &&
-                !_onboardingGuideOpen &&
-                !_linkPromptDialogOpen &&
-                !_preciseLocationDialogOpen &&
-                !_carpeaterPromptOpen &&
-                !appState.isAnonymousReconnectInProgress),
+            children: _screens(promptsReady && !_driveNoticeOpen &&
+                (_selectedIndex == 0 || _selectedIndex == 3)),
           ),
           if (appState.isAnonymousReconnectInProgress)
             Positioned.fill(

@@ -6,6 +6,7 @@ import '../../models/flood_scope.dart';
 import '../../services/server_config.dart';
 import '../../models/user_preferences.dart';
 import '../../providers/app_state_provider.dart';
+import '../../widgets/carpeater_report_tile.dart';
 import '../../widgets/carpeater_setup_dialog.dart';
 import '../../widgets/scope_discovery_firmware_note.dart';
 import 'settings_section_card.dart';
@@ -14,7 +15,7 @@ enum _Page {
   overview('Wardriving'),
   help('How mapping works'),
   trace('Trace Mode'),
-  filters('Auto Skip'),
+  skip('Auto Skip'),
   carpeaters('CARpeaters'),
   advanced('Advanced');
 
@@ -36,25 +37,22 @@ class WardrivingSettingsPage extends StatelessWidget {
 
   Widget _overview(BuildContext context, AppStateProvider app) {
     final active = app.currentFloodScope;
-    final saved = app.preferences.carpeaterPublicKey != null;
-    final skip = app.smartPingEnabled
-        ? 'Skip eligible checks in squares mapped in the last ${app.smartPingDays} days.'
-        : 'Off. Check every eligible square.';
+    final saved = app.preferences.savedCarpeaters.length;
     return Column(children: [
       SettingsSectionCard(title: 'Mapping', children: [
         ListTile(
           leading: const Icon(Icons.radar),
           title: const Text('How mapping works'),
-          subtitle: const Text('Listen and check repeaters as you drive.'),
+          subtitle: const Text('Listen and check repeaters and scopes automatically.'),
           trailing: const Icon(Icons.info_outline),
           onTap: () => _open(context, _Page.help),
         ),
         ListTile(
           leading: const Icon(Icons.pause_circle_outline),
           title: const Text('Auto Skip'),
-          subtitle: Text(skip),
+          subtitle: const Text('Skip automatic requests in squares mapped in the last 7 days.'),
           trailing: const Icon(Icons.info_outline),
-          onTap: () => _open(context, _Page.filters),
+          onTap: () => _open(context, _Page.skip),
         ),
       ]),
       SettingsSectionCard(children: [
@@ -68,8 +66,8 @@ class WardrivingSettingsPage extends StatelessWidget {
         ListTile(
           leading: const Icon(Icons.directions_car_outlined),
           title: const Text('CARpeaters'),
-          subtitle: Text(saved
-              ? '1 saved · ${app.preferences.ignoreCarpeater ? "Filtering" : "Off"}'
+          subtitle: Text(saved > 0
+              ? '$saved saved · Filtering'
               : 'Personal and regional filters'),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => _open(context, _Page.carpeaters),
@@ -107,12 +105,24 @@ class WardrivingSettingsPage extends StatelessWidget {
           subtitle: Text('Optional floods use their own timer and need a named '
               'scope, a free slot and radio confirmation. Discovery works without them.'),
         ),
-        if (app.preferences.autoStopAfterIdle)
-          const ListTile(
-            leading: Icon(Icons.timer_off_outlined),
-            title: Text('Auto-Stop After Idle'),
-            subtitle: Text('Mapping stops after 30 minutes without movement.'),
-          ),
+        const ListTile(
+          leading: Icon(Icons.travel_explore),
+          title: Text('Scope Discovery'),
+          subtitle: Text('When online, check up to three nearby repeaters after '
+              'Discovery if there’s time. Recheck known scopes after 14 days.'),
+        ),
+        ScopeDiscoveryFirmwareNote(show: app.scopeDiscoveryNeedsNewerFirmware),
+        const ListTile(
+          leading: Icon(Icons.signal_wifi_off),
+          title: Text('No reply'),
+          subtitle: Text('A completed Discovery check with no eligible replies '
+              'counts once. Skipped checks and unanswered scope requests don’t count.'),
+        ),
+        const ListTile(
+          leading: Icon(Icons.timer_off_outlined),
+          title: Text('Stopping automatically'),
+          subtitle: Text('Mapping stops after 30 minutes without movement, even offline.'),
+        ),
       ]),
       SettingsSectionCard(children: [
         ListTile(
@@ -124,6 +134,30 @@ class WardrivingSettingsPage extends StatelessWidget {
           onTap: () => _open(context, _Page.advanced),
         ),
       ]),
+    ]);
+  }
+
+  Widget _autoSkip() {
+    return const SettingsSectionCard(title: 'How Auto Skip works', children: [
+      ListTile(
+        leading: Icon(Icons.pause_circle_outline),
+        title: Text('Recently mapped'),
+        subtitle: Text('MeshMapper skips automatic Discovery requests and scoped floods '
+            'in squares with qualifying coverage from the last 7 days. '
+            'A flood echo alone doesn’t count.'),
+      ),
+      ListTile(
+        leading: Icon(Icons.hearing),
+        title: Text('Still listening'),
+        subtitle: Text('Your radio keeps listening. You can still use Trace Mode '
+            'and send a manual ping when allowed.'),
+      ),
+      ListTile(
+        leading: Icon(Icons.grid_on),
+        title: Text('Which square counts?'),
+        subtitle: Text('Grid Mode in Map settings sets the square size. '
+            'Recent Only changes what you see on the map.'),
+      ),
     ]);
   }
 
@@ -184,27 +218,24 @@ class WardrivingSettingsPage extends StatelessWidget {
       {required bool trace}) {
     final title = trace ? 'Trace Bytes' : 'Path Bytes';
     final enforced = !trace && app.isConnected && app.enforceHopBytes;
-    final supported = app.isConnected && app.supportsMultiBytePaths;
-    final value = trace
-        ? app.traceHopBytes
-        : enforced
-            ? app.effectiveHopBytes
-            : app.hopBytes;
+    final supported = !app.isConnected || app.supportsMultiBytePaths;
+    final value = !app.isConnected
+        ? (trace ? app.preferences.traceBytes : app.preferences.pathBytes)
+        : trace ? app.traceHopBytes : app.hopBytes;
+    final connected = app.isConnected;
     final member = app.floodMember;
     final editable = supported && !enforced && !app.autoPingEnabled;
     return _ChoiceTile(
       icon: trace ? Icons.route_outlined : Icons.linear_scale,
       title: title,
-      subtitle: !app.isConnected
-          ? 'Available on connection'
-          : enforced
-              ? 'Set by your region'
-              : !supported
-                  ? 'Set by radio firmware'
-                  : trace
-                      ? null
-                      : 'Repeater ID size for this radio',
-      value: !app.isConnected ? null : _bytes(value),
+      subtitle: !supported
+          ? 'Set by radio firmware'
+          : !trace && connected && app.pathApplyFailed
+              ? 'Radio did not confirm. Reconnect to try again.'
+              : enforced
+                  ? 'Set by your region'
+                  : 'Applied on connection',
+      value: !trace && connected && app.pathApplyFailed ? null : _bytes(value),
       onTap: !editable
           ? null
           : () async {
@@ -213,14 +244,15 @@ class WardrivingSettingsPage extends StatelessWidget {
                   title: title,
                   hint: trace
                       ? 'Repeater ID size in a trace.'
-                      : 'Changes take effect on the connected radio.',
+                      : 'Applies when connected. The original setting is restored '
+                          'when you disconnect normally.',
                   selected: value,
                   values: trace ? const [2, 4] : const [2, 3],
                   label: _bytes);
               if (!context.mounted ||
                   choice == null ||
-                  !app.isConnected ||
-                  !app.supportsMultiBytePaths ||
+                  app.isConnected != connected ||
+                  (connected && !app.supportsMultiBytePaths) ||
                   app.autoPingEnabled ||
                   app.devicePublicKey != radio ||
                   app.floodMember != member) {
@@ -244,7 +276,6 @@ class WardrivingSettingsPage extends StatelessWidget {
     final isAutoMode = appState.autoPingEnabled;
     const legacy = !ServerConfig.isAlpha;
     final advanced = _page == _Page.advanced;
-    final filters = _page == _Page.filters;
 
     return Scaffold(
       appBar: AppBar(
@@ -256,6 +287,7 @@ class WardrivingSettingsPage extends StatelessWidget {
         children: [
           if (!legacy && _page == _Page.overview) _overview(context, appState),
           if (_page == _Page.help) _help(context, appState),
+          if (_page == _Page.skip) _autoSkip(),
           if (isAutoMode && legacy) const AutoPingLockBanner(),
           if (advanced) const ScopedFloodSettings(),
           if (_page == _Page.trace) _trace(context, appState),
@@ -276,8 +308,8 @@ class WardrivingSettingsPage extends StatelessWidget {
           ]),
 
           // Auto-ping timing
-          if (legacy || filters || advanced)
-          SettingsSectionCard(title: legacy ? 'Auto-Ping' : filters ? 'Timing and filters' : null, children: [
+          if (legacy || advanced)
+          SettingsSectionCard(title: legacy ? 'Auto-Ping' : null, children: [
             if (legacy) ListTile(
               leading: const Icon(Icons.timer),
               title: const Text('Auto-Ping Interval'),
@@ -298,13 +330,13 @@ class WardrivingSettingsPage extends StatelessWidget {
                   ? null
                   : () => _showDistanceSelector(context, appState),
             ),
-            if (legacy || filters) ...[
+            if (legacy) ...[
             SwitchListTile(
               secondary: const Icon(Icons.auto_awesome),
               title: Row(
                 children: [
                   const Flexible(
-                      child: Text(ServerConfig.isAlpha ? 'Auto Skip' : 'Smart Pinging',
+                      child: Text('Smart Pinging',
                           overflow: TextOverflow.ellipsis)),
                   const SizedBox(width: 4),
                   IconButton(
@@ -467,7 +499,8 @@ class WardrivingSettingsPage extends StatelessWidget {
           ]),
 
           // CARpeater filtering
-          if (legacy || _page == _Page.carpeaters)
+          if (_page == _Page.carpeaters) _personalCars(context, appState),
+          if (legacy)
           SettingsSectionCard(title: 'CARpeater', children: [
             SwitchListTile(
               secondary: const Icon(Icons.filter_alt),
@@ -537,8 +570,8 @@ class WardrivingSettingsPage extends StatelessWidget {
           ]),
 
           // Modes
-          if (legacy || _page == _Page.help)
-          SettingsSectionCard(title: legacy ? 'Modes' : 'Discovery results', children: [
+          if (legacy)
+          SettingsSectionCard(title: 'Modes', children: [
             if (legacy) ...[
             SwitchListTile(
               secondary: const Icon(Icons.waves),
@@ -869,21 +902,10 @@ class WardrivingSettingsPage extends StatelessWidget {
           children: [
             Icon(Icons.auto_awesome, size: 24),
             SizedBox(width: 8),
-            Flexible(child: Text(ServerConfig.isAlpha ? 'Auto Skip' : 'Smart Pinging')),
+            Flexible(child: Text('Smart Pinging')),
           ],
         ),
-        content: ServerConfig.isAlpha
-            ? const SingleChildScrollView(
-                child: Text(
-                  'Auto Skip checks recent coverage before sending an automatic ping. '
-                  'It uses the grid size you selected in Map. Your radio keeps listening.\n\n'
-                  'With Delay only flood pings on, Discovery continues while flood pings wait. '
-                  'Turn it off to apply Auto Skip to both.\n\n'
-                  'Manual pings and Trace Mode are independent. If coverage is unavailable, '
-                  'Auto Skip does not hold a ping.',
-                ),
-              )
-            : const SingleChildScrollView(
+        content: const SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1401,6 +1423,93 @@ class WardrivingSettingsPage extends StatelessWidget {
     );
   }
 
+  Widget _personalCars(BuildContext context, AppStateProvider app) {
+    final cars = app.preferences.savedCarpeaters;
+    final locked = app.autoPingEnabled;
+    final dormant = app.preferences.dormantCarpeater;
+
+    Future<void> forget(String key) async {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Forget saved CARpeater?'),
+          content: Text('Remove ${key.substring(0, 8)} from this phone? '
+              'Any regional report stays in place.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context),
+                child: const Text('Cancel')),
+            TextButton(onPressed: () => Navigator.pop(context, true),
+                child: const Text('Forget')),
+          ],
+        ),
+      );
+      if (confirmed == true && context.mounted) app.forgetCarpeater(key);
+    }
+
+    return Column(children: [
+      if (locked) const AutoPingLockBanner(),
+      SettingsSectionCard(title: 'My CARpeaters', children: [
+        for (final entry in cars.entries)
+          ListTile(
+            title: Text(entry.value.isEmpty
+                ? app.repeaterNameForKey(entry.key) ?? 'CARpeater'
+                : entry.value),
+            subtitle: Text('${entry.key.substring(0, 8)}…${entry.key.substring(56)}'),
+            trailing: IconButton(
+              tooltip: 'Forget saved CARpeater',
+              icon: const Icon(Icons.delete_outline),
+              onPressed: locked ? null : () => forget(entry.key),
+            ),
+          ),
+        if (dormant != null)
+          ListTile(
+            leading: const Icon(Icons.restore),
+            title: const Text('Restore saved CARpeater'),
+            subtitle: Text('${dormant.substring(0, 8)} · Off. Restore to filter and share.'),
+            onTap: locked || cars.length >= UserPreferences.maxSavedCarpeaters
+                ? null : () => app.saveCarpeater(dormant, ''),
+            trailing: IconButton(
+              tooltip: 'Forget saved CARpeater',
+              icon: const Icon(Icons.delete_outline),
+              onPressed: locked ? null : () => forget(dormant),
+            ),
+          ),
+        ListTile(
+          leading: const Icon(Icons.add),
+          title: const Text('Add CARpeater'),
+          onTap: locked || cars.length >= UserPreferences.maxSavedCarpeaters
+              ? null : () => showCarpeaterSetupDialog(context, app),
+        ),
+        const _SettingsNote('All saved radios are filtered online and offline. '
+            'We share their public keys with each region when you connect online, '
+            'even if a radio is parked elsewhere. Names stay on this phone.'),
+      ]),
+      SettingsSectionCard(children: [
+        ListTile(
+          leading: const Icon(Icons.groups_outlined),
+          title: const Text('Regional CARpeaters'),
+          subtitle: Text(app.regionalCarpeaterCount == 0
+              ? 'None shared for your region yet'
+              : '${app.regionalCarpeaterCount} shared'),
+          trailing: app.regionalCarpeaterCount == 0
+              ? null : const Icon(Icons.chevron_right),
+          onTap: app.regionalCarpeaterCount == 0
+              ? null : () => _showRegionalCarpeaters(context, app),
+        ),
+      ]),
+      if (app.hasApiSession && app.myCarpeaterReports.isNotEmpty)
+        SettingsSectionCard(title: 'My regional reports', children: [
+          for (final report in app.myCarpeaterReports)
+            CarpeaterReportTile(
+              key: ValueKey((report.region, report.key)),
+              report: report,
+              onChange: app.canChangeCarpeaterReports
+                  ? app.changeCarpeaterReport : null,
+            ),
+        ]),
+    ]);
+  }
+
   /// The region's shared CARpeater list, read-only. The regional admin owns it.
   void _showRegionalCarpeaters(
       BuildContext context, AppStateProvider appState) {
@@ -1417,7 +1526,10 @@ class WardrivingSettingsPage extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Shared by wardrivers in your region and always filtered, '
+                ServerConfig.isAlpha
+                    ? 'Shared by wardrivers in your region. Packets through '
+                        'your own cars can still credit the repeater behind them.'
+                    : 'Shared by wardrivers in your region and always filtered, '
                 'even with your own CARpeater filter off. Your regional '
                 'admin manages the list.',
                 style: TextStyle(fontSize: 12, color: Colors.grey[600]),
@@ -1436,7 +1548,10 @@ class WardrivingSettingsPage extends StatelessWidget {
                       title: Text(name ?? 'Unknown repeater'),
                       subtitle: Text(key.substring(0, 16),
                           style: const TextStyle(fontFamily: 'monospace')),
-                      trailing: key == own ? const Text('Mine') : null,
+                      trailing: (ServerConfig.isAlpha
+                              ? appState.preferences.savedCarpeaters.containsKey(key)
+                              : key == own)
+                          ? const Text('Mine') : null,
                     );
                   },
                 ),

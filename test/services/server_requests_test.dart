@@ -55,13 +55,16 @@ String _everythingSent(http.BaseRequest request) => [
     ].join('\n');
 
 void main() {
+  const initialHost = ServerConfig.isAlpha ? 'dev.meshmapper.net' : 'meshmapper.net';
+  const initialKey = ServerConfig.isAlpha ? _devKey : _liveKey;
   setUp(() {
     ServerConfig.resetForTest();
     ServerConfig.buildKeyForTest = _liveKey;
+    if (ServerConfig.isAlpha) ServerConfig.devKeyForTest = _devKey;
   });
   tearDown(ServerConfig.resetForTest);
 
-  test('Live: /status is exactly the request the app has always sent',
+  test('Startup /status is exactly the request the app has always sent',
       () async {
     late http.Request sent;
     final api = ApiService(
@@ -80,7 +83,7 @@ void main() {
 
     expect(sent.method, 'POST');
     expect(
-        sent.url.toString(), 'https://meshmapper.net/wardrive-api.php/status');
+        sent.url.toString(), 'https://$initialHost/wardrive-api.php/status');
     final body = json.decode(sent.body) as Map<String, dynamic>;
     final timestamp = body.remove('timestamp');
     expect(timestamp, isA<int>());
@@ -92,13 +95,13 @@ void main() {
         'lng': -75.6972,
         'accuracy_m': 4.5,
         'ver': '1.2.3',
-        'key': _liveKey,
+        'key': initialKey,
         'radio_freq': '910.525,62.5,7,5',
       }),
     );
   });
 
-  test('Live: the repeater read and the coverage post go to the region host',
+  test('At startup the repeater read and the coverage post go to the region host',
       () async {
     final requests = <http.Request>[];
     final api = ApiService(
@@ -111,23 +114,24 @@ void main() {
     await api.fetchRepeaterCoverage(zone: 'YOW', prefix: 'AB');
 
     expect(requests[0].url.toString(),
-        'https://yow.meshmapper.net/get_repeaters.php');
-    expect(requests[0].headers['X-API-Key'], _liveKey);
+        'https://yow.$initialHost/get_repeaters.php');
+    expect(requests[0].headers['X-API-Key'], initialKey);
     expect(requests[1].url.toString(),
-        'https://yow.meshmapper.net/app_coverage.php');
-    expect((json.decode(requests[1].body) as Map)['key'], _liveKey);
+        'https://yow.$initialHost/app_coverage.php');
+    expect((json.decode(requests[1].body) as Map)['key'], initialKey);
   });
 
-  test('Live: every request goes to live with the live key only', () async {
+  test('startup requests carry only the initial server key', () async {
     final requests = await _sendEverything();
-    expect(requests.length, greaterThanOrEqualTo(10));
+    expect(requests.length, greaterThanOrEqualTo(ServerConfig.isAlpha ? 9 : 10));
+    if (ServerConfig.isAlpha) {
+      expect(requests.map((r) => r.url.path), isNot(contains('/debug/submitdebug.php/create-ticket')));
+    }
     for (final request in requests) {
       final sent = _everythingSent(request);
-      expect(request.url.host, endsWith('meshmapper.net'), reason: sent);
-      expect(request.url.host, isNot(contains('dev.')),
-          reason: 'nothing reaches the dev server on Live: $sent');
-      expect(sent, contains(_liveKey));
-      expect(sent, isNot(contains(_devKey)));
+      expect(request.url.host, anyOf(initialHost, 'yow.$initialHost'), reason: sent);
+      expect(sent, contains(initialKey));
+      expect(sent, isNot(contains(ServerConfig.isAlpha ? _liveKey : _devKey)));
     }
   });
 
@@ -136,7 +140,10 @@ void main() {
     ServerConfig.useDev();
     ServerConfig.devKeyForTest = _devKey;
     final requests = await _sendEverything();
-    expect(requests.length, greaterThanOrEqualTo(10));
+    expect(requests.length, greaterThanOrEqualTo(ServerConfig.isAlpha ? 9 : 10));
+    if (ServerConfig.isAlpha) {
+      expect(requests.map((r) => r.url.path), isNot(contains('/debug/submitdebug.php/create-ticket')));
+    }
     for (final request in requests) {
       final sent = _everythingSent(request);
       expect(request.url.scheme, 'https', reason: sent);
@@ -160,7 +167,8 @@ void main() {
           'https://dev.meshmapper.net/wardrive-api.php/repeater',
           'https://yow.dev.meshmapper.net/get_repeaters.php',
           'https://yow.dev.meshmapper.net/app_coverage.php',
-          'https://dev.meshmapper.net/debug/submitdebug.php/create-ticket',
+          if (!ServerConfig.isAlpha)
+            'https://dev.meshmapper.net/debug/submitdebug.php/create-ticket',
         ]));
   });
 
@@ -170,7 +178,7 @@ void main() {
       requests.add(request);
       return http.Response('{"success":false}', 200);
     });
-    // Built on Live, as the app builds them at launch.
+    // Build the services before changing the selection.
     final api = ApiService(client: client);
     final debug =
         DebugSubmitService(client: client, retryDelayUnit: Duration.zero);
@@ -190,11 +198,10 @@ void main() {
     expect(requests.map((r) => r.url.host).toList(), [
       'dev.meshmapper.net',
       'dev.meshmapper.net',
-      'meshmapper.net',
-      'meshmapper.net',
+      if (!ServerConfig.isAlpha) ...['meshmapper.net', 'meshmapper.net'],
     ]);
     expect(requests.map((r) => (json.decode(r.body) as Map)['key']).toList(),
-        [_devKey, _devKey, _liveKey, _liveKey]);
+        [_devKey, _devKey, if (!ServerConfig.isAlpha) ...[_liveKey, _liveKey]]);
   });
 
   test('the vector tile fetch uses the region host of the active server',
@@ -212,7 +219,7 @@ void main() {
     ServerConfig.devKeyForTest = _devKey;
     await api.fetchRecentCoverageTile(
         zone: 'YOW', x: 1, y: 2, gsize: 300, days: 7);
-    expect(urls[0].host, 'yow.meshmapper.net');
+    expect(urls[0].host, 'yow.$initialHost');
     expect(urls[1].host, 'yow.dev.meshmapper.net');
     expect(urls[1].path, urls[0].path);
     expect(urls[1].query, urls[0].query);
@@ -235,11 +242,11 @@ void main() {
       {'type': 'TX', 'lat': 45.4, 'lon': -75.7, 'timestamp': 1}
     ];
 
-    test('forwards on Live', () async {
+    test('forwards at startup only on Live', () async {
       final sent = <http.Request>[];
       build(sent).forwardPings(pings);
       await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(sent, hasLength(1));
+      expect(sent, hasLength(ServerConfig.isAlpha ? 0 : 1));
     });
 
     test('is suspended on the dev server: nothing is sent', () async {

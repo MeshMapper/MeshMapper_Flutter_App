@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mesh_mapper/services/debug_submit_service.dart';
@@ -15,7 +16,8 @@ void main() {
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('debug_submit_test');
-    file = File('${dir.path}/live-meshmapper-debug-1700000000.txt');
+    file = File(
+        '${dir.path}/${ServerConfig.isAlpha ? 'dev' : 'live'}-meshmapper-debug-1700000000.txt');
     await file.writeAsString('line one\nline two\n');
   });
 
@@ -27,7 +29,7 @@ void main() {
       http.Response(json.encode(body), 200);
 
   final sessionBody = {
-    'upload_url': 'https://meshmapper.net/debug/upload/abc',
+    'upload_url': '${ServerConfig.debugSubmitUrl}/upload/?session_id=abc',
     'session_id': 'abc',
     'expires_at': 0,
   };
@@ -54,7 +56,8 @@ void main() {
         notes.add((json.decode(request.body) as Map)['user_notes']);
         return json200(complete);
       }
-      if (path.endsWith('/upload/abc')) {
+      if (path.endsWith('/upload/')) {
+        expect(request.url.queryParameters, {'session_id': 'abc'});
         calls.add('upload');
         final next = uploads[uploadIndex++];
         if (next is Exception) throw next;

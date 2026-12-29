@@ -21,6 +21,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import '../utils/reporting_watts.dart';
 import '../debug/store_capture.dart';
+import '../models/carpeater_report.dart';
 import '../models/connection_state.dart';
 import '../models/device_model.dart';
 import '../models/noise_floor_session.dart';
@@ -71,6 +72,7 @@ import '../services/device_model_service.dart';
 import '../services/gps_service.dart';
 import '../services/gps_simulator_service.dart';
 import '../services/idle_session.dart';
+import '../services/drive_automation.dart';
 import '../services/link_decision.dart';
 import '../services/location_consent.dart';
 import '../services/meshcore/advert_collector.dart';
@@ -191,6 +193,8 @@ AutoMode resolveZoneRestoreMode(
   required bool enforceHybrid,
   required bool preferredHybrid,
 }) {
+  // Alpha Trace is a direct operation, independent of flood capacity.
+  if (ServerConfig.isAlpha && desired == AutoMode.targeted) return desired;
   if (!txAllowed) return discoveryAllowed ? AutoMode.passive : desired;
   if (enforceHybrid && desired == AutoMode.active) return AutoMode.hybrid;
   if (!enforceHybrid && !preferredHybrid && desired == AutoMode.hybrid) {
@@ -714,16 +718,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   PingStats _pingStats = const PingStats();
   bool _autoPingEnabled = false;
   AutoMode _autoMode = ServerConfig.isAlpha ? AutoMode.passive : AutoMode.active;
-  DateTime? _idleAutoStopReference;
-  static const Duration _autoStopIdleTimeout = Duration(minutes: 30);
-  // Anchor walk backing the idle auto-stop, mirroring the server's stationary
-  // guard (stationary_guard.php sg_walk, SG_RADIUS_M / SG_STREAK_N) so a polite
-  // client stops itself before the server revokes the session.
-  double? _idleAnchorLat;
-  double? _idleAnchorLon;
-  int _idleAnchorEscapeStreak = 0;
-  static const double _idleAnchorRadiusMeters = 150;
-  static const int _idleAnchorStreakRequired = 3;
+  final _idleClock = DriveIdleClock();
   bool _isPingSending = false; // True immediately when ping button clicked
   /// True from the moment a stop begins until the teardown behind it has
   /// finished. It covers the awaits that [isPendingDisable]'s own flag does
@@ -1318,8 +1313,60 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// The user's own CARpeater as the server and the trackers see it: only
   /// while the switch is on. With the switch off, their own key in the
   /// regional list gets the plain drop like anyone else's.
-  String? get _ownCarpeaterKey =>
-      _preferences.ignoreCarpeater ? _preferences.carpeaterPublicKey : null;
+  String? get _ownCarpeaterKey => !ServerConfig.isAlpha &&
+          _preferences.ignoreCarpeater
+      ? _preferences.carpeaterPublicKey
+      : null;
+
+  Iterable<String> get _ownCarpeaterKeys =>
+      ServerConfig.isAlpha ? _preferences.savedCarpeaters.keys : const [];
+
+  List<CarpeaterReport> get myCarpeaterReports =>
+      ServerConfig.isAlpha && isConnected && !offlineMode &&
+              _admittedMember != null && _admittedMember == zoneCode
+          ? _apiService.myCarpeaterReports
+          : const [];
+
+  bool get canChangeCarpeaterReports =>
+      !autoPingEnabled && !_autoPingStarting && !_isPingSending &&
+      !isPingInProgress && !isPendingDisable && !_isSwitchingMode &&
+      !_isZoneTransferInProgress && !_changingFloods &&
+      !_userRequestedDisconnect && !_isAutoReconnecting &&
+      _liveSessionRecoveryInFlight == null && _repeaterAdminSession == null;
+
+  Future<CarpeaterReport?> changeCarpeaterReport(CarpeaterReport report) async {
+    if (!canChangeCarpeaterReports || !myCarpeaterReports.contains(report)) {
+      return null;
+    }
+    try {
+      final refresh = _recoverExpiredLiveSession(report: report);
+      notifyListeners();
+      if (await refresh != SessionRecoveryResult.recovered || _isDisposed) {
+        return null;
+      }
+      return report.confirmation(myCarpeaterReports);
+    } catch (_) {
+      return null;
+    } finally {
+      if (!_isDisposed) notifyListeners();
+    }
+  }
+
+  bool saveCarpeater(String raw, String name) {
+    if (!ServerConfig.isAlpha || autoPingEnabled) return false;
+    final updated = _preferences.withCarpeater(raw, name);
+    if (updated == null) return false;
+    updatePreferences(updated);
+    return true;
+  }
+
+  void forgetCarpeater(String key) {
+    if (!ServerConfig.isAlpha || autoPingEnabled) return;
+    updatePreferences(_preferences.copyWith(
+      savedCarpeaters: {..._preferences.savedCarpeaters}..remove(key),
+      clearCarpeaterPublicKey: key == _preferences.carpeaterPublicKey,
+    ));
+  }
 
   /// Display name of the zone repeater whose full public key is [key].
   String? repeaterNameForKey(String key) {
@@ -1597,6 +1644,14 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   // Regional scope from API (for UI display and flood filtering)
   String? _scope;
+
+  final _widthSession = PathWidthSession();
+  MeshCoreConnection? _widthConnection;
+  bool _pathApplyFailed = false;
+  bool get pathApplyFailed => _pathApplyFailed;
+  int get _desiredPathBytes => enforceHopBytes
+      ? _apiService.apiHopBytes
+      : _preferences.pathBytes;
 
   // Path hash mode tracking (for multi-byte path support)
   int?
@@ -2306,6 +2361,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   List<TxLogEntry> get txLogEntries => List.unmodifiable(_txLogEntries);
   List<RxLogEntry> get rxLogEntries => List.unmodifiable(_rxLogEntries);
   List<DiscLogEntry> get discLogEntries => List.unmodifiable(_discLogEntries);
+  DiscLogEntry? get pendingDiscovery => _pingService?.pendingDiscovery;
   List<TraceLogEntry> get traceLogEntries =>
       List.unmodifiable(_traceLogEntries);
   List<ScopeLogEntry> get scopeLogEntries => _scopeLog.entries;
@@ -2753,20 +2809,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// Smart Pinging forced on by the regional admin (auth `smart_ping`).
   bool get enforceSmartPing => _apiService.enforceSmartPing;
 
-  /// Effective Smart Pinging switch: the admin's veto wins over the user.
-  bool get smartPingEnabled =>
-      _apiService.enforceSmartPing || _preferences.smartPingEnabled;
-
-  /// Effective window in days: the server's when enforced, else the user's.
-  int get smartPingDays => _apiService.enforceSmartPing
-      ? _apiService.apiSmartPingDays
-      : _preferences.smartPingDays;
-
-  /// Whether flood (TX) pings wait only in green squares and discovery
-  /// requests are never held: the server's when enforced, else the user's.
-  bool get smartPingFloodOnly => _apiService.enforceSmartPing
-      ? _apiService.apiSmartPingFloodOnly
-      : _preferences.smartPingFloodOnly;
+  DriveAutomation get _automation => DriveAutomation(_preferences, _apiService);
+  bool get smartPingEnabled => _automation.autoSkip;
+  int get smartPingDays => _automation.skipDays;
+  bool get smartPingFloodOnly => _automation.floodOnly;
+  bool get autoStopAfterIdle => _automation.stopAfterIdle;
 
   /// Companion firmware code (byte 1 of RESP_CODE_DEVICE_INFO) scope
   /// discovery needs to ask a repeater at all. Below it the setting still
@@ -2778,16 +2825,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// `scope_discovery`).
   bool get enforceScopeDiscovery => _apiService.enforceScopeDiscovery;
 
-  /// Effective scope discovery switch: the admin's veto wins over the user,
-  /// same shape as [smartPingEnabled].
-  bool get scopeDiscoveryEnabled =>
-      _apiService.enforceScopeDiscovery || _preferences.scopeDiscoveryEnabled;
-
-  /// Effective refresh window in days: the server's when enforced, else the
-  /// user's.
-  int get scopeRefreshDays => _apiService.enforceScopeDiscovery
-      ? _apiService.apiScopeRefreshDays
-      : _preferences.scopeDiscoveryDays;
+  bool get scopeDiscoveryEnabled => _automation.scopeDiscovery;
+  int get scopeRefreshDays => _automation.scopeDays;
 
   /// Whether scope discovery may actually run right now: the server offered
   /// it on the last live auth, the effective switch is on, Offline Mode never
@@ -2797,7 +2836,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   ScopeGateInputs get _scopeGateInputs => (
         offered: _apiService.scopeDiscoveryOffered,
         enforced: _apiService.enforceScopeDiscovery,
-        userEnabled: _preferences.scopeDiscoveryEnabled,
+        userEnabled: scopeDiscoveryEnabled,
         offlineMode: offlineMode,
         firmwareCode: companionFirmwareVersionCode,
       );
@@ -2845,8 +2884,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     );
   }
 
-  bool get discDropEnabled =>
-      _preferences.discDropEnabled || _apiService.enforceDiscDrop;
+  bool get discDropEnabled => _automation.reportNoReply;
 
   /// Whether the current region forbids flood traffic (region override).
   final _floodPermission = FloodPermission();
@@ -2882,6 +2920,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       floodMember != null;
   bool get scopedFloodsActive =>
       ServerConfig.isAlpha && !offlineMode && isConnected &&
+      !_pathApplyFailed &&
+      (_widthConnection == null || _widthSession.current == _desiredPathBytes) &&
       _preferences.includeScopedFloods && !floodDisabled &&
       _floodPermission.request(_preferences, _currentZone)?.name == _apiService.floodScope &&
       _admittedMember == floodMember &&
@@ -2890,6 +2930,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   String? get floodUnavailableReason {
     if (offlineMode) return 'Scoped floods need an online connection.';
     if (!isConnected) return 'Connect to a radio first.';
+    if (_pathApplyFailed) return 'The radio did not confirm Path Bytes. Reconnect to try again.';
     if (_changingFloods) return 'Updating flood permission…';
     if (isTargetedModeRunning) return 'Stop Trace to change scoped floods.';
     if (_isZoneTransferInProgress || _groupHandoffOwnsRecoverySlot ||
@@ -3017,11 +3058,15 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       ServerConfig.isAlpha ? scopedFloodsActive :
       !_apiService.floodDisabled && _preferences.floodTrafficEnabled;
 
-  int get minModeInterval => _apiService.minModeInterval;
-  bool get enforceHopBytes => _apiService.enforceHopBytes;
+  // In Alpha the legacy interval control is used only by Trace.
+  int get minModeInterval => ServerConfig.isAlpha
+      ? AutoPingInterval.fast
+      : _apiService.minModeInterval;
+  bool get enforceHopBytes => _apiService.enforceHopBytes &&
+      (!ServerConfig.isAlpha || _apiService.hasSession);
   int get hopBytes => _hopBytes;
   int get effectiveHopBytes =>
-      enforceHopBytes ? _apiService.apiHopBytes : _hopBytes;
+      !ServerConfig.isAlpha && enforceHopBytes ? _apiService.apiHopBytes : _hopBytes;
   int get traceHopBytes => _traceHopBytes;
   bool get supportsMultiBytePaths => _originalPathHashMode != null;
 
@@ -4786,6 +4831,21 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         passiveOrHybridRunning: _isPassiveOrHybridModeRunning,
         startRepeaterRefresh: _startScopeRepeaterRefreshForRunningMode);
 
+    _apiService.onPathPolicyChanged = () {
+      if (!ServerConfig.isAlpha || _isDisposed || !isConnected ||
+          _userRequestedDisconnect || _isAutoReconnecting ||
+          _isZoneTransferInProgress || _isSwitchingMode || _isConnecting ||
+          _widthConnection == null || offlineMode) {
+        return;
+      }
+      final generation = _apiService.driveGeneration;
+      bool current() => isConnected && !offlineMode &&
+          generation == _apiService.driveGeneration;
+      _pingService?.refreshWardrivingPermission();
+      unawaited(_configurePathHashMode(owns: current).then((_) {
+        if (!_isDisposed && current()) _pingService?.refreshWardrivingPermission();
+      }));
+    };
     _apiService.onRegionalCarpeaters = (keys, error) {
       unawaited(_onRegionalCarpeaters(keys, error));
     };
@@ -6907,7 +6967,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           ? '[CONN] Flood traffic auto-enabled (region permits)'
           : '[CONN] Flood traffic disabled by regional admin');
     }
-    if (_preferences.autoPingInterval < _apiService.minModeInterval) {
+    if (!ServerConfig.isAlpha && _preferences.autoPingInterval < _apiService.minModeInterval) {
       _preferences =
           _preferences.copyWith(autoPingInterval: _apiService.minModeInterval);
       debugLog(
@@ -6950,6 +7010,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       hopBytes: effectiveHopBytes,
       traceHopBytes: _traceHopBytes,
       shouldIgnoreRepeater: (String repeaterId) {
+        if (ServerConfig.isAlpha) {
+          return _preferences.savedCarpeaters.containsKey(repeaterId);
+        }
         final prefs = _preferences;
         if (prefs.ignoreCarpeater && prefs.carpeaterPublicKey != null) {
           return PacketValidator.isCarpeaterIdMatch(
@@ -6988,7 +7051,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _pingService!.getSessionId = () => _apiService.sessionId;
     _pingService!.reserveTag = _apiService.reserveTag;
     _pingService!.finishTag = _apiQueueService.finishTag;
-    _pingService!.getBroadcastCoords = () => !ServerConfig.isAlpha && _preferences.broadcastCoords;
+    if (!ServerConfig.isAlpha) {
+      _pingService!.getBroadcastCoords = () => _preferences.broadcastCoords;
+    }
     _pingService!.getPingCounter = () => _apiService.pingCounter;
     _pingService!.onSessionLimitReached = () async {
       if (!_userRequestedDisconnect &&
@@ -7125,8 +7190,12 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     };
 
     _pingService!.onEchoReceived = (txPing, repeater, isNew) {
-      _recentCoverage.markCovered(
-          txPing.latitude, txPing.longitude, CoverageColor.green);
+      // An echo alone can still be a DEAD result. Alpha waits for the
+      // server's BIDIR confirmation before holding either lane here.
+      if (!ServerConfig.isAlpha) {
+        _recentCoverage.markCovered(
+            txPing.latitude, txPing.longitude, CoverageColor.green);
+      }
       debugLog('[APP] ========== ECHO CALLBACK RECEIVED ==========');
       debugLog(
           '[APP] Real-time echo: ${repeater.repeaterId} (SNR: ${repeater.snr ?? 'null'}, isNew: $isNew)');
@@ -7344,6 +7413,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     };
 
     _pingService!.onDiscoveryWindowComplete = (success) {
+      // An empty result becomes a marker only now, with no new log entry.
+      if (ServerConfig.isAlpha && !success) _notifyMapNow();
       _liveActivityOperation = null;
       _commitLiveActivityCycleStart();
       double? lat;
@@ -7646,8 +7717,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _txTracker!.disableRssiFilter = _preferences.disableRssiFilter;
 
     // Set CARpeater prefix for pass-through (replaces shouldIgnoreRepeater)
-    _txTracker!.carpeaterPrefix =
-        _preferences.ignoreCarpeater ? _preferences.carpeaterPublicKey : null;
+    _txTracker!.carpeaterPrefix = _ownCarpeaterKey;
+    _txTracker!.carpeaterKeys = _ownCarpeaterKeys;
     debugLog(
         '[APP] TxTracker.carpeaterPrefix set to ${_pkPrefix(_txTracker!.carpeaterPrefix)}');
     _txTracker!.isRegionalCarpeater =
@@ -7664,8 +7735,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // Create RX logger (stored for use when enabling Discovery Mode)
     _rxLogger = RxLogger(
       // CARpeater prefix for pass-through (replaces shouldIgnoreRepeater)
-      carpeaterPrefix:
-          _preferences.ignoreCarpeater ? _preferences.carpeaterPublicKey : null,
+      carpeaterPrefix: _ownCarpeaterKey,
       isRegionalCarpeater: (String hopHex) =>
           _regionalCarpeaterFilter.matchesHop(hopHex),
       // Immediate observation callback - fires when packet is first validated
@@ -7911,6 +7981,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       disableRssiFilter: _preferences.disableRssiFilter,
     );
 
+    _rxLogger!.carpeaterKeys = _ownCarpeaterKeys;
+
     // Create unified handler
     _unifiedRxHandler = UnifiedRxHandler(
       txTracker: _txTracker!,
@@ -7945,9 +8017,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         return;
       }
       final packet = _advertCollector.collect(metadata, isCarpeater: (key) {
-        final own = _preferences.carpeaterPublicKey;
-        return (_preferences.ignoreCarpeater &&
-                own != null &&
+        final own = _ownCarpeaterKey;
+        return _ownCarpeaterKeys.contains(key.toUpperCase()) ||
+            (own != null &&
                 PacketValidator.isCarpeaterIdMatch(key, own)) ||
             _regionalCarpeaterFilter.matchesKey(key);
       });
@@ -7976,8 +8048,48 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     debugLog('[APP] Unified RX handler created and listening');
   }
 
-  /// Full disconnect cleanup - called on normal BLE disconnect (user-requested or no remembered device)
-  /// Extracted from the original BLE disconnect listener
+  Future<bool> _configurePreferredWidths(MeshCoreConnection connection,
+      int? mode, bool Function() owns) async {
+    bool current() => owns() && !_isDisposed && !_userRequestedDisconnect &&
+        identical(connection, _meshCoreConnection);
+    if (!current()) return false;
+    final supported = mode != null && mode >= 0 && mode <= 2;
+    if (!identical(connection, _widthConnection)) {
+      _widthConnection = connection;
+      _widthSession.connect(
+          connection.devicePublicKey?.toUpperCase() ?? connection,
+          supported ? mode + 1 : null,
+          recovering: _isAutoReconnecting);
+      _originalPathHashMode = supported ? _widthSession.original! - 1 : null;
+      _hopBytes = supported ? mode + 1 : 1;
+    }
+    final trace = supported ? _preferences.traceBytes : 1;
+    if (_traceHopBytes != trace) _targetRepeaterId = null;
+    _traceHopBytes = trace;
+    _pingService?.traceHopBytes = trace;
+    final desired = _desiredPathBytes;
+    _pathApplyFailed = false;
+    if (supported) {
+      final ok = await _widthSession.apply(
+          desired, (bytes) => connection.applyPathWidth(bytes, current));
+      if (!current() || desired != _desiredPathBytes) return false;
+      if (!ok) {
+        _pathApplyFailed = true;
+        logError('The radio did not confirm Path Bytes. Reconnect to try again.',
+            severity: ErrorSeverity.warning, autoSwitch: false);
+        notifyListeners();
+        return false;
+      }
+      _hopBytes = desired;
+    } else if (enforceHopBytes) {
+      _pendingPathHashWarning =
+          (hopBytes: desired, reason: 'firmware_unsupported');
+    }
+    _pingService?.hopBytes = _hopBytes;
+    notifyListeners();
+    return true;
+  }
+
   /// Configure multi-byte path hash mode on the radio during connection
   /// Reads device's current mode, determines effective mode, and sends command if needed
   Future<bool> _configurePathHashMode({
@@ -7989,6 +8101,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     final deviceInfo = connection?.deviceInfo;
     if (deviceInfo == null) return stillOwns();
     if (!stillOwns()) return false;
+    if (ServerConfig.isAlpha) {
+      return _configurePreferredWidths(connection!, deviceInfo.pathHashMode, stillOwns);
+    }
     final savedTraceHopBytes = _traceHopBytes;
 
     // Capture what the radio is CURRENTLY doing before resetting to firmware
@@ -8075,6 +8190,19 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _restorePathHashMode() async {
     if (_originalPathHashMode == null) return;
 
+    if (ServerConfig.isAlpha) {
+      final connection = _widthConnection;
+      if (connection == null || !identical(connection, _meshCoreConnection)) return;
+      final ok = await _widthSession.restore((bytes) =>
+          connection.applyPathWidth(bytes, () =>
+              identical(connection, _meshCoreConnection) && !_isDisposed));
+      if (!ok) {
+        logError('Could not restore the original Path Bytes. Check the radio setting.',
+            severity: ErrorSeverity.warning);
+      }
+      _widthConnection = null;
+      return;
+    }
     if (_userChangedPathMode) {
       debugLog(
           '[PATH] User manually changed path mode, not restoring on disconnect');
@@ -8135,6 +8263,17 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Set hop bytes (called from settings UI). Each companion device may differ.
   void setHopBytes(int value) {
+    if (ServerConfig.isAlpha) {
+      if ((value != 2 && value != 3) || autoPingEnabled ||
+          (isConnected && (!supportsMultiBytePaths || enforceHopBytes))) {
+        return;
+      }
+      _preferences = _preferences.copyWith(pathBytes: value);
+      _savePreferences();
+      if (isConnected) unawaited(_configurePathHashMode());
+      notifyListeners();
+      return;
+    }
     if (value < 1 || value > 3) return;
     if (value == _hopBytes) return;
 
@@ -8148,6 +8287,18 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Set trace hop bytes (called from settings UI). Valid values: 1, 2, 4.
   void setTraceHopBytes(int value) {
+    if (ServerConfig.isAlpha) {
+      if ((value != 2 && value != 4) || autoPingEnabled ||
+          (isConnected && !supportsMultiBytePaths)) {
+        return;
+      }
+      _preferences = _preferences.copyWith(traceBytes: value);
+      _savePreferences();
+      if (!isConnected) {
+        notifyListeners();
+        return;
+      }
+    }
     if (value != 1 && value != 2 && value != 4) return;
     if (value == _traceHopBytes) return;
     _traceHopBytes = value;
@@ -8385,11 +8536,14 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// A queue write already in progress owns the TX completion gate. Stop
   /// the scheduler first and join that write before replacing its session.
-  Future<bool> _stopAndSettlePings({PingService? service}) async {
+  Future<bool> _stopAndSettlePings(
+      {PingService? service, bool crossingBorder = false}) async {
     final target = service ?? _pingService;
     if (target == null) return true;
     try {
-      await target.forceDisableAutoPing().timeout(const Duration(seconds: 5));
+      await target
+          .forceDisableAutoPing(crossingBorder: crossingBorder)
+          .timeout(const Duration(seconds: 5));
       await target.waitForTxWindow().timeout(const Duration(seconds: 5));
       return true;
     } on TimeoutException {
@@ -9230,6 +9384,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _currentBatteryPercent = null;
       _authType = null;
       _originalPathHashMode = null;
+      _widthConnection = null;
+      _pathApplyFailed = false;
       _userChangedPathMode = false;
       _hopBytes = 1;
       _traceHopBytes = 1;
@@ -9415,7 +9571,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<SessionRecoveryResult> _recoverExpiredLiveSession() {
+  Future<SessionRecoveryResult> _recoverExpiredLiveSession(
+      {CarpeaterReport? report}) {
     final inFlight = _liveSessionRecoveryInFlight;
     switch (resolveSessionRecoveryJoin(
       groupHandoffOwnsSlot: _groupHandoffOwnsRecoverySlot,
@@ -9438,7 +9595,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     final generation = _sessionRecoveryGeneration;
     late final Future<SessionRecoveryResult> recovery;
-    recovery = _recoverExpiredLiveSessionImpl(generation).whenComplete(() {
+    recovery = _recoverExpiredLiveSessionImpl(generation, report).whenComplete(() {
       if (identical(_liveSessionRecoveryInFlight, recovery)) {
         _liveSessionRecoveryInFlight = null;
       }
@@ -9477,7 +9634,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _devicePublicKey == publicKey;
 
   Future<SessionRecoveryResult> _recoverExpiredLiveSessionImpl(
-      int generation) async {
+      int generation, CarpeaterReport? report) async {
     final connection = _meshCoreConnection;
     final publicKey = _devicePublicKey;
     final pingService = _pingService;
@@ -9491,13 +9648,20 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       return SessionRecoveryResult.superseded;
     }
 
+    final member = zoneCode;
+    final owner = _apiService.driveOwner;
+    bool owns() => _ownsSessionRecovery(generation, connection, publicKey) &&
+        (report == null ||
+            (owner != null && _apiService.driveCurrent &&
+             owner == _apiService.driveOwner && member == zoneCode &&
+             member == _admittedMember && !_userRequestedDisconnect));
     pingService.setSessionRecoveryInProgress(true);
     try {
       // A TX already sent carries the old wire tag until its listening window
       // queues it. Do not clean stale tags or install a new session before it
       // reaches the queue.
       await pingService.waitForTxWindow();
-      if (!_ownsSessionRecovery(generation, connection, publicKey)) {
+      if (!owns()) {
         debugWarn('[SESSION] Recovery invalidated while waiting for TX window');
         return SessionRecoveryResult.superseded;
       }
@@ -9512,7 +9676,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         // session and mint again.
         iataCode: (ServerConfig.isAlpha ? zoneCode : _sessionZoneCode) ??
             zoneCode ?? _preferences.iataCode,
-        owns: () => _ownsSessionRecovery(generation, connection, publicKey),
+        owns: owns,
+        report: report,
         tag: '[SESSION]',
         what: 'live session refresh',
       );
@@ -9540,6 +9705,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     required bool Function() owns,
     required String tag,
     required String what,
+    CarpeaterReport? report,
     Position? fix,
   }) async {
     final deviceName = _isAnonymousRenamed
@@ -9568,7 +9734,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     try {
       result = await _apiService.requestAuth(
         reason: 'connect',
-        requestFlood: _requestFlood,
+        changeCarpeaterReport: report,
+        requestFlood: report == null ? _requestFlood : scopedFloodsActive,
         floodScope: _personalScope,
         publicKey: publicKey,
         who: deviceName,
@@ -9743,11 +9910,14 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (!ServerConfig.isAlpha) {
       updated = updated.copyWith(floodTrafficEnabled: !_apiService.floodDisabled);
     }
-    if (updated.autoPingInterval < _apiService.minModeInterval) {
+    if (!ServerConfig.isAlpha && updated.autoPingInterval < _apiService.minModeInterval) {
       updated = updated.copyWith(autoPingInterval: _apiService.minModeInterval);
     }
     _preferences = updated;
-    _pingService?.setAutoPingInterval(updated.autoPingInterval * 1000);
+    // Reapplying the same interval would restart a running Trace timer.
+    if (!ServerConfig.isAlpha) {
+      _pingService?.setAutoPingInterval(updated.autoPingInterval * 1000);
+    }
     if (!await _configurePathHashMode(
       owns: owns,
       preserveTraceHopBytes: true,
@@ -10368,66 +10538,18 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// Advance the idle auto-stop anchor walk by one auto-ping tick.
-  ///
-  /// Mirrors `sg_walk` in the server's stationary_guard.php: a fix within
-  /// [_idleAnchorRadiusMeters] of the anchor leaves the clock running, and only
-  /// [_idleAnchorStreakRequired] CONSECUTIVE fixes beyond it re-anchor and rearm
-  /// (isolated jitter spikes are one or two wild points; real movement is every
-  /// point far). The old rule rearmed on any ping that wasn't skipped, so GPS
-  /// jitter clearing the 25 m send filter kept the 30 minutes topped up
-  /// indefinitely and the stop never fired indoors.
   void _updateIdleAutoStop() {
-    if (!_preferences.autoStopAfterIdle) return;
-
-    final position = _currentPosition;
-    if (position == null) return;
-
-    final anchorLat = _idleAnchorLat;
-    final anchorLon = _idleAnchorLon;
-    if (anchorLat == null || anchorLon == null) {
-      _anchorIdleAutoStop(position);
-      return;
-    }
-
-    final distance = Geolocator.distanceBetween(
-        anchorLat, anchorLon, position.latitude, position.longitude);
-
-    if (distance > _idleAnchorRadiusMeters) {
-      _idleAnchorEscapeStreak++;
-      if (_idleAnchorEscapeStreak >= _idleAnchorStreakRequired) {
-        debugLog(
-            '[AUTO] Idle anchor moved: ${distance.toStringAsFixed(0)}m out, '
-            '$_idleAnchorEscapeStreak consecutive');
-        _anchorIdleAutoStop(position);
-        return;
-      }
-    } else {
-      _idleAnchorEscapeStreak = 0;
-    }
-
-    final reference = _idleAutoStopReference;
-    if (reference != null &&
-        DateTime.now().difference(reference) >= _autoStopIdleTimeout) {
+    if (!autoStopAfterIdle) return;
+    // Background pings can supply a newer fix than the position stream.
+    final position = ServerConfig.isAlpha
+        ? _gpsService.lastPosition ?? _currentPosition
+        : _currentPosition;
+    if (position != null && _idleClock.expired(position, DateTime.now())) {
       _triggerIdleAutoStop();
     }
   }
 
-  /// Re-anchor the idle walk here and restart the idle clock.
-  void _anchorIdleAutoStop(Position position) {
-    _idleAnchorLat = position.latitude;
-    _idleAnchorLon = position.longitude;
-    _idleAnchorEscapeStreak = 0;
-    _idleAutoStopReference = DateTime.now();
-  }
-
-  /// Clear the idle auto-stop clock and its anchor (auto-ping stopped).
-  void _resetIdleAutoStop() {
-    _idleAutoStopReference = null;
-    _idleAnchorLat = null;
-    _idleAnchorLon = null;
-    _idleAnchorEscapeStreak = 0;
-  }
+  void _resetIdleAutoStop() => _idleClock.reset();
 
   /// Auto-stop auto-ping after prolonged idle (no movement)
   void _triggerIdleAutoStop() {
@@ -10436,8 +10558,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // each GPS fix rather than fired by a timer, and pinging really is stopping
     // at this instant, so the alert is not describing anything stale.
     _playDisconnectAlert(DateTime.now());
-    final elapsed = _idleAutoStopReference != null
-        ? DateTime.now().difference(_idleAutoStopReference!).inMinutes
+    final elapsed = _idleClock.since != null
+        ? DateTime.now().difference(_idleClock.since!).inMinutes
         : 30;
     debugLog('[AUTO] Auto-stop triggered: idle for $elapsed minutes');
     logError('Auto-ping stopped: no movement for 30 minutes',
@@ -10863,6 +10985,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         // the session made must not fall outside the session's own boundary.
         final sessionStartedAt = DateTime.now();
         final started = await _pingService!.enableAutoPing(
+          restore: ServerConfig.isAlpha && restore,
           passiveMode: isPassive,
           hybridMode: isHybrid,
           targetedMode: isTargeted,
@@ -10892,7 +11015,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         _advertCollector.reset();
         _rxLogger?.startWardriving();
         _autoPingEnabled = true;
-        _idleAutoStopReference = DateTime.now();
+        // Crossing a border is not evidence of movement. Keep the original
+        // stationary clock until three distinct fixes leave the anchor.
+        if (!ServerConfig.isAlpha || !restore || _idleClock.since == null) {
+          _idleClock.since = ServerConfig.isAlpha ? sessionStartedAt : DateTime.now();
+        }
         _startLiveActivitySession(startedAt: sessionStartedAt);
         if (isPassive || isHybrid) {
           _startScopeRepeaterRefreshForRunningMode();
@@ -11015,14 +11142,13 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _notifyMapNow();
   }
 
-  /// Withdraw a discovery log entry whose request never went on the air
-  /// (the write failed after the entry was published).
+  /// Withdraw a Discovery entry whose write or listening window was interrupted.
   void _removeDiscLogEntry(DiscLogEntry entry) {
     final before = _discLogEntries.length;
     _discLogEntries.removeWhere((e) => identical(e, entry));
     if (_discLogEntries.length == before) return;
     _siriObservationRevision++;
-    debugLog('[APP] Discovery log entry withdrawn: request was not sent');
+    debugLog('[APP] Incomplete Discovery log entry withdrawn');
     _notifyMapNow();
   }
 
@@ -11276,6 +11402,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       // Smart Pinging has no server to ask in Offline Mode.
       _syncRecentCoverage();
 
+      if (ServerConfig.isAlpha) await _configurePathHashMode();
       debugLog('[APP] Successfully switched to offline mode');
       return (success: true, error: null);
     } catch (e) {
@@ -12623,7 +12750,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _syncCarpeaterFilter();
 
     // A full key set by hand or from the picker answers the re-entry prompt.
-    if (_preferences.carpeaterPublicKey != null && _carpeaterReentryPending) {
+    if ((_ownCarpeaterKeys.isNotEmpty || _preferences.carpeaterPublicKey != null) &&
+        _carpeaterReentryPending) {
       unawaited(dismissCarpeaterReentry());
     }
 
@@ -12685,12 +12813,16 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   void _syncCarpeaterFilter() {
     final own = _ownCarpeaterKey;
     _apiService.carpeaterKey = own;
-    _regionalCarpeaterFilter =
-        RegionalCarpeaterFilter(keys: _regionalCarpeaters, ownKey: own);
+    final keys = _ownCarpeaterKeys;
+    _apiService.carpeaterKeys = keys.toList(growable: false);
+    _regionalCarpeaterFilter = RegionalCarpeaterFilter(
+        keys: _regionalCarpeaters, ownKey: own, ownKeys: keys);
     debugLog(
         '[APP] CARpeater filter: own=${_pkPrefix(own)}, regional=${_regionalCarpeaters.length}, dropped=${_regionalCarpeaterFilter.dropSet.length}');
     if (_txTracker != null) _txTracker!.carpeaterPrefix = own;
     if (_rxLogger != null) _rxLogger!.carpeaterPrefix = own;
+    _txTracker?.carpeaterKeys = keys;
+    _rxLogger?.carpeaterKeys = keys;
   }
 
   /// Push the effective Smart Pinging settings into the lookup. Active only
@@ -13425,6 +13557,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// tag and coords travel only via the API.
   int _privacyRevision = 0;
   Future<void> setBroadcastCoords(bool enabled) async {
+    if (ServerConfig.isAlpha) return;
     if (_preferences.broadcastCoords != enabled) _privacyRevision++;
     _preferences = _preferences.copyWith(broadcastCoords: enabled);
     await _savePreferences();
@@ -14384,8 +14517,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _cooldownTimer.stop();
     if (_autoPingEnabled) {
       _autoPingEnabled = false;
-      _resetIdleAutoStop();
-      await _stopAndSettlePings();
+      if (!ServerConfig.isAlpha) _resetIdleAutoStop();
+      await _stopAndSettlePings(crossingBorder: ServerConfig.isAlpha);
       // This disables the mode without going through the normal stop
       // (_finishAutoPingStop), so the periodic scope-discovery repeater
       // refresh timer needs its own stop here too.
@@ -14641,8 +14774,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _cooldownTimer.stop();
       if (_autoPingEnabled) {
         _autoPingEnabled = false;
-        _resetIdleAutoStop();
-        await _stopAndSettlePings();
+        if (!ServerConfig.isAlpha) _resetIdleAutoStop();
+        await _stopAndSettlePings(crossingBorder: ServerConfig.isAlpha);
         if (!owns()) return;
         debugLog('[ZONE] Auto-ping paused for zone transfer');
       }
@@ -14912,7 +15045,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
             ? '[ZONE] Flood traffic auto-enabled (new zone permits)'
             : '[ZONE] Flood traffic disabled by new zone admin');
       }
-      if (_preferences.autoPingInterval < _apiService.minModeInterval) {
+      if (!ServerConfig.isAlpha && _preferences.autoPingInterval < _apiService.minModeInterval) {
         _preferences = _preferences.copyWith(
             autoPingInterval: _apiService.minModeInterval);
         debugLog(
@@ -14922,7 +15055,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _syncRecentCoverage();
 
       // 16. Reconfigure path hash mode if new zone requires different hop bytes
-      await _configurePathHashMode();
+      await _configurePathHashMode(owns: owns);
       if (!owns()) return;
       if (ServerConfig.isAlpha) {
         await _applyGrantedFloodScope(_meshCoreConnection!, owns);
@@ -16001,6 +16134,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
       _onboardingGuideProgress = OnboardingGuideProgress.fromStored(
           box.get(_onboardingGuideVersionKey));
+      _driveNoticeDue = ServerConfig.isAlpha && json is Map &&
+          !_onboardingGuideProgress.isDue && box.get(_driveNoticeKey) != true;
       _mapViewState = MapViewState.fromStored(box.get(_mapViewStateKey));
       debugLog('[MAP] Loaded map view: $_mapViewState');
       if (json is Map) {
@@ -16116,6 +16251,20 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  static const _driveNoticeKey = 'wardriving16Explained';
+  bool _driveNoticeDue = false;
+  bool get driveNoticeDue => _driveNoticeDue;
+
+  Future<void> dismissDriveNotice() async {
+    _driveNoticeDue = false;
+    try {
+      final box = await _openBoxSafely(_preferencesBoxName);
+      await box?.put(_driveNoticeKey, true);
+    } catch (e) {
+      debugError('[APP] Failed to save wardriving notice: $e');
+    }
+  }
+
   Future<bool> completeOnboardingGuide() async {
     final box = await _openBoxSafely(_preferencesBoxName);
     if (box == null) return false;
@@ -16125,6 +16274,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         OnboardingGuideProgress.currentVersion,
       );
       _onboardingGuideProgress = _onboardingGuideProgress.completed();
+      if (ServerConfig.isAlpha) await dismissDriveNotice();
       debugLog('[APP] Onboarding guide completed');
       notifyListeners();
       return true;

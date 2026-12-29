@@ -2,6 +2,7 @@ import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../models/log_entry.dart' show DiscoveredNodeEntry;
 import '../models/noise_floor_session.dart';
 import '../providers/app_state_provider.dart';
 import '../utils/ping_colors.dart';
@@ -610,12 +611,15 @@ class InteractiveNoiseFloorChartState
 
   /// Build a table row for a repeater (matching TX log style)
   Widget _buildRepeaterRow(BuildContext context, MarkerRepeaterInfo repeater) {
+    // Only Discovery history rows carry the full responder key.
+    final displayId = DiscoveredNodeEntry.displayId(
+        repeater.repeaterId, repeater.pubkeyHex);
     final snrColor = PingColors.snrColor(repeater.snr);
     final rssiColor = PingColors.rssiColor(repeater.rssi);
 
     return InkWell(
       onTap: () => RepeaterIdChip.showRepeaterPopup(
-          context, repeater.repeaterId,
+          context, displayId,
           fullHexId: repeater.pubkeyHex),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -623,7 +627,7 @@ class InteractiveNoiseFloorChartState
           children: [
             // Node ID
             RepeaterIdChip(
-                repeaterId: repeater.repeaterId, fontSize: 11, width: 50),
+                repeaterId: displayId, fontSize: 11, width: 50),
             // SNR chip
             Expanded(
               child: Center(

@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:mesh_mapper/models/api_queue_item.dart';
 import 'package:mesh_mapper/models/user_preferences.dart';
 import 'package:mesh_mapper/services/custom_api_service.dart';
 import 'package:mesh_mapper/services/server_config.dart';
@@ -35,6 +36,56 @@ void main() {
       ..iataGetter = (() => 'YOW');
     addTearDown(svc.dispose);
     return (svc: svc, sent: sent.future);
+  }
+
+  for (final source in ['online', 'offline']) {
+    test('a completed empty Discovery keeps its subtype ($source)', () async {
+      final drop = ApiQueueItem.fromDiscDrop(
+        latitude: 45,
+        longitude: -75,
+        timestamp: 1757400000,
+        externalAntenna: false,
+        autoMode: 'passive',
+      );
+      final row = source == 'offline' ? drop.recordingRow()! : drop.toApiJson();
+      expect(row['type'], 'DISC');
+      expect(row['repeater_id'], 'None');
+      expect(row['timestamp'], 1757400000);
+      expect(row, isNot(contains('public_key')));
+      final endpoint = build();
+      var sent = false;
+      endpoint.sent.then((_) => sent = true);
+      endpoint.svc.forwardPings([row], source: source);
+      if (ServerConfig.isAlpha) {
+        await Future<void>.delayed(Duration.zero);
+        expect(sent, isFalse);
+      } else {
+        final items = await endpoint.sent.timeout(const Duration(seconds: 5));
+        expect(items.single['type'], 'DISC');
+        expect(items.single['repeater_id'], 'None');
+        expect(items.single, isNot(contains('auto_mode')));
+      }
+    });
+  }
+
+  if (ServerConfig.isAlpha) {
+    test('Alpha cannot forward a mixed drive even with Live preferences', () async {
+      ServerConfig.useLive();
+      expect(ServerConfig.isDev, isTrue);
+      final endpoint = build();
+      var sent = false;
+      endpoint.sent.then((_) => sent = true);
+      for (final source in ['online', 'offline']) {
+        endpoint.svc.forwardPings([
+          for (final type in ['TX', 'RX', 'DISC', 'SCOPES', 'DEFER', 'TRACE'])
+            {'type': type, 'lat': 45, 'lon': -75},
+        ], source: source);
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, isFalse);
+    });
+    // The remaining tests exercise the Live-only forwarding contract.
+    return;
   }
 
   for (final (label, sharingPreference, sharesContact) in [

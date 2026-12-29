@@ -10,6 +10,7 @@ import 'package:mesh_mapper/services/device_model_service.dart';
 import 'package:mesh_mapper/services/server_config.dart';
 
 import 'device_model_service_catalog_test.dart' show catalogJson;
+import 'server_revision_fixture.dart';
 
 class _DelayedStorage implements DeviceCatalogStorage {
   final blocked = Completer<void>(), resume = Completer<void>();
@@ -26,7 +27,7 @@ class _DelayedStorage implements DeviceCatalogStorage {
 
   @override
   Future<bool> setString(String key, String value) async {
-    if (key == 'device_catalog_slot_a_v1') {
+    if (key == ServerConfig.scoped('device_catalog_slot_a_v1') && !blocked.isCompleted) {
       blocked.complete();
       await resume.future;
     }
@@ -42,24 +43,37 @@ void main() {
     ServerConfig.resetForTest();
     final storage = _DelayedStorage();
     const devPointer = 'device_catalog_active_slot_v1@dev.meshmapper.net';
-    storage.values[devPointer] = 'a';
-    storage.values['device_catalog_slot_a_v1@dev.meshmapper.net'] =
-        DeviceCatalog.fromJson(catalogJson(1)).toJsonString();
+    const otherSuffix = ServerConfig.isAlpha ? '' : '@dev.meshmapper.net';
+    const otherPointer = 'device_catalog_active_slot_v1$otherSuffix';
+    const otherSlot = 'device_catalog_slot_a_v1$otherSuffix';
+    storage.values[otherPointer] = 'a';
+    final other = DeviceCatalog.fromJson(catalogJson(1)).toJsonString();
+    storage.values[otherSlot] = other;
     final service = DeviceModelService(
         loadStorage: () async => storage,
         fetchCatalog: () async =>
             DeviceCatalog.fromJson(catalogJson(ServerConfig.isDev ? 3 : 2)));
     await service.initialize();
-    final live = service.refreshFuture;
+    final pending = service.refreshFuture;
     await storage.blocked.future;
-    ServerConfig.useDev();
-    await service.reloadForServer();
-    await service.refreshFuture;
-    expect(service.catalog?.revision, 3);
-    expect(storage.values[devPointer], 'b');
-    storage.resume.complete();
-    await live;
-    expect(storage.values[devPointer], 'b');
+    if (ServerConfig.isAlpha) {
+      ServerConfig.useLive();
+      expect(ServerConfig.isDev, isTrue);
+      storage.resume.complete();
+      await pending;
+      expect(storage.values[otherSlot], other);
+      expect(storage.values[otherPointer], 'a');
+      expect(storage.values[devPointer], 'a');
+    } else {
+      ServerConfig.useDev();
+      await service.reloadForServer();
+      await service.refreshFuture;
+      expect(service.catalog?.revision, 3);
+      expect(storage.values[devPointer], 'b');
+      storage.resume.complete();
+      await pending;
+      expect(storage.values[devPointer], 'b');
+    }
     expect(service.catalog?.revision, 3);
     ServerConfig.resetForTest();
   });
@@ -77,7 +91,7 @@ void main() {
           final key =
               status ? jsonDecode(r.body)['key'] : r.headers['X-API-Key'];
           requests.add(r.url.host);
-          expect(key, dev ? 'mock-dev' : 'mock-live');
+          expect(key, dev || ServerConfig.isAlpha ? 'mock-dev' : 'mock-live');
           if (requests.length == 1) {
             started.complete();
             await resume.future;
@@ -92,11 +106,7 @@ void main() {
             : api.fetchRepeaters('SEA');
         await started.future;
         api.resetForServerChange();
-        if (dev) {
-          ServerConfig.useLive();
-        } else {
-          ServerConfig.useDev();
-        }
+        invalidateServerRevision();
         resume.complete();
         try {
           await response;

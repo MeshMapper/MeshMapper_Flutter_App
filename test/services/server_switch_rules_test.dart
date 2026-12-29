@@ -2,6 +2,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/services/server_switch_rules.dart';
 
+import 'server_revision_fixture.dart';
+
 String? _reason({
   bool radioConnected = false,
   bool connecting = false,
@@ -46,17 +48,13 @@ void main() {
         if (dev) ServerConfig.useDev();
         final guard = ServerOperationGuard();
         expect(guard.beginUpload(), isTrue);
-        void switchHost() {
-          if (ServerConfig.isDev) {
-            ServerConfig.useLive();
-          } else {
-            ServerConfig.useDev();
-          }
+        if (ServerConfig.isAlpha) {
+          ServerConfig.useLive();
+          expect(guard.uploadCurrent, isTrue);
         }
-
-        switchHost();
+        invalidateServerRevision();
         expect(guard.uploadCurrent, isFalse);
-        switchHost();
+        invalidateServerRevision();
         expect(guard.uploadCurrent, isFalse);
         guard.finishUpload();
         expect(guard.beginUpload(), isTrue);
@@ -110,10 +108,12 @@ void main() {
   group('a refused key', () {
     tearDown(ServerConfig.resetForTest);
 
-    test('in the browser on Live keeps the wording it always had', () {
+    test('in the browser uses the default server for the build', () {
       ServerConfig.resetForTest();
       expect(badKeyMessage(browser: true),
-          'Invalid API key. Please check configuration.');
+          ServerConfig.isAlpha
+              ? 'This key is not valid on dev.meshmapper.net.'
+              : 'Invalid API key. Please check configuration.');
     });
 
     test('in the browser on the dev server names that server', () {

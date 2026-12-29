@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import '../utils/coverage_summary.dart';
 import '../utils/debug_logger_io.dart';
 import '../utils/mvt_cells.dart';
+import 'server_config.dart';
 
 /// Smart Pinging's answer for one fix.
 enum RecentCoverage {
@@ -313,7 +314,7 @@ class RecentCoverageService {
           // and taking those cells as covered would stop auto pings across
           // the region. Leave the tile unloaded so the lookup stays unknown
           // and the ping goes out. The retry hold above already applies.
-          if (cells.any((c) => c.st > 2)) {
+          if (cells.any((c) => c.st > 2 || (ServerConfig.isAlpha && c.st < 1))) {
             debugWarn(
                 '[COVERAGE] Recent tile $key came back unfiltered (a cell that is not green or cyan), ignoring it');
             continue;

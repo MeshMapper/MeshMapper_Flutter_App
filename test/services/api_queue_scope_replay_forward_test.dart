@@ -7,6 +7,7 @@ import 'package:mesh_mapper/models/user_preferences.dart';
 import 'package:mesh_mapper/services/api_queue_service.dart';
 import 'package:mesh_mapper/services/api_service.dart';
 import 'package:mesh_mapper/services/custom_api_service.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 
 /// The queue builds a batch with SCOPES while scope discovery is offered.
 /// If a live auth withdraws it while the first POST is failing on a dead
@@ -92,8 +93,12 @@ void main() {
 
     expect(posted.first.map((e) => e['type']).toSet(), {'DISC', 'SCOPES'});
     expect(posted.last.map((e) => e['type']), ['DISC']);
-    expect(forwarded, hasLength(1));
-    expect(forwarded.single.map((e) => e['type']), ['DISC']);
+    if (ServerConfig.isAlpha) {
+      expect(forwarded, isEmpty);
+    } else {
+      expect(forwarded, hasLength(1));
+      expect(forwarded.single.map((e) => e['type']), ['DISC']);
+    }
     expect(queue.queueSize, 0);
     // Only what the replay actually sent counts as uploaded.
     expect(uploaded, hasLength(1));
@@ -150,12 +155,16 @@ void main() {
 
     expect(posted.single.single['wire_tag'], 'Kp3x');
     expect(posted.single.single['ping_counter'], 7);
-    expect(forwarded, hasLength(1));
-    final row = forwarded.single.single as Map;
-    expect(row['type'], 'TX');
-    expect(row['timestamp'], 1757400000);
-    expect(row.containsKey('wire_tag'), isFalse);
-    expect(row.containsKey('ping_counter'), isFalse);
+    if (ServerConfig.isAlpha) {
+      expect(forwarded, isEmpty);
+    } else {
+      expect(forwarded, hasLength(1));
+      final row = forwarded.single.single as Map;
+      expect(row['type'], 'TX');
+      expect(row['timestamp'], 1757400000);
+      expect(row.containsKey('wire_tag'), isFalse);
+      expect(row.containsKey('ping_counter'), isFalse);
+    }
     expect(queue.queueSize, 0);
     api.dispose();
   });

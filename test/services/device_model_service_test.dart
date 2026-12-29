@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/models/device_catalog.dart';
 import 'package:mesh_mapper/models/device_model.dart';
 import 'package:mesh_mapper/services/device_model_service.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 
 import 'device_catalog_storage_races_test.dart' show DurableStorage;
 import 'device_model_service_catalog_test.dart' show catalogJson;
@@ -34,8 +35,8 @@ class BrokenStorage implements DeviceCatalogStorage {
 }
 
 Map<String, String> committedSlotA() => {
-      'device_catalog_active_slot_v1': 'a',
-      'device_catalog_slot_a_v1':
+      ServerConfig.scoped('device_catalog_active_slot_v1'): 'a',
+      ServerConfig.scoped('device_catalog_slot_a_v1'):
           DeviceCatalog.fromJson(catalogJson(1)).toJsonString(),
     };
 
@@ -278,7 +279,7 @@ void main() {
         () async {
       final storage = DurableStorage(committedSlotA());
       storage.beforeCommit = (key, _) async {
-        if (key != 'device_catalog_slot_b_v1') return true;
+        if (key != ServerConfig.scoped('device_catalog_slot_b_v1')) return true;
         if (failure == 'throw') throw StateError('disk unavailable');
         return false;
       };
@@ -291,8 +292,8 @@ void main() {
       await service.refreshFuture;
 
       expect(service.catalog?.revision, 2);
-      expect(storage.durable['device_catalog_active_slot_v1'], 'a');
-      expect(storage.durable.containsKey('device_catalog_slot_b_v1'), isFalse);
+      expect(storage.durable[ServerConfig.scoped('device_catalog_active_slot_v1')], 'a');
+      expect(storage.durable.containsKey(ServerConfig.scoped('device_catalog_slot_b_v1')), isFalse);
 
       final restarted = DeviceModelService(
           loadStorage: () async => DurableStorage(storage.durable),
@@ -306,7 +307,7 @@ void main() {
   test('a refused pointer write leaves the committed cache intact', () async {
     final storage = DurableStorage(committedSlotA());
     storage.beforeCommit =
-        (key, _) async => key != 'device_catalog_active_slot_v1';
+        (key, _) async => key != ServerConfig.scoped('device_catalog_active_slot_v1');
     final service = DeviceModelService(
       loadStorage: () async => storage,
       fetchCatalog: () async => DeviceCatalog.fromJson(catalogJson(2)),
@@ -316,7 +317,7 @@ void main() {
     await service.refreshFuture;
 
     expect(service.catalog?.revision, 2);
-    expect(storage.durable['device_catalog_active_slot_v1'], 'a');
+    expect(storage.durable[ServerConfig.scoped('device_catalog_active_slot_v1')], 'a');
 
     final restarted = DeviceModelService(
         loadStorage: () async => DurableStorage(storage.durable),

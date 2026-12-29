@@ -28,6 +28,12 @@ class TxTracker {
   /// CARpeater prefix — when set, multi-hop packets with this firstHop are stripped
   /// to report the underlying repeater with null SNR/RSSI
   String? carpeaterPrefix;
+  Iterable<String> carpeaterKeys = const [];
+
+  bool _personalHop(String hop) =>
+      (carpeaterPrefix != null &&
+          PacketValidator.isCarpeaterIdMatch(hop, carpeaterPrefix!)) ||
+      carpeaterKeys.any((key) => PacketValidator.isCarpeaterIdMatch(hop, key));
 
   /// Callback fired when a direct echo is received (for real-time UI updates)
   /// Parameters: (repeaterId, snr, rssi, isNew) - isNew is true for first time seeing this repeater
@@ -113,8 +119,7 @@ class TxTracker {
       double? reportedSnr = metadata.snr;
       int? reportedRssi = metadata.rssi;
 
-      if (carpeaterPrefix != null &&
-          PacketValidator.isCarpeaterIdMatch(pathHex, carpeaterPrefix!)) {
+      if (_personalHop(pathHex)) {
         if (metadata.pathHashCount < 2) {
           debugLog('[TX LOG] CARpeater pass-through: single-hop, dropping');
           return TxEchoResult.notEcho;
@@ -124,6 +129,10 @@ class TxTracker {
         debugLog(
             '[TX LOG] CARpeater pass-through: stripped $pathHex, reporting underlying repeater $underlyingHex');
         pathHex = underlyingHex;
+        // A second saved car cannot be credited as a fixed repeater.
+        if (carpeaterKeys.isNotEmpty && _personalHop(underlyingHex)) {
+          return TxEchoResult.notEcho;
+        }
         carpeaterStripped = true;
         reportedSnr = null;
         reportedRssi = null;
@@ -136,6 +145,9 @@ class TxTracker {
       List<String> displayHops = const [];
       if (isMultiHop) {
         pathHex = metadata.lastHopHex!;
+        if (carpeaterKeys.isNotEmpty && _personalHop(pathHex)) {
+          return TxEchoResult.notEcho;
+        }
         displayHops = [
           for (var i = 0; i < metadata.pathHashCount; i++)
             metadata.getHopHex(i)!,

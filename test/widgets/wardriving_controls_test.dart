@@ -298,7 +298,7 @@ void main() {
             value: drive,
             child: MaterialApp(
                 home: Scaffold(body: WardrivingPanel(compact: compact)))));
-        expect(find.text('Auto Skip · Recently mapped'), findsOneWidget);
+        expect(find.text('Recently mapped · Still listening'), findsOneWidget);
         expect(find.text(compact ? 'Stop' : 'Stop Wardriving'), findsOneWidget);
       }
     });

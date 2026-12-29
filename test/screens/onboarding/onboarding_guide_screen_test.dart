@@ -281,13 +281,15 @@ void main() {
 
     await goToPage(tester, 8);
     expect(
-      find.textContaining(alpha ? 'Your region may set them' : 'Regional administrators may require Smart Pinging'),
+      find.textContaining(alpha ? 'last 7 days' : 'Regional administrators may require Smart Pinging'),
       findsOneWidget,
     );
 
     await goToPage(tester, 5);
     expect(
-      find.textContaining('Coverage involving an unreported CARpeater'),
+      find.textContaining(alpha
+          ? 'All saved radios are filtered online and offline'
+          : 'Coverage involving an unreported CARpeater'),
       findsOneWidget,
     );
 
@@ -481,18 +483,18 @@ void main() {
     );
   });
 
-  testWidgets('page 8 states the regional Smart Pinging requirement once',
+  testWidgets('page 8 explains the current skip policy once',
       (tester) async {
     await tester.pumpWidget(host());
     await goToPage(tester, 8);
 
     expect(
-      find.textContaining(alpha ? 'Your region may set them' : 'Regional administrators may require Smart Pinging'),
+      find.textContaining(alpha ? 'last 7 days' : 'Regional administrators may require Smart Pinging'),
       findsOneWidget,
     );
     expect(
       find.textContaining(
-        RegExp(alpha ? 'your region' : 'regional administrator', caseSensitive: false),
+        RegExp(alpha ? 'your map grid' : 'regional administrator', caseSensitive: false),
       ),
       findsOneWidget,
     );
@@ -517,18 +519,22 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(configureButton);
     await tester.pumpAndSettle();
-    expect(find.text('My CARpeater'), findsOneWidget);
+    expect(find.text(alpha ? 'Add CARpeater' : 'My CARpeater'), findsOneWidget);
 
     const publicKey =
         'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
-    await tester.enterText(find.byType(TextField), publicKey);
+    await tester.enterText(find.byType(TextField).first, publicKey);
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
 
-    expect(find.text('My CARpeater'), findsNothing);
+    expect(find.text(alpha ? 'Add CARpeater' : 'My CARpeater'), findsNothing);
     expect(find.text('Page 5 of 12'), findsOneWidget);
-    expect(appState.preferences.carpeaterPublicKey, publicKey);
-    expect(appState.preferences.ignoreCarpeater, isTrue);
+    if (alpha) {
+      expect(appState.preferences.savedCarpeaters, {publicKey: ''});
+    } else {
+      expect(appState.preferences.carpeaterPublicKey, publicKey);
+      expect(appState.preferences.ignoreCarpeater, isTrue);
+    }
   });
 
   testWidgets('page 5 presents CARpeater outcomes as compact rows',
@@ -879,6 +885,14 @@ class _CarpeaterAppState extends ChangeNotifier implements AppStateProvider {
 
   @override
   List<Repeater> get repeaters => const [];
+
+  @override
+  bool saveCarpeater(String raw, String name) {
+    final next = preferences.withCarpeater(raw, name);
+    if (next == null) return false;
+    updatePreferences(next);
+    return true;
+  }
 
   @override
   void updatePreferences(UserPreferences preferences) {

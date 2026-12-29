@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -46,7 +47,8 @@ void main() {
         final result = await api.fetchRepeaters(host);
         expect(seen!.method, 'GET');
         expect(seen!.headers['X-API-Key'], ApiService.apiKey);
-        expect(seen!.url.host, '${host.toLowerCase()}.meshmapper.net');
+        expect(seen!.url.host,
+            '${host.toLowerCase()}.${ServerConfig.isAlpha ? 'dev.' : ''}meshmapper.net');
         expect(seen!.url.path, '/get_repeaters.php');
         expect(seen!.url.queryParameters, preset ?? <String, String>{});
         expect(result.map((r) => r.name), ['Enabled']);

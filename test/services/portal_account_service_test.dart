@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mesh_mapper/services/portal_account_service.dart';
 import 'package:mesh_mapper/services/portal_token_store.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/utils/debug_logger_io.dart';
 
 void main() {
@@ -58,11 +59,12 @@ void main() {
       });
 
   group('authorize URL', () {
+    const host = ServerConfig.isAlpha ? 'portal.dev.meshmapper.net' : 'portal.meshmapper.net';
     test('carries the locked PKCE and redirect parameters', () {
       final uri = PortalApi.authorizeUrl(
           codeChallenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
           state: 'st4te');
-      expect(uri.host, 'portal.meshmapper.net');
+      expect(uri.host, host);
       expect(uri.path, '/portal.php');
       expect(uri.queryParameters['app_authorize'], '1');
       expect(uri.queryParameters['code_challenge_method'], 'S256');
@@ -75,7 +77,7 @@ void main() {
 
     test('action() builds the machine-lane route', () {
       expect(PortalApi.action('nonce').toString(),
-          'https://portal.meshmapper.net/portal_app_api.php?action=nonce');
+          'https://$host/portal_app_api.php?action=nonce');
     });
   });
 

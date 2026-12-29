@@ -1,3 +1,6 @@
+import 'package:flutter/foundation.dart' show mapEquals;
+
+import '../services/server_config.dart';
 import '../utils/reporting_watts.dart';
 import '../utils/gps_marker_colors.dart';
 import '../utils/public_key.dart';
@@ -27,6 +30,49 @@ class UserPreferences {
   /// Full public key (upper-case 64 hex) of the user's own CARpeater, or
   /// null. Shared with the server on auth while [ignoreCarpeater] is on.
   final String? carpeaterPublicKey;
+
+  /// Personal CARpeaters keyed by full public key. Names never leave the phone.
+  final Map<String, String> savedCarpeaters;
+  static const maxSavedCarpeaters = 16;
+
+  /// An old disabled key is available for explicit restoration only.
+  String? get dormantCarpeater => !ignoreCarpeater &&
+          !savedCarpeaters.containsKey(carpeaterPublicKey)
+      ? carpeaterPublicKey
+      : null;
+
+  UserPreferences? withCarpeater(String raw, String name) {
+    final key = normalizePublicKey(raw);
+    if (key == null || savedCarpeaters.containsKey(key) ||
+        savedCarpeaters.length >= maxSavedCarpeaters) {
+      return null;
+    }
+    return copyWith(
+      savedCarpeaters: {...savedCarpeaters, key: name.trim()},
+      clearCarpeaterPublicKey: key == carpeaterPublicKey,
+    );
+  }
+
+  final int pathBytes;
+  final int traceBytes;
+
+  static Map<String, String> _readCars(Map<String, dynamic> json) {
+    final cars = <String, String>{};
+    final raw = json['savedCarpeaters'];
+    if (raw is Map) {
+      for (final entry in raw.entries) {
+        if (entry.key is! String || entry.value is! String) continue;
+        final key = normalizePublicKey(entry.key as String);
+        if (key != null) cars[key] = (entry.value as String).trim();
+        if (cars.length == maxSavedCarpeaters) break;
+      }
+    } else if (!json.containsKey('savedCarpeaters') &&
+        json['ignoreCarpeater'] == true && json['carpeaterPublicKey'] is String) {
+      final key = normalizePublicKey(json['carpeaterPublicKey'] as String);
+      if (key != null) cars[key] = '';
+    }
+    return Map.unmodifiable(cars);
+  }
 
   /// Power was auto-set based on device model (not manually selected)
   final bool autoPowerSet;
@@ -215,6 +261,9 @@ class UserPreferences {
     this.autoPingInterval = 30,
     this.ignoreCarpeater = false,
     this.carpeaterPublicKey,
+    this.savedCarpeaters = const {},
+    this.pathBytes = 3,
+    this.traceBytes = 4,
     this.autoPowerSet = false,
     this.powerLevelSet = false,
     this.offlineMode = false,
@@ -287,6 +336,9 @@ class UserPreferences {
       ignoreCarpeater: read<bool>('ignoreCarpeater') ?? false,
       carpeaterPublicKey:
           normalizePublicKey(read<String>('carpeaterPublicKey')),
+      savedCarpeaters: ServerConfig.isAlpha ? _readCars(json) : const {},
+      pathBytes: read<int>('pathBytes') == 2 ? 2 : 3,
+      traceBytes: read<int>('traceBytes') == 2 ? 2 : 4,
       autoPowerSet: read<bool>('autoPowerSet') ?? false,
       powerLevelSet: read<bool>('powerLevelSet') ?? false,
       offlineMode: false, // Never persist - always off by default
@@ -319,7 +371,7 @@ class UserPreferences {
       mapRotationLocked: read<bool>('mapRotationLocked') ?? false,
       disableRssiFilter: read<bool>('disableRssiFilter') ?? false,
       anonymousMode: read<bool>('anonymousMode') ?? false,
-      broadcastCoords: read<bool>('broadcastCoords') ?? false,
+      broadcastCoords: !ServerConfig.isAlpha && (read<bool>('broadcastCoords') ?? false),
       discDropEnabled: read<bool>('discDropEnabled') ?? false,
       floodTrafficEnabled: read<bool>('floodTrafficEnabled') ?? false,
       includeScopedFloods: read<bool>('includeScopedFloods') ?? false,
@@ -413,6 +465,9 @@ class UserPreferences {
       'autoPingInterval': autoPingInterval,
       'ignoreCarpeater': ignoreCarpeater,
       'carpeaterPublicKey': carpeaterPublicKey,
+      if (ServerConfig.isAlpha) 'savedCarpeaters': savedCarpeaters,
+      'pathBytes': pathBytes,
+      'traceBytes': traceBytes,
       'autoPowerSet': autoPowerSet,
       'powerLevelSet': powerLevelSet,
       // offlineMode intentionally not persisted - always off on app start
@@ -436,7 +491,7 @@ class UserPreferences {
       'mapRotationLocked': mapRotationLocked,
       'disableRssiFilter': disableRssiFilter,
       'anonymousMode': anonymousMode,
-      'broadcastCoords': broadcastCoords,
+      if (!ServerConfig.isAlpha) 'broadcastCoords': broadcastCoords,
       'discDropEnabled': discDropEnabled,
       'floodTrafficEnabled': floodTrafficEnabled,
       'includeScopedFloods': includeScopedFloods,
@@ -477,6 +532,9 @@ class UserPreferences {
     bool? ignoreCarpeater,
     String? carpeaterPublicKey,
     bool clearCarpeaterPublicKey = false,
+    Map<String, String>? savedCarpeaters,
+    int? pathBytes,
+    int? traceBytes,
     bool? autoPowerSet,
     bool? powerLevelSet,
     bool? offlineMode,
@@ -539,6 +597,11 @@ class UserPreferences {
       carpeaterPublicKey: clearCarpeaterPublicKey
           ? null
           : (carpeaterPublicKey ?? this.carpeaterPublicKey),
+      savedCarpeaters: savedCarpeaters == null
+          ? this.savedCarpeaters
+          : Map.unmodifiable(savedCarpeaters),
+      pathBytes: pathBytes ?? this.pathBytes,
+      traceBytes: traceBytes ?? this.traceBytes,
       autoPowerSet: autoPowerSet ?? this.autoPowerSet,
       powerLevelSet: powerLevelSet ?? this.powerLevelSet,
       offlineMode: offlineMode ?? this.offlineMode,
@@ -633,6 +696,9 @@ class UserPreferences {
         other.autoPingInterval == autoPingInterval &&
         other.ignoreCarpeater == ignoreCarpeater &&
         other.carpeaterPublicKey == carpeaterPublicKey &&
+        mapEquals(other.savedCarpeaters, savedCarpeaters) &&
+        other.pathBytes == pathBytes &&
+        other.traceBytes == traceBytes &&
         other.autoPowerSet == autoPowerSet &&
         other.offlineMode == offlineMode &&
         other.iataCode == iataCode &&
@@ -692,6 +758,10 @@ class UserPreferences {
       autoPingInterval,
       ignoreCarpeater,
       carpeaterPublicKey,
+      Object.hashAllUnordered(savedCarpeaters.entries
+          .map((entry) => Object.hash(entry.key, entry.value))),
+      pathBytes,
+      traceBytes,
       autoPowerSet,
       offlineMode,
       iataCode,

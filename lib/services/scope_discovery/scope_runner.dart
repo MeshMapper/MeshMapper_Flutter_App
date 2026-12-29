@@ -10,6 +10,7 @@ import '../../utils/debug_logger_io.dart';
 import '../../utils/public_key.dart';
 import '../meshcore/connection.dart';
 import '../meshcore/scope_lease.dart';
+import '../server_config.dart';
 import 'scope_discovery_rules.dart';
 import 'scope_regions_codec.dart';
 
@@ -152,7 +153,7 @@ class ScopeRunner {
   /// A runner never outlives this, whatever hard stop it was given.
   static const Duration maxRunnerLifetime = Duration(seconds: 30);
 
-  /// The phone may drift this far from the discovery point and still ask.
+  /// Standard builds retain the original phone travel limit.
   static const double scopeMaxDriftMeters = 300;
 
   /// How long one ask waits to be admitted to the radio.
@@ -262,11 +263,11 @@ class ScopeRunner {
   /// Runs the sweep. Never throws: an unexpected error is logged and ends
   /// the runner.
   Future<void> run(List<ScopeCandidate> found,
-      {required Future<void> discPersisted}) async {
+      {required Future<void> discPersisted, Future<void>? afterFlood}) async {
     if (_started) return;
     _started = true;
     try {
-      await _run(found, discPersisted);
+      await _run(found, discPersisted, afterFlood);
     } catch (e, st) {
       debugError('[SCOPES] Runner failed: $e');
       debugError('[SCOPES] $st');
@@ -284,8 +285,8 @@ class ScopeRunner {
     }
   }
 
-  Future<void> _run(
-      List<ScopeCandidate> found, Future<void> discPersisted) async {
+  Future<void> _run(List<ScopeCandidate> found, Future<void> discPersisted,
+      Future<void>? afterFlood) async {
     if (_cancel.isCancelled) return;
     final startedAt = clock.now();
     final lifetimeEnd = startedAt.add(maxRunnerLifetime);
@@ -307,6 +308,18 @@ class ScopeRunner {
       return;
     }
     _sweepGeneration = _queueGeneration();
+
+    // A flood due 15 seconds into the sweep leaves at most 8 seconds
+    // before it. Save the single budget until the listening window closes.
+    if (afterFlood != null) {
+      final session = _sessionId();
+      await Future.any([afterFlood, _cancel.whenCancelled]);
+      if (_cancel.isCancelled ||
+          session != _sessionId() ||
+          _sweepGeneration != _queueGeneration()) {
+        return;
+      }
+    }
 
     final nowSec = _nowSec();
     final refreshDays = _refreshDays();
@@ -374,6 +387,9 @@ class ScopeRunner {
     if (!_mayAsk(c)) return false;
     final needed = leaseAdmissionWait + kScopeLeaseHold + wait;
     if (clock.now().add(needed).isAfter(hardStop)) {
+      // An earlier, stronger responder can need more time than a later
+      // candidate. Only consider the original three, in their ranked order.
+      if (ServerConfig.isAlpha) return true;
       _stop('the ask to $label would run past the next discovery');
       return false;
     }
@@ -547,7 +563,7 @@ class ScopeRunner {
       _stop('too many answers still being saved');
       return false;
     }
-    final here = _currentPosition();
+    final here = ServerConfig.isAlpha ? null : _currentPosition();
     if (here != null) {
       final drift =
           Geolocator.distanceBetween(c.lat, c.lon, here.lat, here.lon);
@@ -565,6 +581,7 @@ class ScopeRunner {
   static Duration _waitFor(ScopeCandidate c) {
     final after = c.discoveryReplyAfter;
     if (after == null) return maxWaitPerAsk;
+    if (ServerConfig.isAlpha && after.isNegative) return maxWaitPerAsk;
     final wait = after + discoveryReplyMargin;
     return wait > maxWaitPerAsk ? maxWaitPerAsk : wait;
   }

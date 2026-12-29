@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mesh_mapper/services/debug_file_logger.dart';
@@ -19,7 +20,8 @@ void main() {
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('debug_submit_auth_test');
-    file = File('${dir.path}/live-meshmapper-debug-1700000000.txt');
+    file = File(
+        '${dir.path}/${ServerConfig.isAlpha ? 'dev' : 'live'}-meshmapper-debug-1700000000.txt');
     await file.writeAsString('line one\nline two\n');
   });
 
@@ -80,7 +82,7 @@ void main() {
         case 'request':
           sessions++;
           return send(answer({
-            'upload_url': 'https://meshmapper.net/debug/submitdebug.php'
+            'upload_url': '${ServerConfig.siteUrl}/debug/submitdebug.php'
                 '/upload/?session_id=s$sessions',
             'session_id': 's$sessions',
             'expires_at': 0,
@@ -143,6 +145,19 @@ void main() {
 
     final result = await report(h.service, files: [file]);
 
+    if (ServerConfig.isAlpha) {
+      expect(result.success, isFalse);
+      expect(result.errorMessage, 'Use Discord for Alpha feedback.');
+      expect(h.calls, isEmpty);
+      expect(await upload(h.service), isTrue);
+      expect(h.calls, ['request', 'upload', 'complete']);
+      expect(h.bodies.every((body) => body['key'] == apiKey), isTrue);
+      expect(h.bodies.first.containsKey('upload_token'), isFalse);
+      expect(h.bodies[1]['upload_token'], 'token-1');
+      expect(h.bodies.last['upload_token'], 'token-1');
+      expectNothingInAddress(h.urls);
+      return;
+    }
     expect(result.success, isTrue);
     expect(result.uploadedFileCount, 1);
     expect(h.calls, ['ticket', 'request', 'upload', 'complete']);
@@ -159,7 +174,8 @@ void main() {
 
   test('each piece of a split file uses its own token', () async {
     // Over the 4.5 MB piece limit, so it is split in two.
-    final big = File('${dir.path}/live-meshmapper-debug-1700000001.txt');
+    final big = File(
+        '${dir.path}/${ServerConfig.isAlpha ? 'dev' : 'live'}-meshmapper-debug-1700000001.txt');
     final line = '${'x' * 99}\n';
     final sink = big.openWrite();
     for (var i = 0; i < 60000; i++) {
@@ -213,7 +229,7 @@ void main() {
         calls.add(route);
         if (route == 'request') {
           return answer({
-            'upload_url': 'https://meshmapper.net/debug/submitdebug.php'
+            'upload_url': '${ServerConfig.siteUrl}/debug/submitdebug.php'
                 '/upload/?session_id=s1',
             'session_id': 's1',
             'expires_at': 0,
@@ -290,7 +306,10 @@ void main() {
 
     expect(result.success, isFalse);
     expect(
-        result.errorMessage, 'The title is too long (200 characters at most).');
+        result.errorMessage,
+        ServerConfig.isAlpha
+            ? 'Use Discord for Alpha feedback.'
+            : 'The title is too long (200 characters at most).');
   });
 
   group('a 401 shows the server message and is not retried', () {
@@ -302,8 +321,9 @@ void main() {
       final result = await report(h.service, files: [file]);
 
       expect(result.success, isFalse);
-      expect(result.errorMessage, message);
-      expect(h.calls, ['ticket']);
+      expect(result.errorMessage,
+          ServerConfig.isAlpha ? 'Use Discord for Alpha feedback.' : message);
+      expect(h.calls, ServerConfig.isAlpha ? isEmpty : ['ticket']);
     });
 
     test('on request-upload', () async {
@@ -332,12 +352,19 @@ void main() {
 
     test('a refused log upload skips the other files of a bug report',
         () async {
-      final second = File('${dir.path}/live-meshmapper-debug-1700000002.txt');
+      final second = File(
+          '${dir.path}/${ServerConfig.isAlpha ? 'dev' : 'live'}-meshmapper-debug-1700000002.txt');
       await second.writeAsString('more\n');
       final h = build(refuse: 'request');
 
       final result = await report(h.service, files: [file, second]);
 
+      if (ServerConfig.isAlpha) {
+        expect(result.success, isFalse);
+        expect(result.errorMessage, 'Use Discord for Alpha feedback.');
+        expect(h.calls, isEmpty);
+        return;
+      }
       expect(result.success, isTrue, reason: 'the ticket was created');
       expect(result.failedFileCount, 2);
       expect(result.errorMessage, message);

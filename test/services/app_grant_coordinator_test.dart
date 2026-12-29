@@ -16,6 +16,7 @@ import 'package:http/testing.dart';
 import 'package:mesh_mapper/debug/store_capture.dart';
 import 'package:mesh_mapper/models/api_queue_item.dart';
 import 'package:mesh_mapper/models/connection_state.dart' show ConnectionStep;
+import 'package:mesh_mapper/models/repeater.dart';
 import 'package:mesh_mapper/providers/app_state_provider.dart';
 import 'package:mesh_mapper/screens/settings/account_settings_page.dart';
 import 'package:mesh_mapper/screens/settings/installation_status_page.dart';
@@ -33,6 +34,7 @@ import 'package:mesh_mapper/services/app_auth/native_keys.dart';
 import 'package:mesh_mapper/services/app_auth/signed_transport.dart';
 import 'package:mesh_mapper/services/repeater_admin/repeater_admin_api.dart';
 import 'package:mesh_mapper/services/app_auth/tag_reservations.dart';
+import 'package:mesh_mapper/services/border_loader.dart';
 import 'package:mesh_mapper/services/debug_file_logger.dart';
 import 'package:mesh_mapper/services/debug_submit_service.dart';
 import 'package:mesh_mapper/services/bluetooth/bluetooth_service.dart';
@@ -57,6 +59,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'drive_fixtures.dart';
+import 'server_revision_fixture.dart';
 import 'recording_disk.dart';
 import 'package:mesh_mapper/services/app_auth/recording_manifest.dart';
 import 'app_transmit_deadline_test.dart' show parkedPing;
@@ -1026,6 +1029,7 @@ void main() {
         coordinator.beginConsent(AuthPurpose.portalConsent), failed);
     expect(starts, isEmpty);
   });
+
   test('obsolete revision never publishes delayed enrollment', () async {
     final late = Completer<http.Response>();
     final sent = Completer<void>();
@@ -1035,8 +1039,9 @@ void main() {
     };
     final grant = require();
     await sent.future;
-    ServerConfig.useLive();
+    invalidateServerRevision();
     ServerConfig.useDev();
+    expect(coordinator.current, isFalse);
     late.complete(denial(AuthStatus.verificationUnsupported));
     await expectLater(grant, failed);
     expect(store.state!.installId, isNull);
@@ -1385,7 +1390,9 @@ void main() {
         jsonEncode({'success': false, 'reason': 'proof_invalid'}), 403);
     final refused = await report();
     expect(refused.success, false);
-    expect(refused.errorMessage, 'The server did not accept this request.');
+    expect(refused.errorMessage, ServerConfig.isAlpha
+        ? 'Use Discord for Alpha feedback.'
+        : 'The server did not accept this request.');
     expect((await admin.mine()).failure, RepeaterAdminFailureKind.invalid);
     await device();
     // Neither a rate limit nor an outage on these routes pauses mapping.
@@ -1400,7 +1407,7 @@ void main() {
     expect((await admin.mine()).failure, RepeaterAdminFailureKind.network);
     await device();
     expect(routes.where((route) => route != 'auth').toSet(),
-        {'create-ticket', 'repeater', 'devices'});
+        {if (!ServerConfig.isAlpha) 'create-ticket', 'repeater', 'devices'});
 
     // The same grant is still good and the live queue still uploads.
     expect(coordinator.status, isNull);
@@ -3565,7 +3572,7 @@ void main() {
     final last = api.permit(radio);
     expect(last.allowed(), true);
     expect(ServerConfig.isDev, true);
-    ServerConfig.useLive();
+    invalidateServerRevision();
     expect(last.allowed(), false);
     expect(api.receiveCodec, isNull);
     expect(api.mappingCodec, isNull);
@@ -5439,12 +5446,42 @@ void main() {
     expect(app.isLiveMarkerHidden(app.txPings.first.timestamp), isFalse);
   });
 
+  const alphaApk = 'https://dev.meshmapper.net/alpha/latest.apk';
+  const alphaFlight = 'https://testflight.apple.com/join/A12b3C45';
+  final androidUpdate = ServerConfig.isAlpha
+      ? StoreLink(Uri.parse(alphaApk), 'Download Alpha APK')
+      : StoreLinks.playStore;
+
+  Future<T> withUpdateSource<T>(Future<T> Function() action,
+      {bool expectCheck = true, bool published = true}) async {
+    final requests = <http.Request>[];
+    final result = await http.runWithClient(action, () {
+      return MockClient((request) async {
+        requests.add(request);
+        return reply({
+          if (published)
+            for (final (os, url) in [('android', alphaApk), ('ios', alphaFlight)])
+              os: {'version': '1.6.0', 'build_epoch': 1999999999, 'url': url},
+        });
+      });
+    });
+    if (ServerConfig.isAlpha && expectCheck) {
+      final request = requests.single;
+      expect(request.method, 'GET');
+      expect(request.url.toString(), 'https://dev.meshmapper.net/alpha/latest.json');
+      expect(request.headers.containsKey('authorization'), isFalse);
+    } else {
+      expect(requests, isEmpty);
+    }
+    return result;
+  }
+
   for (final (source, receipt, expected) in [
     ('testflight', null, StoreLinks.testFlight),
     ('app_store', 'com.apple.testflight', StoreLinks.appStore),
     (null, 'com.apple.testflight', StoreLinks.testFlight),
   ]) {
-    test('iOS update uses distributor $source with receipt $receipt', () async {
+    test('iOS update route for distributor $source with receipt $receipt', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       platform = AuthPlatform.ios;
@@ -5452,15 +5489,22 @@ void main() {
       await restart();
       final app = await provider(
           (_, __, ___, ____) async => denial(AuthStatus.updateRequired));
-      app.installerStoreReader = () async => receipt;
+      var checkedReceipt = false;
+      app.installerStoreReader = () async {
+        checkedReceipt = true;
+        return receipt;
+      };
       StoreLink? shown;
       app.verificationPrompt = (failure, action, link) async {
         shown = link;
         return null;
       };
       expect(await app.authorizeConnection(ServerConfig.revision.value), true);
-      await app.createAuthCallback()();
-      expect(shown, expected);
+      await withUpdateSource(() => app.createAuthCallback()());
+      expect(checkedReceipt, !ServerConfig.isAlpha && source == null);
+      expect(shown, ServerConfig.isAlpha
+          ? StoreLink(Uri.parse(alphaFlight), 'Update Alpha in TestFlight')
+          : expected);
     });
   }
 
@@ -6219,6 +6263,19 @@ void main() {
             child: MaterialApp(
                 home: Scaffold(body: SizedBox(width: 340, child: controls)))));
         expect(find.text('Record RX'), findsNothing);
+        if (ServerConfig.isAlpha) {
+          final start = find.widgetWithText(OutlinedButton, 'Start Wardriving');
+          expect(tester.widget<OutlinedButton>(start).onPressed, isNotNull);
+          expect(find.byIcon(Icons.directions_car), findsOneWidget);
+          expect(find.byIcon(Icons.send), findsNothing);
+          if (controls is PingControls) {
+            await tester.enterText(find.byType(TextField), 'AB');
+          }
+          await tester.pump();
+          final trace = find.widgetWithIcon(OutlinedButton, Icons.route);
+          expect(tester.widget<OutlinedButton>(trace).onPressed, isNotNull);
+          continue;
+        }
         final discovery = find.ancestor(
             of: find.byIcon(Icons.radar), matching: find.byType(InkWell));
         expect(tester.widget<InkWell>(discovery).onTap, isNotNull);
@@ -6237,10 +6294,15 @@ void main() {
           }
         }
       }
-      app.setTargetRepeaterId('ab');
-      await tester.pump();
-      expect(find.byIcon(Icons.route), findsOneWidget);
-      expect(find.byIcon(Icons.radar), findsOneWidget);
+      if (ServerConfig.isAlpha) {
+        expect(app.targetRepeaterId, 'AB');
+        expect(find.text('Start Wardriving'), findsOneWidget);
+      } else {
+        app.setTargetRepeaterId('ab');
+        await tester.pump();
+        expect(find.byIcon(Icons.route), findsOneWidget);
+        expect(find.byIcon(Icons.radar), findsOneWidget);
+      }
     });
   }
 
@@ -6696,33 +6758,63 @@ void main() {
 
   test('Go Online applies regional scope and width before allowing TX',
       () async {
-    final connection = _RegionalConnection();
+    final connection = _RegionalConnection(() => api.listeningOnly);
+    const zone = <String, dynamic>{
+      'code': 'ZZZ',
+      'wardriving_scope': 'east',
+      'flood_disabled': false,
+    };
+    Map<String, dynamic>? admission;
     final app = await provider(
-        (_, __, ___, ____) async => http.Response(
-                jsonEncode({
-                  'success': true,
-                  'session_id': 'ZZZ-20261217-0003',
-                  'zone': {'code': 'ZZZ'},
-                  'rx_allowed': true,
-                  'grp_data_app_id': 0x01D0,
-                  'tx_allowed': true,
-                  'expires_at': time + 300,
-                  'scopes': ['#YOW', '#OTHER'],
-                  'hop_bytes': 2,
-                  ...block(1),
-                }),
-                200,
-                headers: {
-                  'date': HttpDate.format(DateTime.fromMillisecondsSinceEpoch(
-                      time * 1000,
-                      isUtc: true))
-                }),
+        (_, __, body, ___) async {
+          admission = body;
+          return http.Response(
+              jsonEncode({
+                'success': true,
+                'session_id': 'ZZZ-20261217-0003',
+                'zone': ServerConfig.isAlpha ? zone : {'code': 'ZZZ'},
+                if (ServerConfig.isAlpha) ...{
+                  'flood_scope': 'east',
+                  'flood_disabled': false,
+                  'min_flood_interval': 60,
+                },
+                'rx_allowed': true,
+                'grp_data_app_id': 0x01D0,
+                'tx_allowed': true,
+                'expires_at': time + 300,
+                'scopes': ['#YOW', '#OTHER'],
+                'hop_bytes': 2,
+                ...block(1),
+              }),
+              200,
+              headers: {
+                'date': HttpDate.format(DateTime.fromMillisecondsSinceEpoch(
+                    time * 1000,
+                    isUtc: true))
+              });
+        },
         connected: true,
         recording: true,
         connection: connection);
-    final result = await app.retryOnlineMode();
-    expect(result.success, true, reason: result.error);
-    expect(app.scope, '#YOW');
+    if (ServerConfig.isAlpha) {
+      api.zone = zone;
+      await Hive.openBox('user_preferences');
+      app.updatePreferences(app.preferences.copyWith(includeScopedFloods: true));
+    }
+    await withUpdateSource(() async {
+      final result = await app.retryOnlineMode();
+      expect(result.success, true, reason: result.error);
+      await Future<void>.delayed(Duration.zero);
+    });
+    if (ServerConfig.isAlpha) {
+      expect(admission!['request_flood'], isTrue);
+      expect(admission!.containsKey('flood_scope'), isFalse);
+      expect(app.scopedFloodsActive, isTrue);
+      expect(app.scope, '#east');
+    } else {
+      expect(app.scope, '#YOW');
+    }
+    expect(connection.blockedDuringScope, isTrue);
     expect(connection.scopeKey, hasLength(16));
     expect(connection.mode, 1);
     expect(app.hopBytes, 2);
@@ -6808,7 +6900,7 @@ void main() {
           prompts.add(failure);
           expect(action,
               manual ? VerificationAction.upload : VerificationAction.connect);
-          expect(link != null, status == AuthStatus.updateRequired);
+          expect(link, status == AuthStatus.updateRequired ? androidUpdate : null);
           return null;
         };
         if (manual) {
@@ -6816,8 +6908,9 @@ void main() {
             {'type': 'RX'}
           ], deviceName: 'Radio', devicePublicKey: 'aa' * 32);
           final original = offline.sessions.single;
-          final result =
-              await app.uploadOfflineSessionWithAuth(original.filename);
+          final result = await withUpdateSource(
+              () => app.uploadOfflineSessionWithAuth(original.filename),
+              expectCheck: status == AuthStatus.updateRequired);
           expect(
               result,
               status == AuthStatus.updateRequired
@@ -6828,7 +6921,8 @@ void main() {
         } else {
           expect(
               await app.authorizeConnection(ServerConfig.revision.value), true);
-          final result = await app.createAuthCallback()();
+          final result = await withUpdateSource(() => app.createAuthCallback()(),
+              expectCheck: status == AuthStatus.updateRequired);
           expect(result?['success'], false);
         }
         expect(prompts.single.status, status);
@@ -6858,10 +6952,11 @@ void main() {
         prompts.add(failure.status);
         expect(action, VerificationAction.goOnline);
         expect(link,
-            status == AuthStatus.updateRequired ? StoreLinks.playStore : null);
+            status == AuthStatus.updateRequired ? androidUpdate : null);
         return null;
       };
-      final result = await app.retryOnlineMode();
+      final result = await withUpdateSource(app.retryOnlineMode,
+          expectCheck: status == AuthStatus.updateRequired);
       expect(result.success, false);
       expect(prompts, [status], reason: result.error);
       expect(result.error, isNull, reason: 'Avoid a second error dialog');
@@ -8035,7 +8130,7 @@ void main() {
           'android': {
             'version': '1.6.0',
             'build_epoch': 1999999999,
-            'url': 'https://dev.meshmapper.net/alpha/latest.apk',
+            'url': alphaApk,
           }
         }));
         await Future<void>.delayed(Duration.zero);
@@ -8085,24 +8180,10 @@ void main() {
         ], deviceName: 'Radio', devicePublicKey: 'aa' * 32);
         final original = offline.sessions.single;
         final updates = <AppUpdateRequirement>[];
-        final url = target == TargetPlatform.android
-            ? 'https://dev.meshmapper.net/alpha/latest.apk'
-            : 'https://testflight.apple.com/join/A12b3C45';
-        final result = await http.runWithClient(
-          () => app.uploadOfflineSessionWithAuth(original.filename,
-              onUpdateRequired: updates.add),
-          () => MockClient((request) async {
-            expect(request.url.toString(),
-                'https://dev.meshmapper.net/alpha/latest.json');
-            return reply({
-              target.name.toLowerCase(): {
-                'version': '1.6.0',
-                'build_epoch': 1999999999,
-                'url': url,
-              }
-            });
-          }),
-        );
+        final url = target == TargetPlatform.android ? alphaApk : alphaFlight;
+        final result = await withUpdateSource(() =>
+            app.uploadOfflineSessionWithAuth(original.filename,
+                onUpdateRequired: updates.add));
         expect(result, OfflineUploadResult.updateRequired);
         expect(updates.single.link?.uri.toString(), url);
         expect(offline.sessions.single.source, original.source);
@@ -8129,10 +8210,13 @@ void main() {
     final original = offline.sessions.single;
     final updates = <AppUpdateRequirement>[];
     app.verificationPrompt = (_, __, ___) async => fail('duplicate prompt');
-    final result = await app.uploadOfflineSessionWithAuth(original.filename,
-        onUpdateRequired: updates.add);
+    final result = await withUpdateSource(
+        () => app.uploadOfflineSessionWithAuth(original.filename,
+            onUpdateRequired: updates.add),
+        published: false);
     expect(result, OfflineUploadResult.updateRequired);
-    expect(updates.single.link, StoreLinks.playStore);
+    // A missing Alpha publication never sends the user to a public store.
+    expect(updates.single.link, ServerConfig.isAlpha ? null : StoreLinks.playStore);
     expect(offline.sessions.single.source, original.source);
   });
 
@@ -8461,7 +8545,9 @@ void main() {
     await tester.pumpAndSettle();
     final action = find.text(devUploadReauth);
     expect(action, findsOneWidget);
-    expect(find.textContaining('Update MeshMapper'), findsOneWidget);
+    expect(find.textContaining(ServerConfig.isAlpha
+        ? 'Install a newer MeshMapper Alpha'
+        : 'Update MeshMapper'), findsOneWidget);
     expect(find.text('Request personal uploads'), findsNothing);
     expect(find.text('Try again'), findsNothing);
     await tester.ensureVisible(action);
@@ -9038,19 +9124,24 @@ class _SyntheticProvider extends AppStateProvider {
       required super.connection,
       required super.sessions,
       required super.auth,
-      required super.api,
+      required _SyntheticApi api,
       required super.position,
       required super.connected,
       required super.timeout,
       required super.recording})
-      : super.forAuthorizationTests() {
+      : _api = api,
+        super.forAuthorizationTests(api: api) {
     grants!.portal.onAccountChanged = notifyListeners;
   }
 
+  final _SyntheticApi _api;
+
   @override
-  String get zoneCode => 'TEST';
+  String get zoneCode => super.zoneCode ?? 'TEST';
   @override
-  Future<void> checkZoneStatus() async {}
+  Future<void> checkZoneStatus() async {
+    if (_api.zone != null) await super.checkZoneStatus();
+  }
 }
 
 /// This synthetic peer has already advertised support on /status.
@@ -9066,6 +9157,7 @@ class _MappingApi extends ApiService {
 
 class _SyntheticApi extends _MappingApi {
   bool inZone = true;
+  Map<String, dynamic>? zone;
   int zoneOutages = 0;
   int zoneChecks = 0;
 
@@ -9081,8 +9173,19 @@ class _SyntheticApi extends _MappingApi {
     return {
       'success': true,
       'in_zone': inZone,
+      if (zone != null) 'zone': {...zone!},
     };
   }
+
+  @override
+  Future<List<Repeater>> fetchRepeaters(String iata) async => [];
+
+  @override
+  Future<BorderAnswer?> fetchBorderPolygons({
+    required double lat,
+    required double lon,
+    required String appVersion,
+  }) async => null;
 
   _SyntheticApi(MappingAuthorization auth)
       : super(
@@ -9117,6 +9220,10 @@ class _Connection extends Fake implements MeshCoreConnection {
 }
 
 class _RegionalConnection extends _Connection {
+  _RegionalConnection(this.listeningOnly);
+  final bool Function() listeningOnly;
+  bool? blockedDuringScope;
+
   @override
   DeviceQueryResponse get deviceInfo => const DeviceQueryResponse(
       protocolVersion: 13,
@@ -9127,7 +9234,22 @@ class _RegionalConnection extends _Connection {
   int? mode;
   @override
   Future<void> setFloodScope(Uint8List key) async {
+    blockedDuringScope = listeningOnly();
     scopeKey = key;
+  }
+
+  @override
+  Future<bool> applyWardrivingScope(Uint8List key) async {
+    blockedDuringScope = listeningOnly();
+    scopeKey = key;
+    return true;
+  }
+
+  @override
+  Future<bool> applyPathWidth(int bytes, bool Function() current) async {
+    if (!current() || !listeningOnly()) return false;
+    mode = bytes - 1;
+    return true;
   }
 
   @override

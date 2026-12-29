@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/providers/app_state_provider.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 
 /// The connection screen's slot count is the cached /status figure, less one
 /// for the slot an /auth just took. A reused session (every auto-reconnect
@@ -25,7 +26,8 @@ void main() {
 
     test('without TX, fall back to Discovery only with a current RX session', () {
       for (final mode in AutoMode.values) {
-        expect(restore(mode), AutoMode.passive);
+        final keepsTrace = ServerConfig.isAlpha && mode == AutoMode.targeted;
+        expect(restore(mode), keepsTrace ? AutoMode.targeted : AutoMode.passive);
         expect(restore(mode, direct: false), mode);
       }
     });

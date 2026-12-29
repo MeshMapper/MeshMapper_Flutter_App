@@ -35,6 +35,25 @@ void main() {
   });
   tearDown(ServerConfig.resetForTest);
 
+  if (ServerConfig.isAlpha) {
+    for (final host in ServerEnvironment.values) {
+      test('Alpha ignores a switch to ${host.name} and never probes', () async {
+        final before = ServerConfig.revision.value;
+        ServerConfig.use(host);
+        var calls = 0;
+        final answer = await _probe((_) async {
+          calls++;
+          return http.Response('{}', 200);
+        });
+        expect(answer, 'This build has a fixed server.');
+        expect(calls, 0);
+        expect(ServerConfig.isDev, isTrue);
+        expect(ServerConfig.revision.value, before);
+      });
+    }
+    return;
+  }
+
   test('asks the fixed Dev server without credentials or redirects', () async {
     late http.Request sent;
     await _probe((request) async {

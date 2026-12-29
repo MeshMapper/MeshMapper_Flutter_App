@@ -171,8 +171,9 @@ void main() {
 
   group('key names are the wire contract', () {
     test('keys are stable', () {
-      expect(SecureTokenStore.tokenKey, 'portal_app_token');
-      expect(SecureTokenStore.pendingPkceKey, 'portal_pending_pkce');
+      const suffix = ServerConfig.isAlpha ? '@dev.meshmapper.net' : '';
+      expect(SecureTokenStore.tokenKey, 'portal_app_token$suffix');
+      expect(SecureTokenStore.pendingPkceKey, 'portal_pending_pkce$suffix');
       expect(SecureTokenStore.androidPreferencesName, 'MeshMapperSecure');
     });
   });
@@ -251,7 +252,7 @@ void main() {
         () async {
       addTearDown(ServerConfig.resetForTest);
       final values = {
-        SecureTokenStore.tokenKey: 'live',
+        'portal_app_token': 'live',
         SecureTokenStore.serverKeyKey: 'dev-key',
         SecureTokenStore.repeaterPasswordKey('ab' * 32): 'password',
       };

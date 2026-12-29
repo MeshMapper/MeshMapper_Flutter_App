@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/models/device_catalog.dart';
 import 'package:mesh_mapper/services/api_service.dart';
 import 'package:mesh_mapper/services/device_model_service.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 
 import 'device_model_service_catalog_test.dart' show catalogJson;
 
@@ -242,17 +243,17 @@ void main() {
           final old = DeviceCatalog.fromJson(catalogJson(1)).toJsonString();
           final values = <String, String>{
             if (initial == 'legacy') DeviceModelService.catalogCacheKey: old,
-            if (initial == 'slot') 'device_catalog_active_slot_v1': 'a',
-            if (initial == 'slot') 'device_catalog_slot_a_v1': old,
+            if (initial == 'slot') ServerConfig.scoped('device_catalog_active_slot_v1'): 'a',
+            if (initial == 'slot') ServerConfig.scoped('device_catalog_slot_a_v1'): old,
           };
           final storage = DurableStorage(values);
           storage.beforeCommit = (key, _) async {
             if (key ==
                 (stage == 'pointer'
-                    ? 'device_catalog_active_slot_v1'
+                    ? ServerConfig.scoped('device_catalog_active_slot_v1')
                     : initial == 'slot'
-                        ? 'device_catalog_slot_b_v1'
-                        : 'device_catalog_slot_a_v1')) {
+                        ? ServerConfig.scoped('device_catalog_slot_b_v1')
+                        : ServerConfig.scoped('device_catalog_slot_a_v1'))) {
               if (failure == 'throw') throw StateError('write failed');
               return false;
             }

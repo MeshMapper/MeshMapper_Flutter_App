@@ -5,6 +5,7 @@ import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/services/meshcore/disc_tracker.dart';
 import 'package:mesh_mapper/services/meshcore/protocol_constants.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 
 import 'fake_companion_transport.dart';
 import 'scope_test_support.dart';
@@ -47,7 +48,7 @@ void main() {
       async.elapse(const Duration(milliseconds: 900));
       tracker.handlePacket(_reply(own, 0x22), 5, -80);
       tracker.handlePacket(_reply(foreign, 0x33), 5, -80);
-      final nodes = {for (final n in tracker.stopTracking()) n.repeaterId: n};
+      final nodes = {for (final n in tracker.stopTracking()) n.pubkeyFull.substring(0, 2): n};
       expect(
           nodes['11']!.discoveryReplyAfter, const Duration(milliseconds: 300));
       expect(
@@ -91,7 +92,9 @@ void main() {
       tracker.handlePacket(reply(own, 0x01, own: true), 2, -80);
       async.elapse(const Duration(milliseconds: 400));
       tracker.handlePacket(reply(foreign, 0x02, own: false), 9, -80);
-      final node = tracker.stopTracking().single;
+      final nodes = tracker.stopTracking();
+      expect(nodes, hasLength(ServerConfig.isAlpha ? 2 : 1));
+      final node = nodes.singleWhere((n) => n.pubkeyFull.startsWith('AA02'));
       expect(node.pubkeyFull.substring(0, 4), 'AA02');
       expect(node.discoveryReplyAfter, isNull);
     });
@@ -103,7 +106,9 @@ void main() {
       tracker.handlePacket(reply(foreign, 0x02, own: false), 9, -80);
       async.elapse(const Duration(milliseconds: 400));
       tracker.handlePacket(reply(own, 0x01, own: true), 2, -80);
-      final node = tracker.stopTracking().single;
+      final nodes = tracker.stopTracking();
+      expect(nodes, hasLength(ServerConfig.isAlpha ? 2 : 1));
+      final node = nodes.singleWhere((n) => n.pubkeyFull.startsWith('AA02'));
       expect(node.pubkeyFull.substring(0, 4), 'AA02');
       expect(node.discoveryReplyAfter, isNull);
     });

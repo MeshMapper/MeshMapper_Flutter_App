@@ -5699,6 +5699,11 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       for (final entry in appState.discLogEntries) {
         if (ServerConfig.isAlpha && appState.isLiveMarkerHidden(entry.timestamp)) continue;
         final received = entry.nodeCount > 0;
+        if (ServerConfig.isAlpha &&
+            !received &&
+            identical(entry, appState.pendingDiscovery)) {
+          continue;
+        }
         final renderAsTxFail = !received && appState.discDropEnabled;
         await syncOne(
           type: 'disc',
@@ -6975,6 +6980,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     // so add-one/evict-one at the 500 cap still moves the version.
     return Object.hashAll([
       if (ServerConfig.isAlpha) appState.markerClearRevision,
+      if (ServerConfig.isAlpha) appState.pendingDiscovery,
       cappedListSignature(appState.txPings),
       cappedListSignature(appState.rxPings),
       cappedListSignature(appState.discLogEntries),
@@ -10685,6 +10691,10 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                     final anyLacksLocation = entry.discoveredNodes
                         .any((n) => _hexIdLacksLocation(n.repeaterId));
                     final nodeExtra = 20.0 + (anyLacksLocation ? 18.0 : 0.0);
+                    // Alpha Discovery IDs always display six digits, even on legacy radios.
+                    final nodeWidth = ServerConfig.isAlpha
+                        ? 88.0 + nodeExtra
+                        : _nodeColumnWidth(extraPadding: nodeExtra);
                     return Container(
                       decoration: BoxDecoration(
                         color:
@@ -10705,8 +10715,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                             child: Row(
                               children: [
                                 SizedBox(
-                                  width:
-                                      _nodeColumnWidth(extraPadding: nodeExtra),
+                                  width: nodeWidth,
                                   child: Text(
                                     'Node',
                                     style: TextStyle(
@@ -10788,8 +10797,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                                   children: [
                                     // Node ID with type (+ optional no-loc icon)
                                     SizedBox(
-                                      width: _nodeColumnWidth(
-                                          extraPadding: nodeExtra),
+                                      width: nodeWidth,
                                       child: Row(
                                         children: [
                                           RepeaterIdChip(

@@ -19,6 +19,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final old = OfflineSession(
       filename: 'old.json',
+      server: ServerConfig.isAlpha ? ServerConfig.devDomain : null,
       createdAt: DateTime.utc(2026),
       pingCount: 2,
       data: {
@@ -91,11 +92,11 @@ void main() {
       }
 
       final raw = [
-        jsonEncode({...old.toJson()}..remove('server')),
+        jsonEncode(old.toJson()),
         jsonEncode({
           ...old.toJson(),
-          'server': ServerConfig.devDomain,
-          'filename': 'dev.json',
+          'server': ServerConfig.isAlpha ? null : ServerConfig.devDomain,
+          'filename': 'other.json',
           'appVersion': 'APP-1.4.2',
           'data': {...old.data, 'processed_coverage': 3},
           'placementCounts': {'OLD': 3}
@@ -140,14 +141,28 @@ void main() {
       expect(saved.getSession('partial.json')!.source, isNull);
       expect(saved.sessionCount, 2);
       ServerConfig.useDev();
-      final dev = saved.sessions.single;
-      final second = await RecordingManifest.seal(dev);
-      expect(dev.placementCounts, {'OLD': 3});
-      expect(second.positions, 2);
-      expect(second.opening['ver'], 'APP-1.4.2');
-      expect(second.opening['audience'], ServerConfig.siteUrl);
+      expect(first.opening['audience'],
+          ServerConfig.isAlpha ? 'https://dev.meshmapper.net' : 'https://meshmapper.net');
       final latest = await restart();
-      expect(latest.sessions.single.source, second.file);
+      if (ServerConfig.isAlpha) {
+        expect(saved.getSession('other.json'), isNull);
+        expect(latest.getSession('other.json'), isNull);
+        final stored = (await RecordingDisk(dir).read())!
+            .where((row) => row.contains('"other.json"'))
+            .map(jsonDecode);
+        final live = stored.singleWhere((row) => row['filename'] == 'other.json');
+        expect(live['server'], isNull);
+        expect(live['placementCounts'], {'OLD': 3});
+        expect(live['recordingV1']['opening']['audience'], 'https://meshmapper.net');
+      } else {
+        final dev = saved.sessions.single;
+        final second = await RecordingManifest.seal(dev);
+        expect(dev.placementCounts, {'OLD': 3});
+        expect(second.positions, 2);
+        expect(second.opening['ver'], 'APP-1.4.2');
+        expect(second.opening['audience'], ServerConfig.siteUrl);
+        expect(latest.sessions.single.source, second.file);
+      }
       ServerConfig.useLive();
       expect(latest.getSession('old.json')!.source, first.file);
       final disk = RecordingDisk(dir);

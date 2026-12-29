@@ -26,6 +26,7 @@ import '../models/api_queue_item.dart';
 import 'meshcore/unified_rx_handler.dart';
 import 'recent_coverage_service.dart';
 import 'scope_discovery/scope_runner.dart';
+import 'server_config.dart';
 import 'wakelock_service.dart';
 import 'wardriving_schedule.dart';
 
@@ -209,6 +210,7 @@ class PingService {
   TraceTracker? _traceTracker;
   StreamSubscription<Uint8List>? _traceDataSubscription;
   Timer? _targetedTimer;
+  int? _nextTraceMs;
   String? _targetRepeaterId;
   Position? _lastTargetedPosition;
 
@@ -260,6 +262,8 @@ class PingService {
 
   /// The live scope runner, if a sweep's runner is still working.
   ScopeRunner? _currentScopeRunner;
+  Completer<void>? _scopeAfterFlood;
+  bool _sweepCanAsk = false;
 
   /// Builds the scope runner for one discovery sweep, or returns null when
   /// scope discovery is not active. Set by the provider.
@@ -403,7 +407,9 @@ class PingService {
           !_schedule.canDispatch(attempt)) {
         return false;
       }
-      cancelScopeRunner('wardriving send');
+      if (attempt.action != RadioAction.autoFlood || _scopeAfterFlood == null) {
+        cancelScopeRunner('wardriving send');
+      }
       if (attempt.action == RadioAction.direct) {
         await _sendDiscoveryRequest(
             attempt: attempt, shouldAbortBeforeTransmit: abort);
@@ -444,9 +450,8 @@ class PingService {
   /// Fires immediately when disc ping is created (like onTxPing)
   void Function(DiscLogEntry)? onDiscPing;
 
-  /// The entry [onDiscPing] published was never sent: the discovery write
-  /// failed. The listener withdraws it, so a request that never went on the
-  /// air is not drawn as a failed discovery. Nothing was queued for upload.
+  /// Withdraw a failed write or an interrupted, unanswered Alpha sweep.
+  /// Neither supplies a completed result to the map or the upload queue.
   void Function(DiscLogEntry)? onDiscPingAborted;
 
   /// Called in real-time when each node is discovered during tracking window
@@ -544,6 +549,9 @@ class PingService {
   /// Check if discovery tracker is currently listening
   bool get isDiscoveryListening => _discTracker?.isListening ?? false;
 
+  /// An unanswered request is still pending until its listening window ends.
+  DiscLogEntry? get pendingDiscovery => _lastDiscPing;
+
   /// Get current auto-ping interval in milliseconds
   int get autoPingIntervalMs => _autoPingIntervalMs;
 
@@ -552,13 +560,18 @@ class PingService {
   DateTime? get earliestNextDiscoveryAt => _earliestNextDiscoveryAt;
 
   /// True while a sweep's scope runner is still working.
-  bool get isScopeRunnerActive => _currentScopeRunner != null;
+  bool get isScopeRunnerActive =>
+      _currentScopeRunner != null && _scopeAfterFlood == null;
 
   /// Stops the live scope runner at once: nothing more goes on the air for
   /// it and its badge clears. Called by every stop path, and by the
   /// provider for the paths that end a session without passing through
   /// here (Offline Mode switch, zone transfer, disconnect).
   void cancelScopeRunner(String reason) {
+    // A transfer may begin and end during the seven-second listen. Do not
+    // ask about those responders from the new member or replacement session.
+    _sweepCanAsk = false;
+    _scopeAfterFlood = null;
     final runner = _currentScopeRunner;
     if (runner == null) return;
     // Cancel while it is still current, so its badge clears.
@@ -1675,6 +1688,12 @@ class PingService {
       return; // Don't schedule next auto ping
     }
 
+    // Only a completed flood listen can release this sweep's scope checks.
+    // The runner still enforces its absolute stop at the next Discovery.
+    final afterFlood = _scopeAfterFlood;
+    _scopeAfterFlood = null;
+    afterFlood?.complete();
+
     // Schedule next ping based on mode
     // The cooldown check prevents scheduling when user disabled auto mode during RX window
     // (the cooldown timer started when auto mode was disabled)
@@ -1836,6 +1855,7 @@ class PingService {
   /// transmission. A session must never come up after the surface has already
   /// reported that it did not.
   Future<bool> enableAutoPing({
+    bool restore = false,
     bool passiveMode = false,
     bool hybridMode = false,
     bool targetedMode = false,
@@ -1902,7 +1922,7 @@ class PingService {
       // Targeted Mode: send trace path to specific repeater
       debugLog(
           '[TARGETED] Targeted Mode started - tracing repeater $targetRepeaterId');
-      await _startTargetedMode(shouldAbortBeforeTransmit);
+      await _startTargetedMode(shouldAbortBeforeTransmit, restore: restore);
     } else if (hybridMode) {
       // Hybrid Mode: set up discovery infrastructure, then start with discovery
       debugLog(
@@ -1916,6 +1936,7 @@ class PingService {
       // Discovery Mode: send discovery requests instead of TX pings
       debugLog('[DISCOVERY MODE] Started zero-hop discovery');
       await _startDiscoveryMode(
+        restore: restore,
         shouldAbortBeforeTransmit: shouldAbortBeforeTransmit,
       );
     } else {
@@ -2151,7 +2172,7 @@ class PingService {
   }
 
   /// Force disable auto-ping (ignores cooldown, used for disconnect)
-  Future<void> forceDisableAutoPing() async {
+  Future<void> forceDisableAutoPing({bool crossingBorder = false}) async {
     debugLog('[PING] Force disabling auto-ping');
     // Nothing is meaningfully in flight once this returns: the modes are gone
     // and the trackers are disposed. A send suspended on its fresh fix sees the
@@ -2177,8 +2198,8 @@ class PingService {
     _hybridModeEnabled = false;
     _targetedModeEnabled = false;
     _nextPingIsDiscovery = true;
-    _stopDiscoveryMode();
-    _stopTargetedMode();
+    _stopDiscoveryMode(keepDistanceAnchor: crossingBorder);
+    _stopTargetedMode(keepDistanceAnchor: crossingBorder);
     await _wakelockService.disable();
     await _settling;
   }
@@ -2203,6 +2224,7 @@ class PingService {
 
   /// Start discovery mode - subscribes to control data and sends discovery requests
   Future<void> _startDiscoveryMode({
+    bool restore = false,
     bool Function()? shouldAbortBeforeTransmit,
   }) async {
     debugLog('[DISC] Starting discovery mode');
@@ -2232,8 +2254,10 @@ class PingService {
         if (isNew) {
           discPing.discoveredNodes.add(nodeEntry);
         } else {
-          final idx = discPing.discoveredNodes
-              .indexWhere((n) => n.repeaterId == node.repeaterId);
+          final idx = discPing.discoveredNodes.indexWhere((n) =>
+              ServerConfig.isAlpha
+                  ? n.pubkeyHex == node.pubkeyFull
+                  : n.repeaterId == node.repeaterId);
           if (idx >= 0) discPing.discoveredNodes[idx] = nodeEntry;
         }
         onDiscNodeDiscovered?.call(discPing, nodeEntry, isNew);
@@ -2254,7 +2278,7 @@ class PingService {
 
     if (_wardriving) {
       _effectiveSeconds = wardrivingMinimumSeconds!();
-      _schedule.start(minimumFloodSeconds: _effectiveSeconds);
+      _schedule.start(minimumFloodSeconds: _effectiveSeconds, restore: restore);
       await _wardrivingTick(abort: shouldAbortBeforeTransmit);
       return;
     }
@@ -2307,11 +2331,17 @@ class PingService {
     _controlDataSubscription = null;
     _discTracker?.dispose();
     _discTracker = null;
+    final interrupted = _lastDiscPing;
+    _lastDiscPing = null;
+    if (ServerConfig.isAlpha &&
+        interrupted != null &&
+        interrupted.discoveredNodes.isEmpty) {
+      onDiscPingAborted?.call(interrupted);
+    }
     _discoveryStartPosition = null;
     if (!keepDistanceAnchor) {
       _lastDiscoveryPosition = null;
     }
-    _lastDiscPing = null;
   }
 
   /// Send a discovery request and start listening window
@@ -2555,6 +2585,7 @@ class PingService {
         // The previous sweep's scope runner never overlaps this one's
         // request: it stops right before the write.
         cancelScopeRunner('next discovery');
+        _sweepCanAsk = true;
 
         // Send discovery request and get tag
         var submitted = false;
@@ -2605,8 +2636,9 @@ class PingService {
         _gpsService.markActivityPosition(position);
       } catch (e) {
         debugError('[DISC] Failed to send discovery request: $e');
-        if (identical(_lastDiscPing, discPing)) _lastDiscPing = null;
-        onDiscPingAborted?.call(discPing);
+        final current = identical(_lastDiscPing, discPing);
+        if (current) _lastDiscPing = null;
+        if (current || !ServerConfig.isAlpha) onDiscPingAborted?.call(discPing);
         // Torn down while the write was in flight (a force disable or a
         // dispose on a radio drop): the lane is gone, so no retry, and the
         // flag is left alone as on the fresh-fix bow-out (see _sendEpoch).
@@ -2666,9 +2698,14 @@ class PingService {
     final position = _discoveryStartPosition;
     if (position == null) {
       debugLog('[DISC] No position recorded for discovery, skipping');
-      // Notify about discovery failure for noise floor graph
-      onDiscoveryWindowComplete?.call(false);
+      // A missing position cannot supply a completed no-reply result.
+      final incomplete = _lastDiscPing;
       _lastDiscPing = null;
+      if (!ServerConfig.isAlpha) {
+        onDiscoveryWindowComplete?.call(false);
+      } else if (incomplete != null) {
+        onDiscPingAborted?.call(incomplete);
+      }
       if (_pendingDisable) {
         await _executePendingDisable('after discovery window');
         return;
@@ -2677,8 +2714,11 @@ class PingService {
       return;
     }
 
-    // Use _lastDiscPing which was already created and added to log in _sendDiscoveryRequest
-    final discoverySuccess = _lastDiscPing?.discoveredNodes.isNotEmpty ?? false;
+    // The tracker's filtered results are authoritative, independent of the
+    // live log and whether the user has hidden markers.
+    final discoverySuccess = ServerConfig.isAlpha
+        ? nodes.isNotEmpty
+        : (_lastDiscPing?.discoveredNodes.isNotEmpty ?? false);
     // The sweep's DISC writes. Nothing waits on them unless a scope runner
     // starts, which must not ask before they are safely queued.
     final discWrites = <Future<void>>[];
@@ -2733,19 +2773,19 @@ class PingService {
 
     // Entry already added to log via onDiscPing - no need to fire onDiscoveryComplete
 
-    // Fire noise floor callback (entry already in _discLogEntries via onDiscPing)
+    // Clear pending state before the provider publishes a no-reply marker.
+    _lastDiscPing = null;
     onDiscoveryWindowComplete?.call(discoverySuccess);
 
     debugLog(
         '[DISC] Discovery window complete: ${nodes.length} nodes${discoverySuccess ? ', queued ${nodes.length} API payloads' : ''}');
 
-    _lastDiscPing = null;
     if (_pendingDisable) {
       await _executePendingDisable('after discovery window');
       return;
     }
     _scheduleNextDiscovery();
-    if (discoverySuccess) {
+    if (discoverySuccess && (!_wardriving || _sweepCanAsk)) {
       _maybeStartScopeRunner(nodes, position, discWrites);
     }
   }
@@ -2782,8 +2822,14 @@ class PingService {
     if (candidates.isEmpty) return;
 
     cancelScopeRunner('superseded');
-    final cap = clock.now().add(ScopeRunner.maxRunnerLifetime);
-    final hardStop = earliest.isBefore(cap) ? earliest : cap;
+    final now = clock.now();
+    final cap = now.add(ScopeRunner.maxRunnerLifetime);
+    final nextSweep = _wardriving ? _schedule.nextDiscoveryMs : null;
+    final waitForFlood = nextSweep != null && nextSweep != _schedule.nextDueMs;
+    final deadline = waitForFlood
+        ? now.add(Duration(milliseconds: nextSweep - wardrivingClock()))
+        : earliest;
+    final hardStop = deadline.isBefore(cap) ? deadline : cap;
     final ScopeRunner? runner;
     try {
       runner = factory(hardStop: hardStop, cancel: ScopeCancelToken());
@@ -2795,9 +2841,14 @@ class PingService {
     runner.isCurrent = () => identical(_currentScopeRunner, runner);
     _currentScopeRunner = runner;
     final discPersisted = Future.wait(discWrites).then((_) {});
-    unawaited(
-        runner.run(candidates, discPersisted: discPersisted).whenComplete(() {
-      if (identical(_currentScopeRunner, runner)) _currentScopeRunner = null;
+    if (waitForFlood) _scopeAfterFlood = Completer<void>();
+    unawaited(runner.run(candidates,
+        discPersisted: discPersisted,
+        afterFlood: _scopeAfterFlood?.future).whenComplete(() {
+      if (identical(_currentScopeRunner, runner)) {
+        _scopeAfterFlood = null;
+        _currentScopeRunner = null;
+      }
     }));
   }
 
@@ -2901,7 +2952,8 @@ class PingService {
   // ============================================
 
   /// Start targeted mode - subscribes to trace data and sends first trace
-  Future<void> _startTargetedMode(bool Function()? abort) async {
+  Future<void> _startTargetedMode(bool Function()? abort,
+      {required bool restore}) async {
     debugLog('[TRACE] Starting targeted mode for repeater $_targetRepeaterId');
 
     // Create trace tracker
@@ -2929,12 +2981,22 @@ class PingService {
       }
     });
 
-    // Send first trace immediately
+    // A border crossing keeps the same target and remaining wait. A missed
+    // Trace slot did not open a listening window, so advance by its interval.
+    final due = _nextTraceMs;
+    if (restore && due != null) {
+      final remaining = due - wardrivingClock();
+      _scheduleNextTargetedPing(delayMs: remaining > 0
+          ? remaining
+          : _autoPingIntervalMs - (-remaining % _autoPingIntervalMs));
+      return;
+    }
+    _nextTraceMs = null;
     await _sendTargetedPing(abort);
   }
 
   /// Stop targeted mode - cleans up tracker and subscription
-  void _stopTargetedMode() {
+  void _stopTargetedMode({bool keepDistanceAnchor = false}) {
     debugLog('[TRACE] Stopping targeted mode');
     _targetedTimer?.cancel();
     _targetedTimer = null;
@@ -2943,7 +3005,10 @@ class PingService {
     unifiedRxHandler?.traceTracker = null;
     _traceTracker?.dispose();
     _traceTracker = null;
-    _lastTargetedPosition = null;
+    if (!keepDistanceAnchor) {
+      _lastTargetedPosition = null;
+      _nextTraceMs = null;
+    }
   }
 
   /// Send a targeted ping (trace path) and start listening window
@@ -3109,6 +3174,11 @@ class PingService {
         final tag = await permit.dispatch(() =>
             _connection.sendTracePath(repeaterIdBytes, hopBytes: traceBytes));
 
+        if (_disposed || epoch != _sendEpoch) return;
+        if (wardrivingMinimumSeconds != null) {
+          _nextTraceMs = wardrivingClock() +
+              _rxListeningWindow.inMilliseconds + _autoPingIntervalMs;
+        }
         // Start tracking with the tag
         _traceTracker?.startTracking(
           tag: tag,
@@ -3130,6 +3200,7 @@ class PingService {
         // traces too, not just TX (#501)
         _gpsService.markActivityPosition(position);
       } catch (e) {
+        if (_disposed || epoch != _sendEpoch) return;
         _pingInProgress = false;
         debugError('[TRACE] Failed to send trace: $e');
         if (_pendingDisable) {
@@ -3212,14 +3283,18 @@ class PingService {
   }
 
   /// Schedule next targeted ping after interval
-  void _scheduleNextTargetedPing() {
+  void _scheduleNextTargetedPing({int? delayMs}) {
     if (_disposed || !_autoPingEnabled || !_targetedModeEnabled) {
       debugLog('[TRACE] Not in targeted mode, not scheduling next trace');
       return;
     }
 
     _targetedTimer?.cancel();
-    _targetedTimer = Timer(Duration(milliseconds: _autoPingIntervalMs), () {
+    final wait = delayMs ?? _autoPingIntervalMs;
+    if (wardrivingMinimumSeconds != null) {
+      _nextTraceMs = wardrivingClock() + wait;
+    }
+    _targetedTimer = Timer(Duration(milliseconds: wait), () {
       debugLog('[TRACE] Targeted ping timer fired');
       if (_disposed) return;
       if (_connection.currentStep != ConnectionStep.connected) {
@@ -3237,10 +3312,9 @@ class PingService {
     });
 
     // Notify callback for countdown display
-    onAutoPingScheduled?.call(_autoPingIntervalMs, _skipReason);
+    onAutoPingScheduled?.call(wait, _skipReason);
 
-    debugLog(
-        '[TRACE] Next targeted ping scheduled in ${_autoPingIntervalMs}ms');
+    debugLog('[TRACE] Next targeted ping scheduled in ${wait}ms');
   }
 
   /// Stop any active TX echo tracking window

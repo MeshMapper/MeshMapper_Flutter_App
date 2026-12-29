@@ -20,6 +20,8 @@ import 'package:mesh_mapper/services/custom_api_service.dart';
 import 'package:mesh_mapper/services/server_config.dart';
 import 'package:pointycastle/export.dart';
 
+import 'server_revision_fixture.dart';
+
 /// A disposable P-256 key derived the way the shared protocol vectors are.
 class _Key implements ReadKey {
   _Key(String name)
@@ -367,7 +369,7 @@ void main() {
         region: 'YOW', path: '/get_repeaters.php', operationId: operationId(1));
     final stale = reads.credential(read());
     await started.future;
-    ServerConfig.useLive();
+    invalidateServerRevision();
     ServerConfig.useDev();
     final fresh = reads.credential(read());
     final rejected = expectLater(stale, throwsA(isA<GrantFailure>()));
@@ -864,13 +866,22 @@ void main() {
         'scope_token': 'scope',
       }
     ]);
-    final rows = await forwarded.future.timeout(const Duration(seconds: 5));
-    expect(rows.single,
-        {'type': 'RX', 'lat': 0.0, 'lon': 0.0, 'timestamp': clock});
+    await Future<void>.delayed(Duration.zero);
+    final rows = ServerConfig.isAlpha
+        ? const []
+        : await forwarded.future.timeout(const Duration(seconds: 5));
+    if (ServerConfig.isAlpha) {
+      expect(ServerConfig.isDev, isTrue);
+      expect(forwarded.isCompleted, isFalse);
+    } else {
+      expect(rows.single,
+          {'type': 'RX', 'lat': 0.0, 'lon': 0.0, 'timestamp': clock});
+    }
     final text = [jsonEncode(rows), ...lines].join('\n');
     final privateFields = [
-      for (final name in CustomApiService.privateFields)
-        if ((rows.single as Map).containsKey(name)) name,
+      for (final row in rows)
+        for (final name in CustomApiService.privateFields)
+          if ((row as Map).containsKey(name)) name,
       for (final secret in [...secrets, 'own-forwarding-key', 'transfer-1'])
         if (text.contains(secret)) secret,
     ];
@@ -926,6 +937,8 @@ void main() {
       () => at(main, '/wardrive-api.php/border', AuthScope.mapping),
       () => at(main, '/wardrive-api.php/repeater', AuthScope.mapping),
       () => at(main, '/debug/submitdebug.php/create-ticket', AuthScope.mapping),
+      if (ServerConfig.isAlpha)
+        () => at(main, '/debug/submitdebug.php/create-ticket', AuthScope.debugUpload),
       () => at('https://yow.dev.meshmapper.net', '/app_coverage.php',
           AuthScope.mapping),
       () => at('http://dev.meshmapper.net', '/wardrive-api.php/wardrive',
@@ -953,7 +966,7 @@ void main() {
     }
     // A server switch after preparation invalidates the operation.
     final stale = wardrive();
-    ServerConfig.useLive();
+    invalidateServerRevision();
     await expectLater(sent.send(stale), throwsA(isA<GrantFailure>()));
     expect(calls, 0);
   });
@@ -994,7 +1007,9 @@ void main() {
   test('a refusal on a report, device or repeater route stays with its request',
       () async {
     const routes = [
-      ('/debug/submitdebug.php/create-ticket', AuthScope.debugUpload),
+      (ServerConfig.isAlpha
+          ? '/debug/submitdebug.php/request-upload'
+          : '/debug/submitdebug.php/create-ticket', AuthScope.debugUpload),
       ('/wardrive-api.php/devices', AuthScope.deviceReport),
       ('/wardrive-api.php/repeater', AuthScope.repeaterMine),
     ];
@@ -1230,7 +1245,7 @@ void main() {
         devicePlatform: 'ios',
         userNotes: 'notes');
 
-    test('all four actions are signed, carry no key and keep the token',
+    test('available debug actions are signed, carry no key and keep the token',
         () async {
       final result = await service().submitBugReport(
           title: 'Crash',
@@ -1242,19 +1257,29 @@ void main() {
           appVersion: '1.4.3',
           devicePlatform: 'ios',
           debugFiles: [log]);
-      expect(result.success, isTrue);
-      expect(result.uploadedFileCount, 1);
-      expect(calls,
-          ['create-ticket', 'request-upload', 'upload', 'upload-complete']);
+      if (ServerConfig.isAlpha) {
+        expect(result.success, isFalse);
+        expect(result.errorMessage, 'Use Discord for Alpha feedback.');
+        expect(calls, isEmpty);
+        expect(installation.issued, 0);
+        expect(await upload(service()), isTrue);
+      } else {
+        expect(result.success, isTrue);
+        expect(result.uploadedFileCount, 1);
+      }
+      expect(calls, [
+        if (!ServerConfig.isAlpha) 'create-ticket',
+        'request-upload', 'upload', 'upload-complete',
+      ]);
       // The peer accepted every proof, and refuses a body with a key.
       expect(peer.seen.map((entry) => entry.signed), everyElement(isTrue));
-      expect(peer.seen.map((entry) => entry.op).toSet().length, 4);
-      final sent = utf8.decode(wire[2].bodyBytes, allowMalformed: true);
+      expect(peer.seen.map((entry) => entry.op).toSet().length, calls.length);
+      final sent = utf8.decode(wire[wire.length - 2].bodyBytes, allowMalformed: true);
       expect(sent, contains('line one\nline two\n'));
       expect(sent, contains(token));
       expect(sent, isNot(contains('name="key"')));
-      expect(wire[2].url.query, 'session_id=$session');
-      final complete = jsonDecode(wire[3].body) as Map;
+      expect(wire[wire.length - 2].url.query, 'session_id=$session');
+      final complete = jsonDecode(wire.last.body) as Map;
       expect(complete['upload_token'], token);
       expect(complete['session_id'], session);
       for (final request in wire) {
@@ -1281,6 +1306,12 @@ void main() {
             appVersion: '1.5.0',
             devicePlatform: 'android');
         expect(result.success, isFalse);
+        if (ServerConfig.isAlpha) {
+          expect(result.errorMessage, 'Use Discord for Alpha feedback.');
+          expect(installation.issued, 0);
+          expect(calls, isEmpty);
+          continue;
+        }
         expect(result.errorMessage, contains('Installation Status'));
         expect(result.errorMessage, isNot(contains('GrantFailure')));
         expect(result.errorMessage, isNot(contains('Network error')));
@@ -1321,13 +1352,21 @@ void main() {
       refusals['create-ticket'] = _Peer.denial(403, 'proof_invalid');
       final content = await report();
       expect(content.success, false);
-      expect(content.errorMessage, 'The server did not accept this request.');
+      expect(content.errorMessage, ServerConfig.isAlpha
+          ? 'Use Discord for Alpha feedback.'
+          : 'The server did not accept this request.');
       expect(installation.refused, isEmpty);
       // A refusal of the installation still asks for verification.
       refusals['create-ticket'] = _Peer.denial(403, 'install_revoked');
       final revoked = await report();
-      expect(revoked.errorMessage, contains('App verification is needed'));
-      expect(installation.refused.single.$1, AuthStatus.installRevoked);
+      if (ServerConfig.isAlpha) {
+        expect(revoked.errorMessage, 'Use Discord for Alpha feedback.');
+        expect(installation.issued, 0);
+        expect(installation.refused, isEmpty);
+      } else {
+        expect(revoked.errorMessage, contains('App verification is needed'));
+        expect(installation.refused.single.$1, AuthStatus.installRevoked);
+      }
     });
 
     test('a file changed after its session opened is never sent', () async {
@@ -1343,7 +1382,7 @@ void main() {
     test('a server change stops the session before its token or file leaves',
         () async {
       during = (route) {
-        if (route == 'request-upload') ServerConfig.useLive();
+        if (route == 'request-upload') invalidateServerRevision();
       };
       expect(await upload(service()), isFalse);
       expect(calls, ['request-upload']);
@@ -1353,7 +1392,7 @@ void main() {
       final debug = service();
       during = (route) {
         if (route == 'upload') {
-          ServerConfig.useLive();
+          invalidateServerRevision();
           ServerConfig.useDev();
         }
       };
@@ -1373,7 +1412,7 @@ void main() {
           appVersion: '1.4.3',
           platform: 'ios');
       expect(opened!.uploadToken, token);
-      ServerConfig.useLive();
+      invalidateServerRevision();
       ServerConfig.useDev();
       expect(
           await debug.uploadFileAttempt(

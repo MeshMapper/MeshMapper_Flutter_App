@@ -236,7 +236,11 @@ void main() {
     await tester.tap(find.text('How mapping works'));
     await tester.pumpAndSettle();
     expect(find.text('Check nearby repeaters'), findsOneWidget);
-    expect(find.text('Auto-Stop After Idle'), findsOneWidget);
+    expect(find.textContaining('30 minutes'), findsOneWidget);
+    expect(find.textContaining('14 days'), findsOneWidget);
+    expect(find.text('No reply'), findsOneWidget);
+    expect(find.byType(SwitchListTile), findsNothing);
+    expect(find.text('Discovery Drop'), findsNothing);
     await tester.pageBack();
     await tester.pumpAndSettle();
     await tester.tap(find.text('Advanced'));
@@ -248,15 +252,23 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('CARpeaters'));
     await tester.pumpAndSettle();
-    expect(find.text('CARpeater Filter'), findsOneWidget);
+    expect(find.text('CARpeater Filter'), findsNothing);
+    expect(find.text('My CARpeaters'), findsOneWidget);
+    expect(find.text('Add CARpeater'), findsOneWidget);
+    expect(find.text('Regional CARpeaters'), findsOneWidget);
+    expect(find.text('Strong Signal Filter'), findsNothing);
     await tester.pageBack();
     await tester.pumpAndSettle();
     await tester.tap(find.text('Auto Skip'));
     await tester.pumpAndSettle();
     expect(find.text('Smart Pinging'), findsNothing);
-    expect(find.widgetWithText(SwitchListTile, 'Auto Skip'), findsOneWidget);
-    await tester.tap(find.byIcon(Icons.info_outline).first);
-    await tester.pumpAndSettle();
+    expect(find.byType(SwitchListTile), findsNothing);
+    for (final label in ['Scope Discovery', 'Ask repeaters again after',
+      'Auto-Stop After Idle', 'Timing and filters', 'Discovery Drop']) {
+      expect(find.text(label), findsNothing);
+    }
+    expect(find.textContaining('7 days'), findsOneWidget);
+    expect(find.textContaining('flood echo'), findsOneWidget);
     expect(find.textContaining('Your radio keeps listening.'), findsOneWidget);
     expect(find.textContaining('Hybrid'), findsNothing);
     expect(tester.takeException(), isNull);

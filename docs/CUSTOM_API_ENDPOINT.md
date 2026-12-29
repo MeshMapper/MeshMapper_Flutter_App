@@ -173,6 +173,8 @@ A failed discovery (no node answered) is only sent when the user or region has *
 }
 ```
 
+In 1.6 Alpha, a completed Discovery with no eligible response produces one failed DISC. Skipped or interrupted checks and unanswered scope queries do not produce this record. Alpha targets Dev and does not forward to custom endpoints.
+
 **Example (failed discovery - no nodes responded):**
 
 ```json

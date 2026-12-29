@@ -22,6 +22,7 @@ import 'package:mesh_mapper/services/ping_service.dart';
 import 'package:mesh_mapper/services/recent_coverage_service.dart';
 import 'package:mesh_mapper/services/scope_discovery/scope_discovery_rules.dart';
 import 'package:mesh_mapper/services/scope_discovery/scope_runner.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/services/wakelock_service.dart';
 
 import 'meshcore/scope_test_support.dart' as lease_support;
@@ -107,6 +108,7 @@ class _FakeConnection implements MeshCoreConnection {
 
   /// Runs at the moment a discovery reaches the radio.
   void Function()? onDiscoveryWrite;
+  bool failDiscovery = false;
 
   _FakeConnection(this.t0);
 
@@ -140,6 +142,8 @@ class _FakeConnection implements MeshCoreConnection {
   @override
   Future<({Uint8List tag, DateTime sentAt})> sendDiscoveryRequest() async {
     onDiscoveryWrite?.call();
+    if (failDiscovery) throw StateError('write rejected');
+    RadioPermit.current!.submitting();
     events.add('disc@$_ms');
     const own = [1, 2, 3, 4];
     for (final r in replies) {
@@ -169,9 +173,11 @@ class _FakeApiQueue implements ApiQueueService {
   /// When set, every DISC write parks on it.
   Completer<void>? discGate;
   int discWrites = 0;
+  int drops = 0;
 
   @override
   dynamic noSuchMethod(Invocation invocation) {
+    if (invocation.memberName == #enqueueDiscDrop) drops++;
     if (invocation.memberName == #enqueueDisc) {
       discWrites++;
       return discGate?.future ?? Future<void>.value();
@@ -321,11 +327,14 @@ class _Scenario {
   /// Runs after every schedule the service announces.
   void Function(int ms, String? reason)? onScheduled;
   late final PingService ping;
+  bool Function(String)? blocked;
 
   _Scenario(this.async,
       {bool withRunner = true, int intervalMs = 30000, bool smartPing = false})
       : t0 = clock.now() {
     ping = PingService(
+      isRegionalCarpeaterKey: (key) => blocked?.call(key) ?? false,
+      wardrivingClock: () => async.elapsed.inMilliseconds,
       radioPermit: (_) => RadioPermit(() => true),
       gpsService: gps,
       connection: conn,
@@ -337,6 +346,7 @@ class _Scenario {
       discoveryWindowTimer: DiscoveryWindowTimer(),
       deviceId: 'TEST',
     )
+      ..finishTag = ((_, __, ___) async {})
       ..getSessionId = (() => 'OTT-20260926-0001')
       ..reserveTag = ((_, __) async => const IssuedTag(1, '2YVNPAr5OIw'))
       ..onAutoPingScheduled = (ms, reason) {
@@ -414,6 +424,140 @@ List<String> _timeline(
 }
 
 void main() {
+  group('automatic Wardriving sweeps', () {
+    _Scenario start(FakeAsync time, {int? minimum, bool slow = false}) {
+      final s = _Scenario(time, smartPing: true);
+      if (slow) s.conn.replyDelay = const Duration(seconds: 2);
+      s.ping.wardrivingMinimumSeconds = () => minimum;
+      s.ping.getDiscDropEnabled = () => true;
+      s.ping.enableAutoPing(passiveMode: true);
+      return s;
+    }
+
+    test('both automatic lanes defer and a manual send keeps its cooldown', () {
+      fakeAsync((time) {
+        final s = start(time, minimum: 30);
+        s.coverage = RecentCoverage.covered;
+        final held = <BankedPingType>[];
+        s.ping.onPingDeferred = (_, __, kind) => held.add(kind);
+        time.elapse(const Duration(seconds: 16));
+        expect(held, [BankedPingType.discovery, BankedPingType.tx]);
+        expect(s.ping.wardrivingManualReady, isTrue);
+        s.ping.sendTxPing();
+        time.elapse(const Duration(seconds: 6));
+        expect(s.ping.getRemainingManualCooldownSeconds(), 9);
+        expect(s.ping.wardrivingManualReady, isFalse);
+        expect(s.conn.events.where((e) => e.startsWith('tx@')), ['tx@16000']);
+        expect(s.conn.events.where((e) => e.startsWith('disc@')), isEmpty);
+        expect(s.queue.drops, 0);
+        expect(s.radio.asks, isEmpty);
+        s.ping.dispose();
+      });
+    });
+
+    test('a direct-only sweep has 23 seconds for scope checks', () {
+      fakeAsync((time) {
+        final s = start(time);
+        time.elapse(const Duration(seconds: 30));
+        expect(s.built.single.hardStop.difference(s.built.single.at),
+            const Duration(seconds: 23));
+        expect(s.radio.asks, hasLength(2));
+        expect(s.conn.events.where((e) => e.startsWith('tx@')), isEmpty);
+        expect(s.queue.drops, 0);
+        s.ping.dispose();
+      });
+    });
+
+    test('8 seconds before a flood cannot fit an ask, 10 after fits one', () {
+      fakeAsync((time) {
+        final s = start(time, minimum: 30);
+        time.elapse(const Duration(milliseconds: 19999));
+        expect(s.radio.asks, isEmpty);
+        expect(s.conn.events, contains('tx@15000'));
+        time.elapse(const Duration(milliseconds: 10001));
+        expect(s.radio.asks.single.at.difference(s.t0), const Duration(seconds: 20));
+        expect(s.conn.events, contains('disc@30000'));
+        expect(s.radio.overlaps, isEmpty);
+        expect(s.queue.drops, 0);
+        s.ping.dispose();
+      });
+    });
+
+    test('a transfer entirely inside the Discovery listen drops its candidates', () {
+      fakeAsync((time) {
+        final s = start(time, minimum: 30);
+        time.elapse(const Duration(seconds: 2));
+        s.ping.setSessionRecoveryInProgress(true);
+        time.elapse(const Duration(seconds: 2));
+        s.ping.setSessionRecoveryInProgress(false);
+        time.elapse(const Duration(seconds: 26));
+        expect(s.radio.asks, isEmpty);
+        expect(s.conn.events, contains('disc@30000'));
+        s.ping.dispose();
+      });
+    });
+
+    test('a slower responder cannot fit even after the flood', () {
+      fakeAsync((time) {
+        final s = start(time, minimum: 30, slow: true);
+        time.elapse(const Duration(seconds: 30));
+        expect(s.radio.asks, isEmpty);
+        expect(s.conn.events, containsAllInOrder(['tx@15000', 'disc@30000']));
+        s.ping.dispose();
+      });
+    });
+
+    for (final event in ['Stop', 'transfer', 'deferral', 'persistence failure']) {
+      test('$event discards outstanding candidates', () {
+        fakeAsync((time) {
+          final s = start(time, minimum: 30);
+          if (event == 'persistence failure') s.queue.discGate = Completer<void>();
+          time.elapse(const Duration(seconds: 8));
+          if (event == 'Stop') s.ping.disableAutoPing();
+          if (event == 'transfer') s.ping.cancelScopeRunner('zone transfer');
+          if (event == 'deferral') s.coverage = RecentCoverage.covered;
+          time.elapse(const Duration(seconds: 23));
+          expect(s.radio.asks, isEmpty);
+          expect(s.queue.drops, 0);
+          s.ping.dispose();
+        });
+      });
+    }
+
+    for (final outcome in ['no reply', 'filtered', 'partial', 'cancelled',
+      'write failure', 'deferred']) {
+      test('one DROP only for a completed empty sweep ($outcome)', () {
+        fakeAsync((time) {
+          final s = start(time, minimum: 30);
+          var aborted = 0;
+          s.ping.onDiscPingAborted = (_) => aborted++;
+          if (outcome == 'no reply' || outcome == 'cancelled') {
+            s.conn.replies.clear();
+          }
+          if (outcome == 'write failure') s.conn.failDiscovery = true;
+          if (outcome == 'deferred') s.coverage = RecentCoverage.covered;
+          if (outcome == 'partial' || outcome == 'filtered') {
+            s.blocked =
+                (key) => outcome == 'filtered' || key.startsWith('11');
+          }
+          time.elapse(const Duration(seconds: 4));
+          if (outcome == 'no reply' || outcome == 'cancelled') {
+            expect(s.ping.pendingDiscovery, isNotNull);
+          }
+          expect(s.queue.drops, 0);
+          if (outcome == 'cancelled') s.ping.forceDisableAutoPing();
+          time.elapse(const Duration(seconds: 24));
+          expect(s.queue.drops, ['no reply', 'filtered'].contains(outcome) ? 1 : 0);
+          expect(s.queue.discWrites, outcome == 'partial' ? 1 : 0);
+          expect(s.ping.pendingDiscovery, isNull);
+          expect(aborted, outcome == 'write failure' ||
+              (ServerConfig.isAlpha && outcome == 'cancelled') ? 1 : 0);
+          s.ping.dispose();
+        });
+      });
+    }
+  });
+
   test('Alpha flood refresh releases an active background scope listen', () {
     fakeAsync((async) {
       final s = _Scenario(async);

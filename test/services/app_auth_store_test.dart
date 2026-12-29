@@ -186,6 +186,63 @@ void main() {
       await directory.delete(recursive: true);
     });
 
+    if (ServerConfig.isAlpha) {
+      for (final prior in [
+        null,
+        {'dev': true},
+        {'dev': false},
+        {'version': 1, 'environment': 'live', 'legacy_key_removed': false},
+        {'version': 1, 'environment': 'dev', 'legacy_key_removed': true},
+        {'version': 2, 'environment': 'unknown', 'legacy_key_removed': true},
+        {'custom': true, 'domain': 'unknown.example.invalid'},
+        'dev',
+      ]) {
+        test('Alpha starts on Dev without migrating the saved choice $prior',
+            () async {
+          if (prior != null) {
+            await preferences.put(ServerSettingsStore.settingsKey, prior);
+          }
+          final before = preferences.toMap();
+          keys.serverKey = 'synthetic-retired-dev-key';
+          keys.locked = true;
+          final first = settings.applyAtStartup();
+          expect(ServerSettingsStore(keys: keys).applyAtStartup(), same(first));
+          expect((await first).dev, isTrue);
+          ServerConfig.useLive();
+          expect(ServerConfig.isDev, isTrue);
+          expect(ServerConfig.apiKey, isEmpty);
+          expect(keys.reads, 0);
+          expect(keys.serverKey, 'synthetic-retired-dev-key');
+          expect(preferences.toMap(), before);
+        });
+      }
+
+      test('Alpha developer mode leaves the internal server choice intact',
+          () async {
+        await _legacyDev(preferences, keys);
+        const raw = {
+          'developerModeEnabled': true,
+          'customApiEnabled': true,
+          'customApiUrl': 'https://forward.example.invalid/',
+          'autoPingInterval': 'malformed',
+        };
+        await preferences.put('preferences', raw);
+        await expectLater(settings.save(preferences, ServerSettings.live),
+            throwsStateError);
+        await expectLater(settings.disableDeveloperMode(preferences, {}),
+            throwsStateError);
+        await settings.saveLockedDeveloperMode(preferences, false);
+        await preferences.close();
+        expect((await settings.applyAtStartup()).dev, isTrue);
+        preferences = await Hive.openBox(ServerSettingsStore.preferencesBoxName);
+        expect(preferences.get(ServerSettingsStore.settingsKey), {'dev': true});
+        expect(preferences.get(ServerSettingsStore.lockedModeKey), isFalse);
+        expect(preferences.get('preferences'), raw);
+        expect(keys.serverKey, 'synthetic-retired-dev-key');
+      });
+      return;
+    }
+
     test('upgrade_from_dev preserves the effective choice without the old key',
         () async {
       await _legacyDev(preferences, keys);
@@ -861,6 +918,12 @@ void main() {
         };
       });
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      if (ServerConfig.isAlpha) {
+        expect((await ServerSettingsStore().applyAtStartup()).dev, isTrue);
+        expect(calls, isEmpty);
+        expect(box.get(ServerSettingsStore.settingsKey), {'dev': true});
+        return;
+      }
       await expectLater(
           ServerSettingsStore().applyAtStartup(), throwsException);
       expect(calls, ['readRetiredDevKey', 'deleteRetiredDevKey']);
@@ -995,11 +1058,19 @@ void main() {
         {'status': 'unexpected'}
       ]) {
         read = outcome;
+        if (ServerConfig.isAlpha) {
+          expect((await ServerSettingsStore().applyAtStartup()).dev, isTrue);
+          expect(reads, 0);
+          expect(deletes, 0);
+          expect(box.get(ServerSettingsStore.settingsKey), {'dev': true});
+          continue;
+        }
         await expectLater(ServerSettingsStore().applyAtStartup(),
             throwsA(isA<AuthStoreException>()));
         expect(box.get(ServerSettingsStore.settingsKey), {'dev': true});
         expect(deletes, 0);
       }
+      if (ServerConfig.isAlpha) return;
       read = {'status': 'present', 'nonblank': true};
       failBeforeMarker = true;
       await expectLater(

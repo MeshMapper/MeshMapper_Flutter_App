@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/services/recent_coverage_service.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/utils/mvt_cells.dart';
 
 /// Smart Pinging's lookup. The service keeps the covered cells of every z13
@@ -150,6 +151,31 @@ void main() {
     (int, int) cellOf(double la, double lo) =>
         ((la / 0.0027).floor(), (lo / 0.00384).floor());
 
+    test('both lanes follow grid changes and discard the previous host',
+        () async {
+      for (final size in [300, 100, 300]) {
+        fetches.answers['2373/2933'] = size == 300
+            ? tileWithCells([cellOf(lat, lon)], statuses: [2])
+            : tileWithCells([]);
+        svc.configure(zone: 'YOW', gridSize: size, days: 7, enabled: true);
+        await svc.onPosition(lat, lon);
+        for (final tx in [false, true]) {
+          expect(svc.isCovered(lat, lon, forTx: tx),
+              size == 300 ? RecentCoverage.covered : RecentCoverage.clear);
+        }
+        expect(fetches.calls.last.days, 7);
+        expect(fetches.calls.last.gsize, size);
+      }
+      svc.configure(zone: 'YYZ', gridSize: 300, days: 7, enabled: true);
+      expect(svc.isCovered(lat, lon, forTx: false), RecentCoverage.unknown);
+      expect(svc.isCovered(lat, lon, forTx: true), RecentCoverage.unknown);
+      fetches.answers['2373/2933'] = tileWithCells([cellOf(lat, lon)], statuses: [5]);
+      await svc.onPosition(lat, lon);
+      expect(fetches.calls.last.zone, 'YYZ');
+      expect(svc.isCovered(lat, lon, forTx: false), RecentCoverage.unknown);
+      expect(svc.isCovered(lat, lon, forTx: true), RecentCoverage.unknown);
+    });
+
     test('unknown before any tile has loaded', () {
       expect(svc.isCovered(lat, lon, forTx: true), RecentCoverage.unknown);
     });
@@ -280,6 +306,21 @@ void main() {
       expect(svc.loadedTileCount, 0);
       expect(svc.isCovered(lat, lon, forTx: true), RecentCoverage.unknown);
     });
+
+    if (ServerConfig.isAlpha) {
+      test('only raw status 1 or 2 can suppress either automatic lane', () async {
+        for (final status in [-1, 0, 1, 2, 3, 4, 5, 6]) {
+          svc.clear();
+          fetches.answers['2373/2933'] =
+              tileWithCells([cellOf(lat, lon)], statuses: [status]);
+          await svc.onPosition(lat, lon);
+          for (final tx in [false, true]) {
+            expect(svc.isCovered(lat, lon, forTx: tx) == RecentCoverage.covered,
+                status == 1 || status == 2, reason: 'st=$status, TX=$tx');
+          }
+        }
+      });
+    }
 
     test('a session mark is covered at once, even with no tile', () {
       svc.markCovered(lat, lon, CoverageColor.green);

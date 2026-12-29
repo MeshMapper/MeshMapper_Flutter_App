@@ -19,45 +19,47 @@ void main() {
   });
   tearDown(ServerConfig.resetForTest);
 
-  group('Live (the default)', () {
+  group('build default', () {
+    const host = ServerConfig.isAlpha ? 'dev.meshmapper.net' : 'meshmapper.net';
+    const suffix = ServerConfig.isAlpha ? '@dev.meshmapper.net' : '';
     test('every address is the one the app has always used', () {
-      expect(ServerConfig.isDev, isFalse);
-      expect(ServerConfig.baseDomain, 'meshmapper.net');
-      expect(ApiService.baseUrl, 'https://meshmapper.net');
+      expect(ServerConfig.isDev, ServerConfig.isAlpha);
+      expect(ServerConfig.baseDomain, host);
+      expect(ApiService.baseUrl, 'https://$host');
       expect(ApiService.wardriveEndpoint,
-          'https://meshmapper.net/wardrive-api.php/wardrive');
+          'https://$host/wardrive-api.php/wardrive');
       expect(ApiService.geoAuthStatusUrl,
-          'https://meshmapper.net/wardrive-api.php/status');
+          'https://$host/wardrive-api.php/status');
       expect(ApiService.geoAuthUrl,
-          'https://meshmapper.net/wardrive-api.php/auth');
+          'https://$host/wardrive-api.php/auth');
       expect(ApiService.borderUrl,
-          'https://meshmapper.net/wardrive-api.php/border');
+          'https://$host/wardrive-api.php/border');
       expect(ApiService.deviceCatalogUrl,
-          'https://meshmapper.net/wardrive-api.php/devices');
+          'https://$host/wardrive-api.php/devices');
       expect(RepeaterAdminApi.endpoint,
-          'https://meshmapper.net/wardrive-api.php/repeater');
-      expect(ServerConfig.regionHost('YOW'), 'yow.meshmapper.net');
-      expect(ServerConfig.regionUrl('ONQC'), 'https://onqc.meshmapper.net');
-      expect(PortalApi.baseUrl, 'https://portal.meshmapper.net');
-      expect(ServerConfig.portalHost, 'portal.meshmapper.net');
+          'https://$host/wardrive-api.php/repeater');
+      expect(ServerConfig.regionHost('YOW'), 'yow.$host');
+      expect(ServerConfig.regionUrl('ONQC'), 'https://onqc.$host');
+      expect(PortalApi.baseUrl, 'https://portal.$host');
+      expect(ServerConfig.portalHost, 'portal.$host');
       expect(DebugSubmitService.baseUrl,
-          'https://meshmapper.net/debug/submitdebug.php');
-      expect(ServerConfig.onboardingUrl, 'https://meshmapper.net/?onboarding');
+          'https://$host/debug/submitdebug.php');
+      expect(ServerConfig.onboardingUrl, 'https://$host/?onboarding');
     });
 
     test('the key is the build-time key', () {
-      expect(ApiService.apiKey, _liveKey);
-      expect(ServerConfig.apiKey, _liveKey);
+      expect(ApiService.apiKey, ServerConfig.isAlpha ? '' : _liveKey);
+      expect(ServerConfig.apiKey, ServerConfig.isAlpha ? '' : _liveKey);
     });
 
     test('storage names are the ones a normal install already has', () {
-      expect(ServerConfig.storageSuffix, '');
-      expect(ServerConfig.scoped('offline_sessions'), 'offline_sessions');
-      expect(SecureTokenStore.tokenKey, 'portal_app_token');
-      expect(SecureTokenStore.pendingPkceKey, 'portal_pending_pkce');
-      expect(DeviceModelService.catalogCacheKey, 'device_catalog_v1');
-      expect(DeviceModelService.outboxKey, 'device_catalog_unknown_outbox_v1');
-      expect(ServerConfig.recordTag, isNull);
+      expect(ServerConfig.storageSuffix, suffix);
+      expect(ServerConfig.scoped('offline_sessions'), 'offline_sessions$suffix');
+      expect(SecureTokenStore.tokenKey, 'portal_app_token$suffix');
+      expect(SecureTokenStore.pendingPkceKey, 'portal_pending_pkce$suffix');
+      expect(DeviceModelService.catalogCacheKey, 'device_catalog_v1$suffix');
+      expect(DeviceModelService.outboxKey, 'device_catalog_unknown_outbox_v1$suffix');
+      expect(ServerConfig.recordTag, ServerConfig.isAlpha ? host : null);
     });
   });
 
@@ -96,7 +98,7 @@ void main() {
     test('the key is the dev key, and Live gets its own back', () {
       expect(ApiService.apiKey, _devKey);
       ServerConfig.useLive();
-      expect(ApiService.apiKey, _liveKey);
+      expect(ApiService.apiKey, ServerConfig.isAlpha ? _devKey : _liveKey);
     });
 
     test('everything stored is named for the server', () {
@@ -116,21 +118,22 @@ void main() {
       expect(ServerConfig.ownsRecord(null), isFalse, reason: 'untagged = Live');
       expect(ServerConfig.ownsRecord('other.example.org'), isFalse);
       ServerConfig.useLive();
-      expect(ServerConfig.ownsRecord(null), isTrue);
+      expect(ServerConfig.ownsRecord(null), !ServerConfig.isAlpha);
       expect(ServerConfig.ownsRecord(''), isFalse);
-      expect(ServerConfig.ownsRecord('dev.meshmapper.net'), isFalse);
+      expect(ServerConfig.ownsRecord('dev.meshmapper.net'), ServerConfig.isAlpha);
     });
 
     test('a change of server bumps the revision, a repeat does not', () {
       final before = ServerConfig.revision.value;
+      const step = ServerConfig.isAlpha ? 0 : 1;
       ServerConfig.useDev();
       expect(ServerConfig.revision.value, before);
       ServerConfig.useLive();
-      expect(ServerConfig.revision.value, before + 1);
+      expect(ServerConfig.revision.value, before + step);
       ServerConfig.useLive();
-      expect(ServerConfig.revision.value, before + 1);
+      expect(ServerConfig.revision.value, before + step);
       ServerConfig.useDev();
-      expect(ServerConfig.revision.value, before + 2);
+      expect(ServerConfig.revision.value, before + 2 * step);
     });
   });
 
@@ -143,7 +146,7 @@ void main() {
 
   group('the app cannot be pointed anywhere else', () {
     test('there are exactly two base domains, both fixed', () {
-      expect(ServerConfig.baseDomain, ServerConfig.liveDomain);
+      expect(ServerConfig.baseDomain, ServerConfig.isAlpha ? ServerConfig.devDomain : ServerConfig.liveDomain);
       ServerConfig.useDev();
       expect(ServerConfig.baseDomain, ServerConfig.devDomain);
       expect(

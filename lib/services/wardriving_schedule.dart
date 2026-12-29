@@ -30,7 +30,7 @@ class WardrivingSchedule {
   static const _discoveryListenMs = 7000;
   static const _floodListenMs = 5000;
 
-  int _start = 0;
+  int _start = -1;
   int? _discovery;
   int? _flood;
   int _interval = 0;
@@ -45,6 +45,9 @@ class WardrivingSchedule {
   WardrivingAttempt? _inFlight;
   int? _manualTarget;
   RadioAction? _held;
+
+  /// Absolute end of this sweep, even when a flood comes first.
+  int? get nextDiscoveryMs => _discovery;
 
   int? get nextDueMs {
     final discovery = _discovery;
@@ -75,11 +78,18 @@ class WardrivingSchedule {
 
   /// Omit the minimum for a direct drive. Supply it only after the member
   /// scope, session grant and radio configuration have all been confirmed.
-  void start({int? minimumFloodSeconds}) {
+  void start({int? minimumFloodSeconds, bool restore = false}) {
     stop();
-    _start = nowMs();
-    if (_start < 0) return;
-    _discovery = _start;
+    final now = nowMs();
+    if (now < 0) return;
+    if (restore && _start >= 0) {
+      // The same radio kept its clock while the destination was admitting
+      // the drive. Discard every slot that elapsed during the transfer.
+      _discovery = _future(_start, _discoveryMs, now);
+    } else {
+      _start = now;
+      _discovery = now;
+    }
     if (minimumFloodSeconds != null) {
       resumeFloods(minimumFloodSeconds: minimumFloodSeconds);
     }
