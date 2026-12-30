@@ -224,6 +224,7 @@ void main() {
     expect(find.text('Coverage Opacity'), findsOneWidget);
     expect(find.text('Grid Mode'), findsNothing);
     expect(find.text('Recent Only'), findsNothing);
+    expect(find.text('Preview').hitTestable(), findsOneWidget);
     await _tap(tester, 'Offline Maps');
     await _tap(tester, 'Use Downloaded Tiles Only');
     await _back(tester);
@@ -251,6 +252,11 @@ void main() {
     expect(find.text('Color Accessibility'), findsNothing);
     expect(find.text('Coverage Opacity'), findsOneWidget);
     expect(find.text('70%'), findsOneWidget);
+    expect(find.text('Preview').hitTestable(), findsOneWidget);
+    final preview = tester.getCenter(find.text('Preview'));
+    expect(preview.dy,
+        greaterThan(tester.getBottomLeft(find.text('Coverage Opacity')).dy));
+    expect(preview.dy, lessThan(tester.getTopLeft(find.byType(Slider)).dy));
     state.updatePreferences(state.preferences.copyWith(
       colorVisionType: 'deuteranopia',
       smartPingRecentCoverageOnly: true,
@@ -258,6 +264,9 @@ void main() {
     ));
     await tester.pumpAndSettle();
     expect(find.text('90%'), findsOneWidget);
+    final chip = tester.widget<MapRepeaterChip>(find.byType(MapRepeaterChip));
+    expect(chip.accent,
+        ColorPalettes.forType(ColorVisionType.deuteranopia).repeaterActive);
     for (var percent = 30; percent <= 100; percent += 10) {
       final slider = tester.widget<Slider>(find.byType(Slider));
       expect(slider.divisions, 7);

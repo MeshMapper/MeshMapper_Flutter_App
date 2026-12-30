@@ -202,23 +202,33 @@ class MapSettingsPage extends StatelessWidget {
     final value = app.preferences.coverageOverlayOpacity.clamp(0.3, 1.0);
     String percentage(double opacity) => '${(opacity * 100).round()}%';
     final percent = percentage(value);
-    return ListTile(
+    final slider = Semantics(
+      label: title,
+      child: Slider(
+        value: value,
+        min: 0.3,
+        max: 1,
+        divisions: 7,
+        label: percent,
+        semanticFormatterCallback: percentage,
+        onChanged: app.setCoverageOverlayOpacity,
+      ),
+    );
+    final tile = ListTile(
       leading: const Icon(Icons.opacity),
       title: Text(title),
-      subtitle: Semantics(
-        label: title,
-        child: Slider(
-          value: value,
-          min: 0.3,
-          max: 1,
-          divisions: 7,
-          label: percent,
-          semanticFormatterCallback: percentage,
-          onChanged: app.setCoverageOverlayOpacity,
-        ),
-      ),
+      subtitle: ServerConfig.isAlpha ? null : slider,
       trailing: Text(percent),
     );
+    if (!ServerConfig.isAlpha) return tile;
+    return Column(children: [
+      tile,
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: _MapSample(height: 140, prefs: app.preferences),
+      ),
+      slider,
+    ]);
   }
 
   Widget _mapOverview(BuildContext context, AppStateProvider app) {
