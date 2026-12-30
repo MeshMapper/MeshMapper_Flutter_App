@@ -209,7 +209,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildPortraitAppBarTitle(AppStateProvider appState) {
-    if (ServerConfig.isAlpha) return _antennaMenu(appState, showTitle: true);
+    if (ServerConfig.isAlpha) return MapRadioHeader(appState);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -227,60 +227,6 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
       ],
-    );
-  }
-
-  Widget _antennaMenu(AppStateProvider app, {bool showTitle = false}) {
-    final prefs = app.preferences;
-    final antenna = !prefs.externalAntennaSet
-        ? 'Set antenna'
-        : prefs.externalAntenna ? 'In the open' : 'Enclosed';
-    final unset = app.isConnected && !prefs.externalAntennaSet;
-    final alert = Theme.of(context).brightness == Brightness.dark
-        ? const Color(0xffffce75) : const Color(0xff925000);
-    return InkWell(
-      onTap: app.isConnected ? () => showAntennaPositionPicker(context, app) : null,
-      child: SizedBox(
-        height: showTitle ? 48 : 32,
-        child: FittedBox(
-          fit: BoxFit.scaleDown,
-          alignment: Alignment.centerLeft,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (showTitle)
-                const Text('MeshMapper', style: TextStyle(fontSize: 18)),
-              Row(mainAxisSize: MainAxisSize.min, children: [
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 96),
-                  child: Text(app.headerRadioName ?? 'Disconnected',
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12)),
-                ),
-                if (app.isConnected) ...[
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    decoration: unset ? BoxDecoration(
-                      color: alert.withValues(alpha: .12),
-                      border: Border.all(color: alert),
-                      borderRadius: BorderRadius.circular(5),
-                    ) : null,
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      Icon(Icons.settings_input_antenna, size: 14, color: unset ? alert : null),
-                      const SizedBox(width: 3),
-                      Text(antenna, style: TextStyle(fontSize: 12,
-                          color: unset ? alert : null, fontWeight: FontWeight.w600)),
-                      Icon(Icons.expand_more, size: 16, color: unset ? alert : null),
-                    ]),
-                  ),
-                ],
-              ]),
-            ],
-          ),
-        ),
-      ),
     );
   }
 
@@ -759,7 +705,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 data: const IconThemeData(color: Colors.white),
                 child: DefaultTextStyle.merge(
                   style: const TextStyle(color: Colors.white),
-                  child: _antennaMenu(appState),
+                  child: MapRadioHeader(appState, landscape: true),
                 ),
               ),
             )
@@ -1616,5 +1562,68 @@ class _HomeScreenState extends State<HomeScreen> {
     if (percent >= 50) return Colors.green;
     if (percent >= 20) return Colors.orange;
     return Colors.red;
+  }
+}
+
+/// Radio name and antenna shortcut in the Alpha map header.
+class MapRadioHeader extends StatelessWidget {
+  const MapRadioHeader(this.app, {super.key, this.landscape = false});
+
+  final AppStateProvider app;
+  final bool landscape;
+
+  @override
+  Widget build(BuildContext context) {
+    final connected = app.isConnected;
+    final prefs = app.preferences;
+    final unset = !prefs.externalAntennaSet;
+    final antenna = unset
+        ? 'Set antenna'
+        : prefs.externalAntenna ? 'In the open' : 'Enclosed';
+    final alert = Theme.of(context).brightness == Brightness.dark
+        ? const Color(0xffffce75) : const Color(0xff925000);
+    final name = connected ? app.headerRadioName ?? 'Connected radio' : 'MeshMapper';
+    final position = Container(
+      padding: unset ? const EdgeInsets.symmetric(horizontal: 4) : null,
+      decoration: unset ? BoxDecoration(
+        color: alert.withValues(alpha: .12),
+        border: Border.all(color: alert),
+        borderRadius: BorderRadius.circular(5),
+      ) : null,
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(Icons.settings_input_antenna, size: 14, color: unset ? alert : null),
+        const SizedBox(width: 4),
+        Text(antenna, style: TextStyle(fontSize: 12, color: unset ? alert : null,
+            fontWeight: unset ? FontWeight.w600 : FontWeight.normal)),
+        const SizedBox(width: 2),
+        Icon(Icons.expand_more, size: 16, color: unset ? alert : null),
+      ]),
+    );
+    return InkWell(
+      onTap: connected ? () => showAntennaPositionPicker(context, app) : null,
+      child: SizedBox(
+        height: landscape ? 32 : 48,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (!landscape || connected)
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: landscape ? 156 : 220),
+                  child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: landscape ? 13 : 18)),
+                ),
+              if (connected)
+                position
+              else
+                const Text('Disconnected', style: TextStyle(fontSize: 12)),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }

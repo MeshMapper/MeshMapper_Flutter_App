@@ -803,7 +803,9 @@ class _ConnectionScreenState extends State<ConnectionScreen>
       zoneName: appState.offlineMode ? null : appState.zoneName,
       zoneCode: appState.offlineMode ? null : appState.zoneCode,
       groupCode: appState.offlineMode ? null : appState.zoneGroupCode,
-      channels: appState.offlineMode ? [] : appState.regionalChannels,
+      // Switching offline keeps the current RX validator until disconnect.
+      channels: !ServerConfig.isAlpha && appState.offlineMode
+          ? [] : appState.regionalChannels,
       scope: appState.offlineMode
           ? null
           : ServerConfig.isAlpha
@@ -1756,35 +1758,29 @@ class _ConnectionScreenState extends State<ConnectionScreen>
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         child: Row(
           children: [
-            // The leading group absorbs the leftover width (replacing a
-            // Spacer) so the slots chip stays pinned right while a long city
-            // name ellipsizes instead of overflowing on a narrow phone.
-            Expanded(
-              child: Row(
-                children: [
-                  // Location chip (city name). This is the only variable-width
-                  // chip, so it is the one that gives way when space runs out.
-                  Flexible(
-                    child: _buildChip(
-                      icon: locationIcon,
-                      text: locationText,
-                      color: locationColor,
-                      onTap: locationTap,
-                    ),
-                  ),
-
-                  // IATA code chip (only when in zone)
-                  if (iataCode != null) ...[
-                    const SizedBox(width: 8),
-                    _buildChip(
-                      icon: Icons.flight,
-                      text: iataCode,
-                      color: Colors.blue,
-                    ),
-                  ],
-                ],
-              ),
-            ),
+            Expanded(child: LayoutBuilder(builder: (context, constraints) {
+              final location = _buildChip(
+                icon: locationIcon,
+                text: locationText,
+                color: locationColor,
+                onTap: locationTap,
+              );
+              final code = iataCode;
+              final region = code == null ? null : _buildChip(
+                icon: Icons.flight,
+                text: code,
+                color: Colors.blue,
+              );
+              // Keep the group code readable beside the pinned capacity chip.
+              if (ServerConfig.isAlpha && region != null &&
+                  constraints.maxWidth < MediaQuery.textScalerOf(context).scale(130)) {
+                return Wrap(spacing: 8, runSpacing: 4, children: [location, region]);
+              }
+              return Row(children: [
+                Flexible(child: location),
+                if (region != null) ...[const SizedBox(width: 8), region],
+              ]);
+            })),
 
             if (!ServerConfig.isAlpha || !appState.offlineMode) ...[
               const SizedBox(width: 8),

@@ -5,6 +5,7 @@ import 'package:mesh_mapper/models/connection_state.dart';
 import 'package:mesh_mapper/models/user_preferences.dart';
 import 'package:mesh_mapper/providers/app_state_provider.dart';
 import 'package:mesh_mapper/screens/connection_screen.dart';
+import 'package:mesh_mapper/screens/home_screen.dart';
 import 'package:mesh_mapper/screens/onboarding/onboarding_prompt_gate.dart';
 import 'package:mesh_mapper/services/bluetooth/ble_connect_retry_policy.dart';
 import 'package:mesh_mapper/services/server_config.dart';
@@ -35,7 +36,7 @@ void main() {
     final power = find.text('Reported power');
     expect(
         tester.getTopLeft(antenna).dy, lessThan(tester.getTopLeft(power).dy));
-    expect(find.text('Regional configuration'), findsOneWidget);
+    expect(find.text('Channels used for RX'), findsOneWidget);
     expect(find.text('Wardriving scope'), findsOneWidget);
     expect(find.text('#ottawa'), findsOneWidget);
     expect(find.byIcon(Icons.lock_outline), findsOneWidget);
@@ -62,6 +63,42 @@ void main() {
   });
 
   if (ServerConfig.isAlpha) {
+    testWidgets('map leads with the radio and keeps antenna placement editable',
+        (tester) async {
+      final app = _DirectState();
+      addTearDown(app.dispose);
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(appBar: AppBar(title: ListenableBuilder(
+          listenable: app,
+          builder: (_, __) => MapRadioHeader(app),
+        ))),
+      ));
+      expect(find.text('MeshMapper'), findsNothing);
+      expect(tester.getTopLeft(find.text('MrAlders0n_Car')).dy,
+          lessThan(tester.getTopLeft(find.text('In the open')).dy));
+      await tester.tap(find.text('In the open'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Enclosed'));
+      await tester.pumpAndSettle();
+      expect(find.text('Enclosed'), findsOneWidget);
+      expect(app.autoPingEnabled, isFalse);
+      app.updatePreferences(const UserPreferences(externalAntennaSet: false));
+      await tester.pumpAndSettle();
+      expect(find.text('Set antenna'), findsOneWidget);
+    });
+
+    testWidgets('disconnected map restores the app name without antenna actions',
+        (tester) async {
+      final app = _PairingErrorState();
+      addTearDown(app.dispose);
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(appBar: AppBar(title: MapRadioHeader(app))),
+      ));
+      expect(find.text('MeshMapper'), findsOneWidget);
+      expect(find.text('Disconnected'), findsOneWidget);
+      expect(find.byIcon(Icons.settings_input_antenna), findsNothing);
+    });
+
     testWidgets('restoring a saved antenna never opens the picker',
         (tester) async {
       final app = _DirectState()
@@ -200,6 +237,10 @@ void main() {
       expect(find.text('ONQC'), findsNothing);
       expect(find.text('#ottawa'), findsNothing);
       expect(find.text('Go Online'), findsOneWidget);
+      await tester.tap(find.text('Channels used for RX'));
+      await tester.pumpAndSettle();
+      expect(find.text('#testing'), findsOneWidget);
+      expect(find.text('Active region'), findsNothing);
       expect(find.textContaining('MeshMapper Development'), findsOneWidget);
     });
 
@@ -215,6 +256,13 @@ void main() {
         tester.view.physicalSize = size;
         await tester.pumpWidget(_host(app));
         await tester.pumpAndSettle();
+        if (find.text('#analyzertest').evaluate().isEmpty) {
+          final channels = find.text('Channels used for RX');
+          await tester.ensureVisible(channels);
+          await tester.pumpAndSettle();
+          await tester.tap(channels);
+          await tester.pumpAndSettle();
+        }
         await tester.ensureVisible(find.text('#analyzertest'));
         await tester.pumpAndSettle();
         expect(find.text('Disconnect').hitTestable(), findsOneWidget);
@@ -539,6 +587,10 @@ class _DirectState extends _ConnectedAppState {
   String get displayZoneName => 'Ottawa–Quebec Corridor';
   @override
   String get zoneGroupCode => 'ONQC';
+  @override
+  String get shortZoneCode => 'ONQC';
+  @override
+  String get headerRadioName => 'MrAlders0n_Car';
   @override
   String get zoneCode => 'YOW';
   @override

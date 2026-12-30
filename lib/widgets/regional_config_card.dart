@@ -144,93 +144,107 @@ class RegionalConfigCard extends StatelessWidget {
                     ? '#$personalScope'
                     : 'Choose in Advanced';
     final colors = theme.colorScheme;
-    final filters = {'Public', '#wardriving', if (!isOfflineMode) ...channels};
-    Widget field(String title, Widget value) => ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 30),
+    final rxChannels = {'Public', '#wardriving', ...channels};
+    final titleStyle = TextStyle(fontSize: 15, fontWeight: FontWeight.w500,
+        color: colors.onSurface);
+    final valueStyle = TextStyle(fontSize: 14, color: colors.onSurfaceVariant);
+    final divider = Divider(height: 1, indent: 14, endIndent: 14,
+        color: colors.outline);
+    Widget field(IconData icon, String title, String value, {bool locked = false}) =>
+        Container(
+          constraints: const BoxConstraints(minHeight: 46),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
           child: Row(children: [
-            Expanded(
-                child: Text(title,
-                    style: const TextStyle(fontWeight: FontWeight.w500))),
-            Flexible(
-                child: Align(alignment: Alignment.centerRight, child: value)),
+            Icon(icon, size: 21, color: colors.onSurfaceVariant),
+            const SizedBox(width: 12),
+            Expanded(flex: 3, child: Text(title, style: titleStyle)),
+            const SizedBox(width: 8),
+            Flexible(flex: 2, child: Align(alignment: Alignment.centerRight,
+                child: Text(value, textAlign: TextAlign.end, style: valueStyle))),
+            if (locked) ...[
+              const SizedBox(width: 5),
+              Icon(Icons.lock_outline, size: 16, color: colors.onSurfaceVariant,
+                  semanticLabel: zoneCode == null ? 'Set by your region' : 'Set by $zoneCode'),
+            ],
           ]),
         );
+
     return Card(
       margin: EdgeInsets.zero,
       elevation: 0,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Regional configuration',
-              style: theme.textTheme.titleSmall?.copyWith(
-                  color: colors.primary, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 3),
-          if (!isOfflineMode && groupCode != null)
-            field(
-                'Region',
-                Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                        color: colors.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(8)),
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      const Icon(Icons.flight, size: 12),
-                      const SizedBox(width: 4),
-                      Flexible(
-                          child: Text(groupCode!,
-                              style: const TextStyle(fontSize: 12))),
-                    ]),
-                  ),
-                  if (zoneCode != null) ...[
-                    Icon(Icons.chevron_right,
-                        size: 16, color: colors.onSurfaceVariant),
-                    Text(zoneCode!,
-                        style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: colors.primary)),
-                  ],
-                ])),
-          field(
-              'Wardriving scope',
-              Row(mainAxisSize: MainAxisSize.min, children: [
-                Flexible(
-                    child: Text(label,
-                        textAlign: TextAlign.end,
-                        style: TextStyle(color: colors.onSurfaceVariant))),
-                if (fixed) ...[
-                  const SizedBox(width: 5),
-                  Icon(Icons.lock_outline,
-                      size: 16,
-                      color: colors.onSurfaceVariant,
-                      semanticLabel: zoneCode == null
-                          ? 'Set by your region'
-                          : 'Set by $zoneCode'),
-                ],
-              ])),
-          const SizedBox(height: 4),
-          const Text('Receive filters',
-              style: TextStyle(fontWeight: FontWeight.w500)),
-          const SizedBox(height: 7),
-          Wrap(spacing: 6, runSpacing: 6, children: [
-            for (final filter in filters)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                    color: colors.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(7)),
-                child: Text(filter,
-                    style: TextStyle(
-                        fontSize: 12.5, color: colors.onSurfaceVariant)),
+      clipBehavior: Clip.antiAlias,
+      child: Column(mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (!isOfflineMode && groupCode != null && zoneCode != null) ...[
+          field(Icons.location_on_outlined, 'Active region', zoneCode!),
+          divider,
+        ],
+        field(Icons.tag, 'Wardriving scope', label, locked: fixed),
+        divider,
+        ExpansionTile(
+          shape: const Border(),
+          collapsedShape: const Border(),
+          tilePadding: const EdgeInsets.symmetric(horizontal: 14),
+          childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+          minTileHeight: 48,
+          dense: true,
+          iconColor: colors.onSurfaceVariant,
+          collapsedIconColor: colors.onSurfaceVariant,
+          title: Row(children: [
+            Icon(Icons.tune, size: 21, color: colors.onSurfaceVariant),
+            const SizedBox(width: 12),
+            Expanded(child: Row(children: [
+              Flexible(child: Text('Channels used for RX', style: titleStyle)),
+              IconButton(
+                tooltip: 'About RX channels',
+                icon: const Icon(Icons.info_outline, size: 19),
+                color: colors.onSurfaceVariant,
+                onPressed: () => _showChannelInfo(context),
               ),
+            ])),
+            Text('${rxChannels.length}', style: valueStyle),
           ]),
-          if (isOfflineMode) ...[
-            const SizedBox(height: 12),
-            const Text(
-                'Drives are saved on this device for later upload to MeshMapper Development.'),
+          children: [
+            Align(alignment: Alignment.centerLeft, child: Wrap(
+              spacing: 6, runSpacing: 6,
+              children: [
+                for (final channel in rxChannels)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: colors.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    child: Text(channel, style: valueStyle.copyWith(fontSize: 12.5)),
+                  ),
+              ],
+            )),
           ],
-        ]),
+        ),
+        if (isOfflineMode)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(14, 4, 14, 12),
+            child: Text('Drives are saved on this device for later upload to MeshMapper Development.'),
+          ),
+      ]),
+    );
+  }
+
+  void _showChannelInfo(BuildContext context) {
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: const Text('Which channels count for RX?'),
+        content: const Text(
+          'For text messages, only the listed channels count toward receive (RX) coverage.\n\n'
+          'MeshMapper decrypts each message on your phone and checks for readable text. '
+          'This helps prevent damaged packets from creating false coverage.\n\n'
+          'These checks don’t change the channels on your radio.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Got it')),
+        ],
       ),
     );
   }
