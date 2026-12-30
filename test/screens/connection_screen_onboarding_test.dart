@@ -36,7 +36,7 @@ void main() {
     final power = find.text('Reported power');
     expect(
         tester.getTopLeft(antenna).dy, lessThan(tester.getTopLeft(power).dy));
-    expect(find.text('Channels used for RX'), findsOneWidget);
+    expect(find.text('RX Channels'), findsOneWidget);
     expect(find.text('Wardriving scope'), findsOneWidget);
     expect(find.text('#ottawa'), findsOneWidget);
     expect(find.byIcon(Icons.lock_outline), findsOneWidget);
@@ -237,7 +237,7 @@ void main() {
       expect(find.text('ONQC'), findsNothing);
       expect(find.text('#ottawa'), findsNothing);
       expect(find.text('Go Online'), findsOneWidget);
-      await tester.tap(find.text('Channels used for RX'));
+      await tester.tap(find.text('RX Channels'));
       await tester.pumpAndSettle();
       expect(find.text('#testing'), findsOneWidget);
       expect(find.text('Active region'), findsNothing);
@@ -257,7 +257,7 @@ void main() {
         await tester.pumpWidget(_host(app));
         await tester.pumpAndSettle();
         if (find.text('#analyzertest').evaluate().isEmpty) {
-          final channels = find.text('Channels used for RX');
+          final channels = find.text('RX Channels');
           await tester.ensureVisible(channels);
           await tester.pumpAndSettle();
           await tester.tap(channels);

@@ -194,7 +194,7 @@ class RegionalConfigCard extends StatelessWidget {
             Icon(Icons.tune, size: 21, color: colors.onSurfaceVariant),
             const SizedBox(width: 12),
             Expanded(child: Row(children: [
-              Flexible(child: Text('Channels used for RX', style: titleStyle)),
+              Flexible(child: Text('RX Channels', style: titleStyle)),
               IconButton(
                 tooltip: 'About RX channels',
                 icon: const Icon(Icons.info_outline, size: 19),

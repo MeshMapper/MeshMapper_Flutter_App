@@ -21,13 +21,13 @@ void main() {
       expect(find.byIcon(Icons.lock_outline), findsOneWidget);
       expect(find.text('#west'), findsNothing);
       expect(find.text('3'), findsOneWidget);
-      await tester.tap(find.text('Channels used for RX'));
+      await tester.tap(find.text('RX Channels'));
       await tester.pumpAndSettle();
       for (final name in ['Public', '#wardriving', '#west']) {
         expect(find.text(name), findsOneWidget);
       }
 
-      await tester.tap(find.text('Channels used for RX'));
+      await tester.tap(find.text('RX Channels'));
       await tester.pumpAndSettle();
       expect(find.text('#west'), findsNothing);
 
