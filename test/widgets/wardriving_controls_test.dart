@@ -210,6 +210,15 @@ class _Drive extends ChangeNotifier implements AppStateProvider {
   @override
   bool isConnected = true;
   @override
+  bool isAutoReconnecting = false;
+
+  void setConnection(bool connected, {bool reconnecting = false}) {
+    isConnected = connected;
+    isAutoReconnecting = reconnecting;
+    notifyListeners();
+  }
+
+  @override
   String? zoneName;
   @override
   String? targetRepeaterId;
@@ -478,30 +487,74 @@ void main() {
       expect(drive.autoPingEnabled, isFalse);
     });
 
-    testWidgets('saved flood preference stays quiet when disconnected',
-        (tester) async {
-      final drive = _Drive()
-        ..preferences = const UserPreferences(includeScopedFloods: true)
-        ..isConnected = false
-        ..floodUnavailableReason = 'Connect to a radio first.';
-      for (final compact in [false, true]) {
+    for (final landscape in [false, true]) {
+      testWidgets('Connect Radio replaces idle controls when disconnected '
+          '(landscape: $landscape)', (tester) async {
+        final drive = _Drive()
+          ..preferences = const UserPreferences(
+              externalAntennaSet: true, includeScopedFloods: true)
+          ..isConnected = false
+          ..floodUnavailableReason = 'Connect to a radio first.';
+        var connectRequests = 0;
         await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
-            value: drive,
-            child: MaterialApp(
-                home: Scaffold(
-                    body: SizedBox(
-                        width: 393,
-                        child: WardrivingPanel(
-                            landscape: compact))))));
-        await tester.pumpAndSettle();
+          value: drive,
+          child: MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: landscape ? 740 : 320,
+                child: NotificationListener<ConnectRadioNotification>(
+                  onNotification: (_) {
+                    connectRequests++;
+                    return true;
+                  },
+                  child: WardrivingPanel(landscape: landscape),
+                ),
+              ),
+            ),
+          ),
+        ));
+        final connect = find.text('Connect Radio');
+        expect(connect, findsOneWidget);
         expect(find.byIcon(Icons.send), findsNothing);
         expect(find.textContaining('paused'), findsNothing);
         expect(find.text('Connect to a radio first.'), findsNothing);
+        expect(find.text('Admin'), findsNothing);
+        expect(find.text('Trace'), findsNothing);
+        expect(find.text('Start Wardriving'), findsNothing);
+        await tester.tap(connect);
+        await tester.pumpAndSettle();
+        expect(connectRequests, 1);
+        expect(drive.autoPingEnabled, isFalse);
+        expect(drive.manualSends, 0);
+
+        drive.setConnection(true);
+        await tester.pumpAndSettle();
+        expect(connect, findsNothing);
         expect(find.text('Admin'), findsOneWidget);
         expect(find.text('Trace'), findsOneWidget);
-        await tester.tap(find.text('Start Wardriving'));
-        expect(drive.autoPingEnabled, isFalse);
-      }
+        expect(find.text('Start Wardriving'), findsOneWidget);
+
+        drive.setConnection(false, reconnecting: true);
+        await tester.pumpAndSettle();
+        expect(connect, findsNothing);
+        drive.setConnection(false);
+        await tester.pumpAndSettle();
+        expect(connect, findsOneWidget);
+      });
+    }
+
+    testWidgets('a radio drop during a drive keeps Stop available',
+        (tester) async {
+      final drive = _Drive()
+        ..autoPingEnabled = true
+        ..isConnected = false;
+      await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+          value: drive,
+          child: const MaterialApp(home: Scaffold(body: WardrivingPanel()))));
+      expect(find.text('Connect Radio'), findsNothing);
+      await tester.tap(find.text('Stop Wardriving'));
+      await tester.pumpAndSettle();
+      expect(find.text('Connect Radio'), findsOneWidget);
     });
 
     testWidgets('resume is explicit and uses the currently permitted scope',

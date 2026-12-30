@@ -2289,6 +2289,11 @@ bool _floodsPaused(AppStateProvider app) =>
     app.isConnected && !app.isTargetedModeRunning &&
     !app.listeningOnly && app.preferences.includeScopedFloods && !app.scopedFloodsActive;
 
+/// Ask the main scaffold to open its existing Connect tab.
+class ConnectRadioNotification extends Notification {
+  const ConnectRadioNotification();
+}
+
 /// Alpha keeps the primary action in the same place through every mode.
 class WardrivingPanel extends StatelessWidget {
   const WardrivingPanel({super.key, this.landscape = false, this.onHide});
@@ -2306,6 +2311,10 @@ class WardrivingPanel extends StatelessWidget {
       s.preferences.personalFloodScopes,
     ));
     final app = context.read<AppStateProvider>();
+    if (!app.isConnected && !app.autoPingEnabled && app.isAutoReconnecting) {
+      // The map already shows the retry prompt and its Cancel action.
+      return const SizedBox.shrink();
+    }
     final colors = _DriveColors(context);
     return ListenableBuilder(
       listenable: app.timerListenable,
@@ -2357,6 +2366,23 @@ class WardrivingPanel extends StatelessWidget {
   Widget _buttons(BuildContext context, AppStateProvider app, _DriveColors colors, bool paused) {
     final trace = app.isTargetedModeRunning;
     final running = app.autoPingEnabled;
+    if (!running && !app.isConnected) {
+      return SizedBox(
+        width: double.infinity,
+        height: 50,
+        child: FilledButton.icon(
+          style: FilledButton.styleFrom(
+            backgroundColor: Colors.red.shade800,
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            textStyle: colors.label.copyWith(fontSize: 16, fontWeight: FontWeight.w700),
+          ),
+          onPressed: () => const ConnectRadioNotification().dispatch(context),
+          icon: const Icon(Icons.bluetooth),
+          label: const FittedBox(fit: BoxFit.scaleDown, child: Text('Connect Radio')),
+        ),
+      );
+    }
     if (!running && app.listeningOnly) return listeningControls(app);
     final stopping = app.isPendingDisable;
     final enabled = !stopping && (running || (app.isConnected &&

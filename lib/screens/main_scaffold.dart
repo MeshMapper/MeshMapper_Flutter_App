@@ -17,6 +17,7 @@ import '../services/precise_location_gate.dart';
 import '../services/server_config.dart';
 import '../utils/debug_logger_io.dart';
 import '../widgets/app_toast.dart';
+import '../widgets/ping_controls.dart' show ConnectRadioNotification;
 import 'home_screen.dart';
 import 'log_screen.dart';
 import 'connection_screen.dart';
@@ -57,7 +58,13 @@ class _MainScaffoldState extends State<MainScaffold> {
   // Built per frame so the Log screen knows when it is the tab on screen:
   // the IndexedStack keeps every tab alive, so being built says nothing.
   List<Widget> _screens(bool allowAntennaPrompt) => [
-        const HomeScreen(),
+        NotificationListener<ConnectRadioNotification>(
+          onNotification: (_) {
+            _selectTab(3);
+            return true;
+          },
+          child: const HomeScreen(),
+        ),
         LogScreen(active: _selectedIndex == 1),
         const GraphScreen(),
         ConnectionScreen(allowAntennaPrompt: allowAntennaPrompt),
