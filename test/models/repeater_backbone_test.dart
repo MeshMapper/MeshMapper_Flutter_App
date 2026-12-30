@@ -20,6 +20,23 @@ void main() {
         if (createdAt != null) 'created_at': createdAt,
       };
 
+  test('use 72 hours until the region or repeater supplies a cutoff', () {
+    final original = Repeater.staleHoursFallback;
+    addTearDown(() => Repeater.staleHoursFallback = original);
+    Repeater heard(int hours) => Repeater.fromJson(base()
+      ..remove('stale_time')
+      ..['last_heard'] = nowSeconds - hours * 3600);
+
+    expect(heard(71).isActive, isTrue);
+    expect(heard(73).isDead, isTrue);
+    Repeater.staleHoursFallback = 12;
+    expect(heard(13).isDead, isTrue);
+    Repeater.staleHoursFallback = 96;
+    expect(heard(85).isActive, isTrue);
+    final expired = Repeater.fromJson(base(staleTime: nowSeconds - 1));
+    expect(expired.isDead, isTrue);
+  });
+
   group('absent is the normal case', () {
     test('a response with no backbone key is simply not backbone', () {
       final r = Repeater.fromJson(base());

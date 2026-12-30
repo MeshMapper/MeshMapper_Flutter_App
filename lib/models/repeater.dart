@@ -8,7 +8,7 @@ class Repeater {
   /// Zone-level fallback for stale threshold, updated from the status API's
   /// `stale_repeater_hours` field. Used only when a repeater lacks a
   /// per-repeater [staleTime].
-  static int staleHoursFallback = 24;
+  static int staleHoursFallback = 72;
 
   /// Advertised short ID. This can collide with another repeater.
   final String id;
@@ -418,7 +418,7 @@ class Repeater {
     return DateTime.now().difference(heard).inHours < staleHoursFallback;
   }
 
-  /// Check if the repeater has not been heard in the past 24 hours
+  /// Whether the repeater has passed its configured stale age.
   bool get isDead => !isActive;
 
   /// True when this repeater should be drawn in the backbone accent.
