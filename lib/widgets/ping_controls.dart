@@ -2372,8 +2372,6 @@ class WardrivingPanel extends StatelessWidget {
         height: 50,
         child: FilledButton.icon(
           style: FilledButton.styleFrom(
-            backgroundColor: Colors.red.shade800,
-            foregroundColor: Colors.white,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
             textStyle: colors.label.copyWith(fontSize: 16, fontWeight: FontWeight.w700),
           ),

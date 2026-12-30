@@ -515,6 +515,9 @@ void main() {
         ));
         final connect = find.text('Connect Radio');
         expect(connect, findsOneWidget);
+        final label = tester.element(connect);
+        final button = label.findAncestorWidgetOfExactType<Material>();
+        expect(button?.color, Theme.of(label).colorScheme.primary);
         expect(find.byIcon(Icons.send), findsNothing);
         expect(find.textContaining('paused'), findsNothing);
         expect(find.text('Connect to a radio first.'), findsNothing);
