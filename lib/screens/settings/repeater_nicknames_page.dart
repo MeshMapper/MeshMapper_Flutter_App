@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/app_state_provider.dart';
+import '../../services/server_config.dart';
 import '../../utils/public_key.dart';
 import '../../utils/repeater_nicknames.dart';
 import '../../widgets/repeater_nickname_dialog.dart';
@@ -153,6 +154,9 @@ class RepeaterNicknameList extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
 
+    const explanation = 'Use short names in Top Heard and repeater details. '
+        'Nicknames are saved on this device and don’t rename the repeater.';
+
     if (entries.isEmpty) {
       return Center(
         child: SingleChildScrollView(
@@ -164,9 +168,11 @@ class RepeaterNicknameList extends StatelessWidget {
                   size: 40, color: scheme.onSurfaceVariant),
               const SizedBox(height: 12),
               Text(
-                'Give repeaters your own short names, like Mell for 5007. '
-                'They show instead of the ID in Top Heard, and as the name '
-                'on the Live Activity, CarPlay, Apple Watch and Siri.',
+                ServerConfig.isAlpha
+                    ? explanation
+                    : 'Give repeaters your own short names, like Mell for 5007. '
+                        'They show instead of the ID in Top Heard, and as the name '
+                        'on the Live Activity, CarPlay, Apple Watch and Siri.',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodyMedium,
               ),
@@ -192,6 +198,12 @@ class RepeaterNicknameList extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
       children: [
+        if (ServerConfig.isAlpha)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 6, 8, 14),
+            child: Text(explanation,
+                style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant)),
+          ),
         SettingsSectionCard(title: 'Nicknames', children: [
           for (final e in entries)
             ListTile(

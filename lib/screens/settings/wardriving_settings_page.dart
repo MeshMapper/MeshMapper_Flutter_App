@@ -16,7 +16,6 @@ enum _Page {
   overview('Wardriving'),
   help('How mapping works'),
   trace('Trace Mode'),
-  skip('Auto Skip'),
   carpeaters('CARpeaters'),
   advanced('Advanced');
 
@@ -40,22 +39,13 @@ class WardrivingSettingsPage extends StatelessWidget {
     final active = app.currentFloodScope;
     final saved = app.preferences.savedCarpeaters.length;
     return Column(children: [
-      SettingsSectionCard(title: 'Mapping', children: [
+      SettingsSectionCard(children: [
         ListTile(
-          leading: Icon(PingSymbol.discovery.icon,
-              color: PingSymbol.discovery.accent(context)),
           title: const Text('How mapping works'),
-          subtitle: const Text('Listen and check repeaters and scopes automatically.'),
+          subtitle: const Text('MeshMapper checks nearby repeaters and skips recently '
+              'mapped squares to reduce airtime.'),
           trailing: const Icon(Icons.info_outline),
           onTap: () => _open(context, _Page.help),
-        ),
-        ListTile(
-          leading: Icon(PingSymbol.skipped.icon,
-              color: PingSymbol.skipped.accent(context)),
-          title: const Text('Auto Skip'),
-          subtitle: const Text('Skip automatic requests in squares mapped in the last 7 days.'),
-          trailing: const Icon(Icons.info_outline),
-          onTap: () => _open(context, _Page.skip),
         ),
       ]),
       SettingsSectionCard(children: [
@@ -81,7 +71,7 @@ class WardrivingSettingsPage extends StatelessWidget {
           title: const Text('Advanced'),
           subtitle: Text(active != null
               ? 'Scoped floods · #$active'
-              : 'Scoped floods and radio settings'),
+              : 'Ping distance and radio settings'),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => _open(context, _Page.advanced),
         ),
@@ -90,81 +80,45 @@ class WardrivingSettingsPage extends StatelessWidget {
   }
 
   Widget _help(BuildContext context, AppStateProvider app) {
-    return Column(children: [
-      SettingsSectionCard(title: 'During a drive', children: [
-        ListTile(
-          leading: Icon(PingSymbol.received.icon,
-              color: PingSymbol.received.accent(context)),
-          title: const Text('Listen for traffic'),
-          subtitle: const Text('Record packets your radio hears as you move.'),
-        ),
-        ListTile(
-          leading: Icon(PingSymbol.discovery.icon,
-              color: PingSymbol.discovery.accent(context)),
-          title: const Text('Check nearby repeaters'),
-          subtitle: const Text('Every 30 seconds, Discovery checks whether you have '
-              'moved far enough to send a direct request.'),
-        ),
-        ListTile(
-          leading: Icon(PingSymbol.flood.icon,
-              color: PingSymbol.flood.accent(context)),
-          title: const Text('Scoped floods'),
-          subtitle: const Text('Optional floods use their own timer and need a named '
-              'scope, a free slot and radio confirmation. Discovery works without them.'),
-        ),
-        const ListTile(
-          leading: Icon(Icons.travel_explore),
-          title: Text('Scope Discovery'),
-          subtitle: Text('When online, check up to three nearby repeaters after '
-              'Discovery if there’s time. Recheck known scopes after 14 days.'),
-        ),
-        ScopeDiscoveryFirmwareNote(show: app.scopeDiscoveryNeedsNewerFirmware),
-        ListTile(
-          leading: Icon(PingSymbol.noReply.icon,
-              color: PingSymbol.noReply.accent(context)),
-          title: const Text('No reply'),
-          subtitle: const Text('A completed Discovery check with no eligible replies '
-              'counts once. Skipped checks and unanswered scope requests don’t count.'),
-        ),
-        const ListTile(
-          leading: Icon(Icons.timer_off_outlined),
-          title: Text('Stopping automatically'),
-          subtitle: Text('Mapping stops after 30 minutes without movement, even offline.'),
-        ),
-      ]),
-      SettingsSectionCard(children: [
-        ListTile(
-          leading: const Icon(Icons.tune),
-          title: const Text('Advanced'),
-          subtitle: Text(
-              'Minimum distance · ${app.preferences.minPingDistanceDisplay}'),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () => _open(context, _Page.advanced),
-        ),
-      ]),
-    ]);
-  }
-
-  Widget _autoSkip() {
-    return const SettingsSectionCard(title: 'How Auto Skip works', children: [
+    return SettingsSectionCard(title: 'During a drive', children: [
       ListTile(
-        leading: Icon(Icons.circle_outlined),
-        title: Text('Recently mapped'),
-        subtitle: Text('MeshMapper skips automatic Discovery requests and scoped floods '
-            'in squares with qualifying coverage from the last 7 days. '
-            'A flood echo alone doesn’t count.'),
+        leading: Icon(PingSymbol.received.icon,
+            color: PingSymbol.received.accent(context)),
+        title: const Text('Listen for traffic'),
+        subtitle: const Text('MeshMapper records packets your radio hears as you move.'),
       ),
       ListTile(
-        leading: Icon(Icons.hearing),
-        title: Text('Still listening'),
-        subtitle: Text('Your radio keeps listening. You can still use Trace Mode '
-            'and send a manual ping when allowed.'),
+        leading: Icon(PingSymbol.discovery.icon,
+            color: PingSymbol.discovery.accent(context)),
+        title: const Text('Discovery'),
+        subtitle: const Text('Every 30 seconds, MeshMapper checks if you’ve moved '
+            'far enough to ask nearby repeaters for a reply.'),
       ),
       ListTile(
-        leading: Icon(Icons.grid_on),
-        title: Text('Which square counts?'),
-        subtitle: Text('Grid Mode in Map settings sets the square size. '
-            'Recent Only changes what you see on the map.'),
+        leading: Icon(PingSymbol.skipped.icon,
+            color: PingSymbol.skipped.accent(context)),
+        title: const Text('Auto Skip'),
+        subtitle: const Text('MeshMapper skips automatic requests in squares with '
+            'qualifying coverage from the last 7 days. Your radio keeps listening.'),
+      ),
+      const ListTile(
+        leading: Icon(Icons.travel_explore),
+        title: Text('Scope Discovery'),
+        subtitle: Text('When online, MeshMapper can ask up to three nearby repeaters '
+            'which scopes they use. It checks known scopes again after 14 days.'),
+      ),
+      ScopeDiscoveryFirmwareNote(show: app.scopeDiscoveryNeedsNewerFirmware),
+      ListTile(
+        leading: Icon(PingSymbol.noReply.icon,
+            color: PingSymbol.noReply.accent(context)),
+        title: const Text('No reply'),
+        subtitle: const Text('A completed Discovery check with no eligible reply '
+            'counts once. Skipped checks and unanswered scope requests don’t count.'),
+      ),
+      const ListTile(
+        leading: Icon(Icons.timer_off_outlined),
+        title: Text('Stopping automatically'),
+        subtitle: Text('Mapping stops after 30 minutes without movement, even offline.'),
       ),
     ]);
   }
@@ -295,7 +249,6 @@ class WardrivingSettingsPage extends StatelessWidget {
         children: [
           if (!legacy && _page == _Page.overview) _overview(context, appState),
           if (_page == _Page.help) _help(context, appState),
-          if (_page == _Page.skip) _autoSkip(),
           if (isAutoMode && legacy) const AutoPingLockBanner(),
           if (advanced) const ScopedFloodSettings(),
           if (_page == _Page.trace) _trace(context, appState),
@@ -1781,9 +1734,8 @@ class _ScopedFloodSettingsState extends State<ScopedFloodSettings> {
         secondary: Icon(PingSymbol.flood.icon,
               color: PingSymbol.flood.accent(context)),
         title: const Text('Include Scoped Floods'),
-        subtitle: Text(requested
-            ? 'Send floods between direct checks.'
-            : 'Test the wider mesh with occasional flood pings.'),
+        subtitle: const Text('Send pings beyond nearby repeaters between Discovery checks. '
+            'Your radio must confirm a named scope first.'),
         value: requested,
         onChanged:
             !locked && (requested || enable) ? (on) => _change(app, on) : null,

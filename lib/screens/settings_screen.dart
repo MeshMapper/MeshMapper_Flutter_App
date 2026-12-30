@@ -80,7 +80,7 @@ class SettingsScreen extends StatelessWidget {
               icon: Icons.cell_tower,
               title: 'Wardriving',
               subtitle: ServerConfig.isAlpha
-                  ? 'Timing, Trace and scoped floods'
+                  ? 'Trace Mode, CARpeaters and radio settings'
                   : 'Auto-ping, privacy, CARpeater filter, modes, radio',
               builder: (_) => const WardrivingSettingsPage(),
             ),

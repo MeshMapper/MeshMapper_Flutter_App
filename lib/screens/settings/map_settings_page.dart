@@ -15,6 +15,7 @@ import '../../utils/ping_colors.dart';
 import '../../utils/ping_symbol.dart';
 import '../../utils/repeater_marker_style.dart';
 import '../../widgets/gps_info_chip.dart';
+import '../../widgets/scope_marker.dart';
 import '../../widgets/map_widget.dart'
     show MapRepeaterChip, gpsMarkerPainters;
 import '../offline_maps_screen.dart';
@@ -276,30 +277,8 @@ class MapSettingsPage extends StatelessWidget {
             _CoverageAppearance(prefs)),
       ]),
       SettingsSectionCard(title: 'Markers', children: [
-        SwitchListTile(
-          secondary: const Icon(Icons.circle_outlined),
-          title: const Text('Show Deferred Markers'),
-          subtitle: Text(app.autoPingEnabled
-              ? 'Stop auto-ping to change this setting.'
-              : 'Show hollow circles where Auto Skip held a ping.'),
-          value: prefs.showDeferredMarkers,
-          onChanged: app.autoPingEnabled
-              ? null
-              : (value) => app.updatePreferences(
-                  prefs.copyWith(showDeferredMarkers: value)),
-        ),
-        if (ServerConfig.isAlpha)
-          SwitchListTile(
-            secondary: Icon(Icons.travel_explore,
-                color: PingColors.scopesFor(Theme.of(context).brightness)),
-            title: const Text('Show Scope Discovery Markers'),
-            subtitle: const Text('Show requests and replies on the live map. '
-                'Hiding them keeps automatic checks and logging on.'),
-            value: prefs.showScopeDiscoveryMarkers,
-            onChanged: app.setShowScopeDiscoveryMarkers,
-          ),
-        _MapLink(Icons.my_location, 'GPS Marker',
-            '${_gpsMarkerLabel(style)} · $gpsColor', const _GpsMarkerPage()),
+        _MapLink(Icons.my_location, 'Map Markers',
+            '${_gpsMarkerLabel(style)} · $gpsColor', const _MapMarkersPage()),
         _MapLink(
             Icons.cell_tower,
             'Top Heard',

@@ -1,7 +1,9 @@
 part of 'map_settings_page.dart';
 
 class _MapPage extends StatelessWidget {
-  const _MapPage({required this.title, required this.children});
+  const _MapPage({required this.title, required this.children, this.preview});
+
+  final Widget? preview;
 
   final String title;
   final List<Widget> children;
@@ -13,10 +15,22 @@ class _MapPage extends StatelessWidget {
           title: Text(title, style: const TextStyle(fontSize: 18)),
         ),
         body: SafeArea(
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
-            children: children,
-          ),
+          child: LayoutBuilder(builder: (context, bounds) {
+            // Leave room to scroll on short landscape screens.
+            final pin = preview != null && bounds.maxHeight >= 440;
+            final list = ListView(
+              padding: EdgeInsets.fromLTRB(12, pin ? 0 : 8, 12, 24),
+              children: [if (!pin && preview != null) preview!, ...children],
+            );
+            if (!pin) return list;
+            return Column(children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                child: preview,
+              ),
+              Expanded(child: list),
+            ]);
+          }),
         ),
       );
 }
@@ -113,8 +127,8 @@ class _GpsColorPicker extends StatelessWidget {
   }
 }
 
-class _GpsMarkerPage extends StatelessWidget {
-  const _GpsMarkerPage();
+class _MapMarkersPage extends StatelessWidget {
+  const _MapMarkersPage();
 
   @override
   Widget build(BuildContext context) {
@@ -124,13 +138,55 @@ class _GpsMarkerPage extends StatelessWidget {
     final color = GpsMarkerColors.normalize(prefs.gpsMarkerColor);
     Widget icon(String shape) => _sampleGpsMarker(shape, color);
 
-    return _MapPage(title: 'GPS Marker', children: [
-      _MapSample(
-        height: 144,
-        prefs: prefs,
-        overlay: Center(child: icon(style)),
-      ),
-      SettingsSectionCard(title: 'Color', children: [
+    final preview = _MapSample(
+      height: 144,
+      prefs: prefs,
+      overlay: Stack(children: [
+        Center(child: icon(style)),
+        if (prefs.showDeferredMarkers)
+          Align(
+            alignment: const Alignment(.52, -.38),
+            child: PingSymbol.skipped.sample,
+          ),
+        if (prefs.showScopeDiscoveryMarkers)
+          for (final hollow in [true, false])
+            Align(
+              alignment: hollow
+                  ? const Alignment(-.72, .55)
+                  : const Alignment(-.38, .28),
+              child: CustomPaint(
+                size: const Size.square(24),
+                painter: ScopeMarkerPainter(hollow: hollow),
+              ),
+            ),
+      ]),
+    );
+
+    return _MapPage(title: 'Map Markers', preview: preview, children: [
+      SettingsSectionCard(title: 'Mapping Activity', children: [
+        SwitchListTile(
+          secondary: const Icon(Icons.circle_outlined),
+          title: const Text('Show Deferred Markers'),
+          subtitle: Text(app.autoPingEnabled
+              ? 'Stop wardriving to change this setting.'
+              : 'Show a hollow circle when Auto Skip holds a ping.'),
+          value: prefs.showDeferredMarkers,
+          onChanged: app.autoPingEnabled
+              ? null
+              : (value) => app.updatePreferences(
+                  prefs.copyWith(showDeferredMarkers: value)),
+        ),
+        SwitchListTile(
+          secondary: Icon(Icons.travel_explore,
+              color: PingColors.scopesFor(Theme.of(context).brightness)),
+          title: const Text('Show Scope Discovery Markers'),
+          subtitle: const Text('Show requests and replies. '
+              'Checks and logging continue when hidden.'),
+          value: prefs.showScopeDiscoveryMarkers,
+          onChanged: app.setShowScopeDiscoveryMarkers,
+        ),
+      ]),
+      SettingsSectionCard(title: 'Your Location', children: [
         _GpsColorPicker(
           style: style,
           choice: color,

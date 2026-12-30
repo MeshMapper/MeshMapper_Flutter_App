@@ -30,7 +30,7 @@ class _Drive extends ChangeNotifier implements AppStateProvider {
   String get floodMember => 'YOW';
 
   @override
-  String? get currentFloodScope => null;
+  String? currentFloodScope;
 
   @override
   bool get canChooseFloodScope => true;
@@ -223,8 +223,10 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
+    final drive = _Drive();
+    addTearDown(drive.dispose);
     await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
-        value: _Drive(),
+        value: drive,
         child: const MaterialApp(home: WardrivingSettingsPage())));
     if (!ServerConfig.isAlpha) {
       expect(find.text('Advanced'), findsNothing);
@@ -232,10 +234,19 @@ void main() {
       return;
     }
     expect(find.text('How mapping works'), findsOneWidget);
+    expect(find.text('Auto Skip'), findsNothing);
+    expect(find.text('Advanced'), findsOneWidget);
+    expect(find.textContaining('floods'), findsNothing);
     expect(find.text('Include Scoped Floods'), findsNothing);
     await tester.tap(find.text('How mapping works'));
     await tester.pumpAndSettle();
-    expect(find.text('Check nearby repeaters'), findsOneWidget);
+    expect(find.text('Discovery'), findsOneWidget);
+    expect(find.text('Advanced'), findsNothing);
+    expect(find.text('Auto Skip'), findsOneWidget);
+    expect(find.textContaining('7 days'), findsOneWidget);
+    expect(find.textContaining('keeps listening'), findsOneWidget);
+    expect(find.textContaining('flood'), findsNothing);
+    expect(find.text('Scope Discovery'), findsOneWidget);
     expect(find.textContaining('30 minutes'), findsOneWidget);
     expect(find.textContaining('14 days'), findsOneWidget);
     expect(find.text('No reply'), findsOneWidget);
@@ -259,18 +270,10 @@ void main() {
     expect(find.text('Strong Signal Filter'), findsNothing);
     await tester.pageBack();
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Auto Skip'));
+    drive.currentFloodScope = 'yow';
+    drive.updatePreferences(drive.preferences);
     await tester.pumpAndSettle();
-    expect(find.text('Smart Pinging'), findsNothing);
-    expect(find.byType(SwitchListTile), findsNothing);
-    for (final label in ['Scope Discovery', 'Ask repeaters again after',
-      'Auto-Stop After Idle', 'Timing and filters', 'Discovery Drop']) {
-      expect(find.text(label), findsNothing);
-    }
-    expect(find.textContaining('7 days'), findsOneWidget);
-    expect(find.textContaining('flood echo'), findsOneWidget);
-    expect(find.textContaining('Your radio keeps listening.'), findsOneWidget);
-    expect(find.textContaining('Hybrid'), findsNothing);
+    expect(find.textContaining('#yow'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

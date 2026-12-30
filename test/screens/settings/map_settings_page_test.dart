@@ -11,6 +11,7 @@ import 'package:mesh_mapper/utils/ping_symbol.dart';
 import 'package:mesh_mapper/widgets/gps_info_chip.dart';
 import 'package:mesh_mapper/widgets/map_widget.dart'
     show MapRepeaterChip, gpsMarkerPainters;
+import 'package:mesh_mapper/widgets/scope_marker.dart';
 import 'package:provider/provider.dart';
 
 class _State extends ChangeNotifier implements AppStateProvider {
@@ -124,13 +125,32 @@ void main() {
     return;
   }
 
+  testWidgets('the preview scrolls away in landscape so all shapes are reachable',
+      (tester) async {
+    final app = await _open(tester);
+    await _tap(tester, 'Map Markers');
+    tester.view.physicalSize = const Size(740, 320);
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Chomper');
+    expect(app.preferences.gpsMarkerStyle, 'chomper');
+    expect(find.text('Preview').hitTestable(), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('scope markers default on and can be hidden during a drive', (tester) async {
     final app = await _open(tester);
     app.autoPingEnabled = true;
     app.updatePreferences(UserPreferences.fromJson({}));
     await tester.pumpAndSettle();
     expect(app.preferences.showScopeDiscoveryMarkers, isTrue);
+    expect(find.text('Show Scope Discovery Markers'), findsNothing);
+    await _tap(tester, 'Map Markers');
+    final scopeMarkers = find.byWidgetPredicate(
+        (w) => w is CustomPaint && w.painter is ScopeMarkerPainter);
+    expect(scopeMarkers, findsNWidgets(2));
     await _tap(tester, 'Show Scope Discovery Markers');
+    expect(scopeMarkers, findsNothing);
+    expect(find.bySemanticsLabel('Skipped'), findsOneWidget);
     final restored = UserPreferences.fromJson(app.preferences.toJson());
     expect(restored.showScopeDiscoveryMarkers, isFalse);
     expect(restored.showDeferredMarkers, isTrue);
@@ -143,7 +163,11 @@ void main() {
     final state = await _open(tester);
     expect(find.text('Show coverage from the last 7 days.'), findsOneWidget);
     await _tap(tester, 'Recent Only');
+    expect(find.text('Show Deferred Markers'), findsNothing);
+    await _tap(tester, 'Map Markers');
     await _tap(tester, 'Show Deferred Markers');
+    expect(find.bySemanticsLabel('Skipped'), findsNothing);
+    await _back(tester);
     await _tap(tester, 'Grid Mode');
     expect(find.textContaining('300 m cells'), findsOneWidget);
     expect(find.textContaining('100 m cells'), findsOneWidget);
@@ -167,6 +191,7 @@ void main() {
     expect(state.preferences.smartPingEnabled, isFalse);
     expect(state.preferences.smartPingDays, 12);
     expect(state.autoPingEnabled, isTrue);
+    await _tap(tester, 'Map Markers');
     final deferred = find.widgetWithText(SwitchListTile, 'Show Deferred Markers');
     expect(tester.widget<SwitchListTile>(deferred).onChanged, isNull);
   });
@@ -213,7 +238,7 @@ void main() {
 
   testWidgets('all map samples use the live repeater chip', (tester) async {
     await _open(tester, width: 320);
-    for (final page in ['Coverage Appearance', 'GPS Marker', 'Top Heard']) {
+    for (final page in ['Coverage Appearance', 'Map Markers', 'Top Heard']) {
       await _tap(tester, page);
       final chips =
           tester.widgetList<MapRepeaterChip>(find.byType(MapRepeaterChip));
@@ -272,13 +297,14 @@ void main() {
   testWidgets('GPS color follows the selected shape unless overridden',
       (tester) async {
     final state = await _open(tester);
-    await _tap(tester, 'GPS Marker');
+    await _tap(tester, 'Map Markers');
     await _tap(tester, 'Dog');
     final dog = gpsMarkerPainters['dog']!(GpsMarkerColors.blue);
     final sample = find.byWidgetPredicate(
         (w) => w is CustomPaint && w.painter.runtimeType == dog.runtimeType);
     expect(sample, findsNWidgets(2)); // Shape row and map.
     final original = tester.renderObject(sample.first);
+    await tester.ensureVisible(find.bySemanticsLabel('Green'));
     await tester.tap(find.bySemanticsLabel('Green'));
     await tester.pumpAndSettle();
     expect(tester.renderObject(sample.first), isNot(same(original)));
@@ -286,6 +312,7 @@ void main() {
     expect(find.text('Default · Blue'), findsOneWidget);
     await _tap(tester, 'Chomper');
     expect(find.text('Default · Cyan'), findsOneWidget);
+    await tester.ensureVisible(find.bySemanticsLabel('Green'));
     await tester.tap(find.bySemanticsLabel('Green'));
     await tester.pumpAndSettle();
     await _tap(tester, 'Boat');
@@ -297,7 +324,7 @@ void main() {
   testWidgets('GPS swatches keep an explicit color across all shapes on narrow screens',
       (tester) async {
     final state = await _open(tester, width: 320);
-    await _tap(tester, 'GPS Marker');
+    await _tap(tester, 'Map Markers');
     for (final color in GpsMarkerColors.palette.keys) {
       final name = color[0].toUpperCase() + color.substring(1);
       final swatch = find.bySemanticsLabel(name);

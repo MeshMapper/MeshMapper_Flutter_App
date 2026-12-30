@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/screens/settings/repeater_nicknames_page.dart';
 import 'package:mesh_mapper/utils/repeater_nicknames.dart';
 
@@ -39,7 +40,9 @@ void main() {
     await tester.pumpWidget(host(const []));
 
     expect(
-      find.text('Give repeaters your own short names, like Mell for 5007. '
+      ServerConfig.isAlpha
+          ? find.textContaining('on this device')
+          : find.text('Give repeaters your own short names, like Mell for 5007. '
           'They show instead of the ID in Top Heard, and as the name on the '
           'Live Activity, CarPlay, Apple Watch and Siri.'),
       findsOneWidget,
@@ -56,6 +59,10 @@ void main() {
     await tester.pumpWidget(host([MapEntry(_mellKey, _mell)]));
 
     expect(find.text('Nicknames'), findsOneWidget);
+    if (ServerConfig.isAlpha) {
+      expect(find.textContaining('Top Heard'), findsOneWidget);
+      expect(find.textContaining('on this device'), findsOneWidget);
+    }
     expect(find.text('5007'), findsOneWidget);
     expect(find.text('Mell'), findsOneWidget);
     expect(find.text('Mellionnec Repeater'), findsOneWidget);

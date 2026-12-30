@@ -709,7 +709,7 @@ Widget buildSmartPingingPage(BuildContext context) {
         ),
         const GuideCallout(
           icon: Icons.tune,
-          text: 'Auto Skip uses your map grid. A flood echo alone doesn’t count. See Settings > Wardriving > Auto Skip.',
+          text: 'Auto Skip uses your map grid. A flood echo alone doesn’t count. See Settings > Wardriving > How mapping works.',
         ),
       ],
     );
