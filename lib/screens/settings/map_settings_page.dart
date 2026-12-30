@@ -276,7 +276,7 @@ class MapSettingsPage extends StatelessWidget {
             leading: const Icon(Icons.grid_on),
             title: const Text('Grid Mode'),
             subtitle: Text('$grid\nAuto Skip uses this grid.'),
-            trailing: const Icon(Icons.chevron_right),
+            trailing: const Icon(Icons.arrow_drop_down),
             onTap: () => _showCoverageGridSelector(context, app),
           ),
         ],

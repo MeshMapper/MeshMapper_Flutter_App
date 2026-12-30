@@ -245,12 +245,20 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
                       const Spacer(),
                       if (appState.debugLogFiles.isNotEmpty) ...[
                         TextButton.icon(
+                          style: ServerConfig.isAlpha
+                              ? TextButton.styleFrom(
+                                  foregroundColor: Theme.of(context).colorScheme.secondary)
+                              : null,
                           icon: const Icon(Icons.cloud_upload, size: 18),
                           label: const Text('Upload'),
                           onPressed: () =>
                               _showUploadLogsDialog(context, appState),
                         ),
                         TextButton.icon(
+                          style: ServerConfig.isAlpha
+                              ? TextButton.styleFrom(
+                                  foregroundColor: Theme.of(context).colorScheme.error)
+                              : null,
                           icon: const Icon(Icons.delete_sweep, size: 18),
                           label: const Text('Delete All'),
                           onPressed: () =>
@@ -423,6 +431,10 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
                 ].join(' '));
               }
             },
+            style: ServerConfig.isAlpha
+                ? TextButton.styleFrom(
+                    foregroundColor: Theme.of(context).colorScheme.error)
+                : null,
             child: const Text(ServerConfig.isAlpha ? 'Delete All' : 'Delete'),
           ),
         ],

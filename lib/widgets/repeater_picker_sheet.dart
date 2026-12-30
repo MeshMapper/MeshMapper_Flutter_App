@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:provider/provider.dart';
 
+import '../utils/alpha_actions.dart';
 import '../models/repeater.dart';
 import '../providers/app_state_provider.dart';
 import '../services/gps_service.dart';
@@ -517,7 +518,7 @@ class _DrivePickerState extends State<_DrivePicker> {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final dark = theme.brightness == Brightness.dark;
-    final tint = dark ? const Color(0xff51d4ac) : const Color(0xff00765b);
+    final tint = AlphaActions.tools(context);
     final admin = widget.admin;
     final switching = widget.switching;
     final top = query.isEmpty ? recent : null;
@@ -711,7 +712,7 @@ class _DrivePickerState extends State<_DrivePicker> {
                           width: double.infinity,
                           child: FilledButton.icon(
                               style: FilledButton.styleFrom(
-                                  backgroundColor: const Color(0xff444979),
+                                  backgroundColor: const Color(0xff6543a5),
                                   foregroundColor: Colors.white,
                                   minimumSize: const Size(0, 48),
                                   shape: RoundedRectangleBorder(

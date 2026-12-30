@@ -11,6 +11,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:provider/provider.dart';
 
+import 'activity_signal_chip.dart';
 import 'gps_info_chip.dart';
 import 'scope_marker.dart';
 import '../models/scope_marker.dart';
@@ -24,6 +25,7 @@ import '../providers/app_state_provider.dart';
 import '../services/gps_service.dart';
 import '../services/repeater_admin/repeater_admin_models.dart';
 import '../services/server_config.dart';
+import '../utils/activity_details.dart';
 import '../utils/async_callback_boundary.dart';
 import '../utils/coverage_summary.dart';
 import '../utils/coverage_tile_palette.dart';
@@ -2320,17 +2322,19 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
               size: 18,
             ),
             const SizedBox(width: 8),
-            Text(
-              'Session History',
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: Theme.of(context).colorScheme.onSurface,
+            Flexible(
+              child: Text(
+                ServerConfig.isAlpha ? 'Drive History' : 'Session History',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: Theme.of(context).colorScheme.onSurface,
+                ),
               ),
             ),
             const SizedBox(width: 8),
             Text(
-              '$count events',
+              ServerConfig.isAlpha && count == 1 ? '1 event' : '$count events',
               style: TextStyle(
                 fontSize: 12,
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -8666,7 +8670,9 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                                     Expanded(
                                       child: Center(
                                         child: _buildStatChip(
-                                          value: localSnr.toStringAsFixed(1),
+                                          value: ServerConfig.isAlpha && entry.localSnr == null
+                                              ? '-'
+                                              : localSnr.toStringAsFixed(1),
                                           color: rxSnrColor,
                                         ),
                                       ),
@@ -8675,7 +8681,9 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                                     Expanded(
                                       child: Center(
                                         child: _buildStatChip(
-                                          value: '$localRssi',
+                                          value: ServerConfig.isAlpha && entry.localRssi == null
+                                              ? '-'
+                                              : '$localRssi',
                                           color: rssiColor,
                                         ),
                                       ),
@@ -8684,7 +8692,9 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                                     Expanded(
                                       child: Center(
                                         child: _buildStatChip(
-                                          value: remoteSnr.toStringAsFixed(1),
+                                          value: ServerConfig.isAlpha && entry.remoteSnr == null
+                                              ? '-'
+                                              : remoteSnr.toStringAsFixed(1),
                                           color: txSnrColor,
                                         ),
                                       ),
@@ -9546,7 +9556,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
 
             // Why the ping was held
             Text(
-              'Smart Pinging',
+              ServerConfig.isAlpha ? 'Auto Skip' : 'Smart Pinging',
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w500,
@@ -9574,7 +9584,9 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Ping held because this square already has recent '
+                      ServerConfig.isAlpha
+                          ? 'This square already had recent coverage, so no ping was sent.'
+                          : 'Ping held because this square already has recent '
                       'coverage. It goes out at the first fix in a square '
                       'with nothing recent.',
                       style: TextStyle(
@@ -10728,6 +10740,10 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                   // discovered node has no GPS on file, so the RX/RSSI/TX
                   // columns stay aligned row-to-row.
                   Builder(builder: (context) {
+                    // History stores the local signal only. The adapter's zero
+                    // for remote SNR is not an observation.
+                    final missingRemoteSnr = ServerConfig.isAlpha &&
+                        context.read<AppStateProvider>().viewingHistorySession;
                     final anyLacksLocation = entry.discoveredNodes
                         .any((n) => _hexIdLacksLocation(n.repeaterId));
                     final nodeExtra = 20.0 + (anyLacksLocation ? 18.0 : 0.0);
@@ -10883,8 +10899,9 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                                     Expanded(
                                       child: Center(
                                         child: _buildStatChip(
-                                          value:
-                                              node.remoteSnr.toStringAsFixed(1),
+                                          value: missingRemoteSnr
+                                              ? '-'
+                                              : node.remoteSnr.toStringAsFixed(1),
                                           color: txSnrColor,
                                         ),
                                       ),
@@ -11636,6 +11653,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     required String value,
     required Color color,
   }) {
+    if (ServerConfig.isAlpha) return ActivitySignalChip(value, color);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
@@ -11656,6 +11674,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   }
 
   String _formatTime(DateTime time) {
+    if (ServerConfig.isAlpha) return formatActivityTime(time);
     return '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}:${time.second.toString().padLeft(2, '0')}';
   }
 }

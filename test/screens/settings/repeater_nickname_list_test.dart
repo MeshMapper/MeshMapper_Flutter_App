@@ -50,6 +50,9 @@ void main() {
     expect(
         find.text('You can also tap a repeater on the map.'), findsOneWidget);
 
+    if (ServerConfig.isAlpha) {
+      expect(find.text('No nicknames yet'), findsOneWidget);
+    }
     await tester.tap(find.text('Add nickname'));
     expect(adds, 1);
   });
@@ -60,6 +63,7 @@ void main() {
 
     expect(find.text('Nicknames'), findsOneWidget);
     if (ServerConfig.isAlpha) {
+      expect(find.byIcon(Icons.edit_outlined), findsOneWidget);
       expect(find.textContaining('Top Heard'), findsOneWidget);
       expect(find.textContaining('on this device'), findsOneWidget);
     }

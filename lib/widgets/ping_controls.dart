@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../utils/alpha_actions.dart';
 import '../models/repeater.dart';
 import '../providers/app_state_provider.dart';
 import '../screens/settings/connection_antenna.dart';
@@ -2268,8 +2269,6 @@ class _DriveColors {
   Color get secondary => Color(dark ? 0xffcbd5e1 : 0xff475569);
   Color get muted => Color(dark ? 0xffa0aec0 : 0xff748498);
   Color get green => Color(dark ? 0xff63e6ab : 0xff00764d);
-  Color get purple => Color(dark ? 0xffb3adff : 0xff4f46e5);
-  Color get cyan => Color(dark ? 0xff56dff5 : 0xff007e94);
 
   ButtonStyle tile({Color? accent, double height = 46}) => OutlinedButton.styleFrom(
     minimumSize: Size(0, height),
@@ -2387,13 +2386,15 @@ class WardrivingPanel extends StatelessWidget {
         !app.isRepeaterAdminActive && app.sessionStartAvailability(AutoMode.passive).allowed));
     final scope = app.isConnected && !trace && app.scopedFloodsActive ? app.currentFloodScope : null;
     final setup = !running && app.isConnected && !app.preferences.externalAntennaSet;
-    final accent = running ? Color(colors.dark ? 0xffffb0ae : 0xff9e2532) : colors.purple;
+    final scheme = Theme.of(context).colorScheme;
+    final accent = running
+        ? Color(colors.dark ? 0xffffb0ae : 0xff9e2532) : scheme.onPrimary;
     final drive = setup ? _AntennaSetup(app, colors) : OutlinedButton(
       style: colors.tile(accent: enabled ? accent : null, height: 50).copyWith(
         shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
         backgroundColor: WidgetStatePropertyAll(!enabled ? colors.neutral :
             running ? Color(colors.dark ? 0xff592d40 : 0xffffe5e7)
-                : Color(colors.dark ? 0xff383f63 : 0xffe9e9fc))),
+                : scheme.primary)),
       onPressed: enabled ? () {
         HapticFeedback.lightImpact();
         app.toggleAutoPing(trace ? AutoMode.targeted : AutoMode.passive);
@@ -2406,10 +2407,10 @@ class WardrivingPanel extends StatelessWidget {
           Column(mainAxisSize: MainAxisSize.min, children: [
             Text(stopping && running ? 'Stopping…' : trace ? 'Stop Trace' :
                 running ? 'Stop Wardriving' : 'Start Wardriving',
-                style: TextStyle(fontSize: 15, color: enabled ? running ? accent : colors.text : colors.muted)),
+                style: TextStyle(fontSize: 15, color: enabled ? accent : colors.muted)),
             if (!running && scope != null)
               Text('Scoped floods · #$scope', style: TextStyle(fontSize: 11,
-                  fontWeight: FontWeight.w500, color: colors.secondary)),
+                  fontWeight: FontWeight.w500, color: enabled ? accent : colors.muted)),
           ]),
         ])),
     );
@@ -2419,7 +2420,7 @@ class WardrivingPanel extends StatelessWidget {
           side: const WidgetStatePropertyAll(BorderSide.none),
           backgroundColor: const WidgetStatePropertyAll(Colors.transparent),
           foregroundColor: WidgetStatePropertyAll(tap == null ? colors.muted :
-              target ? colors.purple : colors.secondary)),
+              AlphaActions.tools(context))),
           child: FittedBox(fit: BoxFit.scaleDown, child: Column(mainAxisSize: MainAxisSize.min, children: [
             Icon(icon, size: 21),
             const SizedBox(height: 3),
@@ -2507,7 +2508,7 @@ class _AntennaSetup extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final amber = colors.dark ? const Color(0xffffce75) : const Color(0xff925000);
+    final amber = AlphaActions.attention(context);
     return OutlinedButton(
       onPressed: () => showAntennaPositionPicker(context, app),
       style: colors.tile(accent: amber, height: 50),
@@ -2518,7 +2519,7 @@ class _AntennaSetup extends StatelessWidget {
           const SizedBox(width: 8),
           Column(mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('Set antenna position', style: TextStyle(fontSize: 16, color: colors.text)),
+            Text('Set Antenna Position', style: TextStyle(fontSize: 16, color: colors.text)),
             const Text('Required before wardriving',
                 style: TextStyle(fontSize: 11, fontWeight: FontWeight.w500)),
           ]),
@@ -2631,7 +2632,7 @@ class _ManualFloodButton extends StatelessWidget {
       message: label,
       excludeFromSemantics: true,
       child: OutlinedButton(
-        style: colors.tile(accent: ready ? colors.cyan : null, height: 50),
+        style: colors.tile(accent: ready ? AlphaActions.action(context) : null, height: 50),
         onPressed: ready ? () {
           HapticFeedback.mediumImpact();
           app.sendPing();
@@ -2642,7 +2643,7 @@ class _ManualFloodButton extends StatelessWidget {
             if (cooldown > 0 && app.scopedFloodsActive)
               SizedBox.square(dimension: 26,
                 child: CircularProgressIndicator(value: 1 - cooldown / 15,
-                    color: colors.cyan, backgroundColor: colors.outline, strokeWidth: 2)),
+                    color: AlphaActions.action(context), backgroundColor: colors.outline, strokeWidth: 2)),
           ]),
           FittedBox(fit: BoxFit.scaleDown, child: Text(
                 label, semanticsLabel: ready ? 'Send Ping' : 'Send Ping, $label',

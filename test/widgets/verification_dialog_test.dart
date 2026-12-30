@@ -92,7 +92,9 @@ void main() {
     expect(find.textContaining('Offline Sessions'), findsOneWidget);
     expect(find.widgetWithText(FilledButton, 'Go Offline'), findsOneWidget);
     expect(
-        find.widgetWithIcon(FilledButton, Icons.cloud_queue), findsOneWidget);
+        find.widgetWithIcon(FilledButton,
+            ServerConfig.isAlpha ? Icons.cloud_off : Icons.cloud_queue),
+        findsOneWidget);
     expect(find.widgetWithText(FilledButton, 'Try again'), findsNothing);
     await tester.tap(find.text('Request review by email'));
     await tester.pumpAndSettle();
@@ -205,7 +207,9 @@ void main() {
     expect(find.text('Access restored?'), findsNothing);
     expect(find.byTooltip('Close'), findsOneWidget);
     expect(
-        find.widgetWithIcon(FilledButton, Icons.cloud_queue), findsOneWidget);
+        find.widgetWithIcon(FilledButton,
+            ServerConfig.isAlpha ? Icons.cloud_off : Icons.cloud_queue),
+        findsOneWidget);
     expect(
         find.widgetWithText(TextButton, 'Retry verification'), findsOneWidget);
     await tester.tap(find.text('Go Offline'));

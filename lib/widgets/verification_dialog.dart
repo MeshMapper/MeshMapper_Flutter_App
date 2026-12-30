@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../utils/alpha_actions.dart';
 import '../services/app_auth/enrollment_client.dart';
 import '../services/app_auth/grant_coordinator.dart';
 import '../services/app_auth/models.dart';
@@ -374,7 +375,11 @@ class _VerificationDialogState extends State<VerificationDialog> {
             if (retry)
               if (retryFirst || !allowOffline && !hasAction)
                 FilledButton(
-                  style: primaryStyle,
+                  style: ServerConfig.isAlpha
+                      ? primaryStyle.copyWith(
+                          backgroundColor: WidgetStatePropertyAll(colors.secondary),
+                          foregroundColor: WidgetStatePropertyAll(colors.onSecondary))
+                      : primaryStyle,
                   onPressed: waiting ? null : tryAgain,
                   child: Text(retryLabel, textAlign: TextAlign.center),
                 )
@@ -402,14 +407,19 @@ class _VerificationDialogState extends State<VerificationDialog> {
               if (hasAction || retryFirst)
                 TextButton.icon(
                   style: TextButton.styleFrom(
-                      foregroundColor: colors.onSurfaceVariant),
+                      foregroundColor: ServerConfig.isAlpha
+                          ? AlphaActions.attention(context) : colors.onSurfaceVariant),
                   onPressed: goOffline,
                   icon: const Icon(OfflineModeToggle.goOfflineIcon, size: 18),
                   label: const Text(OfflineModeToggle.goOfflineLabel),
                 )
               else
                 FilledButton.icon(
-                  style: primaryStyle,
+                  style: ServerConfig.isAlpha
+                      ? primaryStyle.copyWith(
+                          backgroundColor: WidgetStatePropertyAll(AlphaActions.attention(context)),
+                          foregroundColor: WidgetStatePropertyAll(colors.surface))
+                      : primaryStyle,
                   onPressed: goOffline,
                   icon: const Icon(OfflineModeToggle.goOfflineIcon, size: 18),
                   label: const Text(OfflineModeToggle.goOfflineLabel),

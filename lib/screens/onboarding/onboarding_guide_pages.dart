@@ -475,7 +475,7 @@ Widget buildAntennaPage(BuildContext context) {
     children: [
       GuideParagraph(
         ServerConfig.isAlpha
-            ? 'On the map, tap Set antenna position. MeshMapper remembers your choice for this radio.'
+            ? 'On the map, tap Set Antenna Position. MeshMapper remembers your choice for this radio.'
             : 'Set the required Antenna: Internal / External control on the Map screen for the setup used on that drive.',
       ),
       GuideComparison(

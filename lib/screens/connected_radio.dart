@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../utils/alpha_actions.dart';
 import '../models/connection_state.dart';
 import '../providers/app_state_provider.dart';
 import 'settings/connection_antenna.dart';
@@ -29,9 +30,7 @@ class ConnectedRadio extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final red = colors.brightness == Brightness.dark
-        ? const Color(0xFFFF8989)
-        : const Color(0xFFB91C1C);
+    final amber = AlphaActions.attention(context);
     final prefs = app.preferences;
     final powerMode = prefs.autoPowerSet
         ? 'Auto'
@@ -66,7 +65,7 @@ class ConnectedRadio extends StatelessWidget {
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
               Icon(icon,
-                  semanticLabel: transport, color: Colors.green, size: 21),
+                  semanticLabel: transport, color: AlphaActions.positive(context), size: 21),
               const SizedBox(width: 8),
               Expanded(
                   child: Column(
@@ -81,7 +80,7 @@ class ConnectedRadio extends StatelessWidget {
                         style: Theme.of(context)
                             .textTheme
                             .bodySmall
-                            ?.copyWith(color: Colors.green)),
+                            ?.copyWith(color: AlphaActions.positive(context))),
                   ])),
             ]),
             const SizedBox(height: 8),
@@ -101,9 +100,9 @@ class ConnectedRadio extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14),
             child: Material(
-              color: colors.error.withValues(alpha: .105),
+              color: amber.withValues(alpha: .105),
               shape: RoundedRectangleBorder(
-                  side: BorderSide(color: colors.error.withValues(alpha: .58)),
+                  side: BorderSide(color: amber.withValues(alpha: .58)),
                   borderRadius: BorderRadius.circular(10)),
               clipBehavior: Clip.antiAlias,
               child: InkWell(
@@ -111,22 +110,22 @@ class ConnectedRadio extends StatelessWidget {
                 child: Padding(
                     padding: const EdgeInsets.fromLTRB(11, 9, 8, 9),
                     child: Row(children: [
-                      Icon(Icons.warning_amber_rounded, color: red, size: 24),
+                      Icon(Icons.warning_amber_rounded, color: amber, size: 24),
                       const SizedBox(width: 10),
                       Expanded(
                           child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                            Text('Set antenna position',
+                            Text('Set Antenna Position',
                                 style: TextStyle(
-                                    color: red,
+                                    color: amber,
                                     fontSize: 15,
                                     fontWeight: FontWeight.w600)),
                             const SizedBox(height: 1),
                             const Text('Required before wardriving',
                                 style: TextStyle(fontSize: 13)),
                           ])),
-                      Icon(Icons.chevron_right, color: red, size: 22),
+                      Icon(Icons.chevron_right, color: amber, size: 22),
                     ])),
               ),
             ),

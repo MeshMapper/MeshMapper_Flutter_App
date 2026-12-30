@@ -13,6 +13,7 @@ import 'settings/settings_section_card.dart';
 import '../services/tile_cache_service.dart';
 import '../utils/debug_logger_io.dart';
 import '../utils/geo_validation.dart';
+import '../widgets/alpha_empty_state.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/map_widget.dart' show MapStyle, MapStyleExtension;
 
@@ -303,7 +304,8 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
                     MaterialPageRoute<void>(
                       builder: (_) => const OfflineMapsScreen._storage(),
                     )),
-                icon: const Icon(Icons.tune),
+                icon: const Icon(Icons.chevron_right),
+                iconAlignment: IconAlignment.end,
                 label: const Text('Manage Storage'),
               )
             else ...[
@@ -332,7 +334,8 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.tune),
                   title: const Text('Storage Limit'),
-                  trailing: Text(service.storageLimitDisplay),
+                  subtitle: Text(service.storageLimitDisplay),
+                  trailing: const Icon(Icons.edit_outlined),
                   onTap: () => _showStorageLimitDialog(context, service),
                 ),
                 const Text(
@@ -347,7 +350,8 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
                 ),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.delete_sweep_outlined),
+                  leading: Icon(Icons.delete_sweep_outlined,
+                      color: theme.colorScheme.error),
                   title: const Text('Clear Cache'),
                   subtitle: const Text(
                       'Remove automatically saved tiles from this device.'),
@@ -537,7 +541,14 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
               ],
             ),
           ),
-          if (service.regions.isEmpty)
+          if (ServerConfig.isAlpha && service.regions.isEmpty)
+            const AlphaEmptyState(
+              icon: Icons.map_outlined,
+              title: 'No saved areas',
+              message: 'Use Download Area to save a map for offline use.',
+              compact: true,
+            )
+          else if (service.regions.isEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
               child: Column(

@@ -6,8 +6,10 @@ import '../models/log_entry.dart' show DiscoveredNodeEntry;
 import '../models/noise_floor_session.dart';
 import '../providers/app_state_provider.dart';
 import '../services/server_config.dart';
+import '../utils/activity_details.dart';
 import '../utils/ping_colors.dart';
 import '../utils/ping_symbol.dart';
+import 'activity_signal_chip.dart';
 import 'repeater_id_chip.dart';
 import 'rx_path_chain.dart';
 
@@ -252,7 +254,18 @@ class InteractiveNoiseFloorChartState
       PingEventType.deferred => 'Deferred',
     };
 
-    final eventDescription = switch (marker.type) {
+    final eventDescription = ServerConfig.isAlpha ? switch (marker.type) {
+      PingEventType.txSuccess => PingSymbol.flood.description,
+      PingEventType.txFail => 'No repeater echo was heard.',
+      PingEventType.txMultiHopOnly => 'Only multi-hop repeats were heard.',
+      PingEventType.rx => PingSymbol.received.description,
+      PingEventType.discSuccess => PingSymbol.discovery.description,
+      PingEventType.discFail => 'No discovery reply was heard.',
+      PingEventType.traceSuccess => PingSymbol.trace.description,
+      PingEventType.traceFail => 'The target did not reply.',
+      PingEventType.deferred =>
+        'Auto Skip held this ping because the square had recent coverage.',
+    } : switch (marker.type) {
       PingEventType.txSuccess => 'Ping was heard by repeater(s)',
       PingEventType.txFail => 'Ping was not heard by any repeater',
       PingEventType.txMultiHopOnly =>
@@ -270,6 +283,13 @@ class InteractiveNoiseFloorChartState
     final symbol = PingSymbol.forMarker(event.type, event.success);
     final hasLocation = marker.latitude != null && marker.longitude != null;
 
+    final origin = ServerConfig.isAlpha && hasLocation
+        ? (lat: marker.latitude!, lon: marker.longitude!)
+        : null;
+    Widget sheetBody(Widget content) => ServerConfig.isAlpha
+        ? SingleChildScrollView(child: content)
+        : content;
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -280,7 +300,7 @@ class InteractiveNoiseFloorChartState
           borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
         ),
         child: SafeArea(
-          child: Padding(
+          child: sheetBody(Padding(
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -318,7 +338,9 @@ class InteractiveNoiseFloorChartState
                       ),
                     const SizedBox(width: 10),
                     Text(
-                      eventTypeLabel,
+                      ServerConfig.isAlpha
+                          ? historyActivityLabel(marker.type)
+                          : eventTypeLabel,
                       style: Theme.of(context).textTheme.titleMedium?.copyWith(
                             fontWeight: FontWeight.w600,
                           ),
@@ -375,7 +397,7 @@ class InteractiveNoiseFloorChartState
                 // Repeaters section — split into direct and multi-hop
                 if (marker.repeaters != null &&
                     marker.repeaters!.isNotEmpty) ...[
-                  ..._buildMarkerRepeaterSections(context, marker.repeaters!),
+                  ..._buildMarkerRepeaterSections(context, marker.repeaters!, origin),
                 ],
 
                 // View on Map button
@@ -414,7 +436,7 @@ class InteractiveNoiseFloorChartState
                 ],
               ],
             ),
-          ),
+          )),
         ),
       ),
     );
@@ -473,7 +495,8 @@ class InteractiveNoiseFloorChartState
 
   /// Build direct and multi-hop repeater sections for the marker detail sheet
   List<Widget> _buildMarkerRepeaterSections(
-      BuildContext context, List<MarkerRepeaterInfo> repeaters) {
+      BuildContext context, List<MarkerRepeaterInfo> repeaters,
+      ({double lat, double lon})? origin) {
     final directRepeaters = repeaters.where((r) => r.pathHops == null).toList();
     final multiHopRepeaters =
         repeaters.where((r) => r.pathHops != null).toList();
@@ -486,7 +509,7 @@ class InteractiveNoiseFloorChartState
         child: Row(
           children: [
             SizedBox(
-              width: 50,
+              width: ServerConfig.isAlpha ? 88 : 50,
               child: Text('Node',
                   style: TextStyle(
                       fontSize: 10,
@@ -532,7 +555,7 @@ class InteractiveNoiseFloorChartState
             children: [
               buildTableHeader(),
               Divider(height: 1, color: Theme.of(context).dividerColor),
-              ...directRepeaters.map((r) => _buildRepeaterRow(context, r)),
+              ...directRepeaters.map((r) => _buildRepeaterRow(context, r, origin)),
             ],
           ),
         ),
@@ -579,7 +602,7 @@ class InteractiveNoiseFloorChartState
               ...multiHopRepeaters.map((r) => Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _buildRepeaterRow(context, r),
+                      _buildRepeaterRow(context, r, origin),
                       if (r.pathHops != null && r.pathHops!.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(
@@ -599,6 +622,7 @@ class InteractiveNoiseFloorChartState
                               Expanded(
                                 child: RxPathChain(
                                   hops: r.pathHops!,
+                                  fromLatLng: origin,
                                   fontSize: 9,
                                 ),
                               ),
@@ -617,7 +641,8 @@ class InteractiveNoiseFloorChartState
   }
 
   /// Build a table row for a repeater (matching TX log style)
-  Widget _buildRepeaterRow(BuildContext context, MarkerRepeaterInfo repeater) {
+  Widget _buildRepeaterRow(BuildContext context, MarkerRepeaterInfo repeater,
+      ({double lat, double lon})? origin) {
     // Only Discovery history rows carry the full responder key.
     final displayId = DiscoveredNodeEntry.displayId(
         repeater.repeaterId, repeater.pubkeyHex);
@@ -627,14 +652,16 @@ class InteractiveNoiseFloorChartState
     return InkWell(
       onTap: () => RepeaterIdChip.showRepeaterPopup(
           context, displayId,
-          fullHexId: repeater.pubkeyHex),
+          fullHexId: repeater.pubkeyHex, fromLatLng: origin),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         child: Row(
           children: [
             // Node ID
             RepeaterIdChip(
-                repeaterId: displayId, fontSize: 11, width: 50),
+                repeaterId: displayId,
+                fontSize: ServerConfig.isAlpha ? 14 : 11,
+                width: ServerConfig.isAlpha ? 88 : 50),
             // SNR chip
             Expanded(
               child: Center(
@@ -656,6 +683,7 @@ class InteractiveNoiseFloorChartState
 
   /// Build a small colored chip for table cells
   Widget _buildValueChip(String value, Color color) {
+    if (ServerConfig.isAlpha) return ActivitySignalChip(value, color);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
@@ -676,6 +704,7 @@ class InteractiveNoiseFloorChartState
   }
 
   String _formatTimestamp(DateTime dt) {
+    if (ServerConfig.isAlpha) return formatActivityTime(dt);
     return '${dt.hour}:${dt.minute.toString().padLeft(2, '0')}:${dt.second.toString().padLeft(2, '0')}';
   }
 
@@ -986,13 +1015,25 @@ class InteractiveNoiseFloorChartState
       runSpacing: 8,
       alignment: WrapAlignment.center,
       children: [
-        _legendItem(context, PingColors.txSuccess, 'TX Success'),
-        _legendItem(context, PingColors.txFail, 'TX Fail'),
-        _legendItem(context, PingColors.rx, 'RX'),
-        _legendItem(context, PingColors.discSuccess, 'DISC Success'),
-        _legendItem(context, PingColors.traceSuccess, 'Trace Success'),
-        _legendItem(context, PingColors.noResponse, 'No Response'),
-        _legendItem(context, PingColors.deferred, 'Deferred', outlined: true),
+        if (ServerConfig.isAlpha) ...[
+          _legendItem(context, PingColors.txSuccess, PingSymbol.flood.label),
+          _legendItem(context, PingColors.txFail, 'No echo'),
+          _legendItem(context, PingColors.rx, PingSymbol.received.label),
+          _legendItem(context, PingColors.discSuccess, PingSymbol.discovery.label),
+          _legendItem(context, PingColors.discFail, 'No discovery reply'),
+          _legendItem(context, PingColors.traceSuccess, PingSymbol.trace.label),
+          _legendItem(context, PingColors.noResponse, 'No trace reply'),
+          _legendItem(context, PingColors.deferred, PingSymbol.skipped.label,
+              outlined: true),
+        ] else ...[
+          _legendItem(context, PingColors.txSuccess, 'TX Success'),
+          _legendItem(context, PingColors.txFail, 'TX Fail'),
+          _legendItem(context, PingColors.rx, 'RX'),
+          _legendItem(context, PingColors.discSuccess, 'DISC Success'),
+          _legendItem(context, PingColors.traceSuccess, 'Trace Success'),
+          _legendItem(context, PingColors.noResponse, 'No Response'),
+          _legendItem(context, PingColors.deferred, 'Deferred', outlined: true),
+        ],
       ],
     );
   }

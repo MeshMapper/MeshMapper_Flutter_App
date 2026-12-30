@@ -4,6 +4,8 @@ import 'package:provider/provider.dart';
 import '../models/repeater.dart';
 import '../providers/app_state_provider.dart';
 import '../services/gps_service.dart';
+import '../services/server_config.dart';
+import 'log_table_cell_fit.dart';
 import '../utils/debug_logger_io.dart';
 import '../utils/distance_formatter.dart';
 import '../utils/coverage_summary.dart';
@@ -45,7 +47,7 @@ class RepeaterIdChip extends StatelessWidget {
             : fontSize; // 2-char IDs (1-byte)
 
     final text = Text(
-      repeaterId,
+      ServerConfig.isAlpha ? repeaterId.toUpperCase() : repeaterId,
       softWrap: false,
       overflow: TextOverflow.clip,
       style: TextStyle(
@@ -76,7 +78,7 @@ class RepeaterIdChip extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Flexible(child: text),
+            Flexible(child: ServerConfig.isAlpha ? LogTableCellFit(child: text) : text),
             const SizedBox(width: 2),
             icon,
           ],
@@ -169,7 +171,9 @@ class RepeaterIdChip extends StatelessWidget {
         );
       } else {
         // Use explicit origin point if provided, otherwise fall back to current GPS
-        final position = appState.currentPosition;
+        final position = ServerConfig.isAlpha && fromLatLng != null
+            ? null
+            : appState.currentPosition;
         final refLat = fromLatLng?.lat ?? position?.latitude;
         final refLon = fromLatLng?.lon ?? position?.longitude;
 
@@ -236,7 +240,10 @@ class RepeaterIdChip extends StatelessWidget {
                 Divider(height: 1, color: Theme.of(context).dividerColor),
                 const SizedBox(height: 12),
                 // Content
-                content,
+                if (ServerConfig.isAlpha)
+                  Flexible(child: SingleChildScrollView(child: content))
+                else
+                  content,
               ],
             ),
           ),
@@ -259,7 +266,8 @@ class RepeaterIdChip extends StatelessWidget {
 
     // Calculate distance string if a reference point is available
     String? distanceText;
-    if (refLat != null && refLon != null) {
+    if (refLat != null && refLon != null &&
+        (!ServerConfig.isAlpha || repeater.hasLocation)) {
       final meters = GpsService.distanceBetween(
         refLat,
         refLon,

@@ -50,7 +50,10 @@ class ApiEndpointsSettingsPage extends StatelessWidget {
             ),
           SettingsSectionCard(title: 'MeshMapper', children: [
             ListTile(
-              leading: const Icon(Icons.cloud_done, color: Colors.green),
+              leading: Icon(Icons.cloud_done,
+                  color: ServerConfig.isAlpha
+                      ? Theme.of(context).colorScheme.primary
+                      : Colors.green),
               title: const Text('MeshMapper API'),
               subtitle: Text(appState.devServerActive
                   ? 'Always active (dev server ${appState.serverName})'
@@ -81,7 +84,9 @@ class ApiEndpointsSettingsPage extends StatelessWidget {
                 leading: const SizedBox(width: 24),
                 title: const Text('Endpoint URL'),
                 subtitle: Text(prefs.customApiUrl ?? 'Not set'),
-                trailing: const Icon(Icons.chevron_right),
+                trailing: const Icon(ServerConfig.isAlpha
+                    ? Icons.edit_outlined
+                    : Icons.chevron_right),
                 onTap: isAutoMode
                     ? null
                     : () => _showCustomApiUrlDialog(context, appState),
@@ -92,7 +97,9 @@ class ApiEndpointsSettingsPage extends StatelessWidget {
                 subtitle: Text(prefs.customApiKey != null
                     ? '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022'
                     : 'Not set'),
-                trailing: const Icon(Icons.chevron_right),
+                trailing: const Icon(ServerConfig.isAlpha
+                    ? Icons.edit_outlined
+                    : Icons.chevron_right),
                 onTap: isAutoMode
                     ? null
                     : () => _showCustomApiKeyDialog(context, appState),

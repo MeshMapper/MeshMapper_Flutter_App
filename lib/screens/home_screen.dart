@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../utils/alpha_actions.dart';
 import '../debug/store_capture.dart';
 import '../models/connection_state.dart';
 import '../providers/app_state_provider.dart';
@@ -286,7 +287,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _buildAppBarStatChip(
           Icons.cloud_done,
           appState.pingStats.successfulUploads,
-          Colors.teal.shade400,
+          ServerConfig.isAlpha ? AlphaActions.positive(context) : Colors.teal.shade400,
           onTap:
               withTapHandlers ? () => _showInfoPopup('upload', appState) : null,
         ),
@@ -331,6 +332,10 @@ class _HomeScreenState extends State<HomeScreen> {
   void _showInfoPopup(String id, AppStateProvider appState) {
     final (title, description, icon, color) = _getPopupContent(id, appState);
 
+    if (ServerConfig.isAlpha) {
+      showMapStatInfo(context, id, title, description);
+      return;
+    }
     showModalBottomSheet(
       context: context,
       useSafeArea: true,
@@ -407,7 +412,7 @@ class _HomeScreenState extends State<HomeScreen> {
       case 'gps':
         if (appState.offlineMode) {
           return (
-            'Offline Mode Active',
+            ServerConfig.isAlpha ? 'Offline' : 'Offline Mode Active',
             'Pings are saved locally. Zone detection is paused until you go back online.',
             Icons.flight,
             Colors.grey
@@ -939,11 +944,11 @@ class _HomeScreenState extends State<HomeScreen> {
     Color color;
     String text;
 
-    // Offline mode: show greyed out with "-"
+    // Offline drives still use GPS.
     if (appState.offlineMode) {
-      icon = Icons.flight;
-      color = Colors.grey;
-      text = '-';
+      icon = ServerConfig.isAlpha ? Icons.cloud_off : Icons.flight;
+      color = ServerConfig.isAlpha ? AlphaActions.attention(context) : Colors.grey;
+      text = ServerConfig.isAlpha ? 'Offline' : '-';
     } else {
       // Show GPS region (e.g., "YOW") when locked and inside a zone
       switch (appState.gpsStatus) {
@@ -1578,10 +1583,9 @@ class MapRadioHeader extends StatelessWidget {
     final prefs = app.preferences;
     final unset = !prefs.externalAntennaSet;
     final antenna = unset
-        ? 'Set antenna'
+        ? 'Set Antenna Position'
         : prefs.externalAntenna ? 'In the open' : 'Enclosed';
-    final alert = Theme.of(context).brightness == Brightness.dark
-        ? const Color(0xffffce75) : const Color(0xff925000);
+    final alert = AlphaActions.attention(context);
     final name = connected ? app.headerRadioName ?? 'Connected radio' : 'MeshMapper';
     final position = Container(
       padding: unset ? const EdgeInsets.symmetric(horizontal: 4) : null,

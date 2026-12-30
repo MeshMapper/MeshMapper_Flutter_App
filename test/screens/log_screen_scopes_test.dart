@@ -4,6 +4,7 @@ import 'package:mesh_mapper/models/log_entry.dart';
 import 'package:mesh_mapper/models/scope_log_entry.dart';
 import 'package:mesh_mapper/screens/log_screen.dart';
 import 'package:mesh_mapper/utils/ping_colors.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 
 /// `AppStateProvider` (constructed by `LogScreen`, which owns the private
 /// `_AllPingsTab`/`_AllPingsTabState`) cannot be built in this suite: its
@@ -277,7 +278,7 @@ void main() {
         home: Scaffold(body: ScopeLogCard(entry: entry, onTap: () {})),
       ));
 
-      expect(find.text('SCP'), findsOneWidget);
+      expect(find.text(ServerConfig.isAlpha ? 'Scope' : 'SCP'), findsOneWidget);
       expect(find.text(entry.timeString), findsOneWidget);
       expect(find.text(entry.locationString), findsOneWidget);
       expect(find.text('AB'), findsOneWidget);
@@ -293,7 +294,7 @@ void main() {
           home: Scaffold(body: ScopeLogCard(entry: entry, onTap: () {})),
         ));
         final ink = PingColors.scopesFor(brightness);
-        expect(tester.widget<Text>(find.text('SCP')).style?.color, ink);
+        expect(tester.widget<Text>(find.text(ServerConfig.isAlpha ? 'Scope' : 'SCP')).style?.color, ink);
         expect(tester.widget<Text>(find.text('Ottawa')).style?.color, ink);
       });
     }

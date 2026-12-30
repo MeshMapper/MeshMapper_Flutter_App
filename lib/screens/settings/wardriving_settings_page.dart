@@ -41,10 +41,11 @@ class WardrivingSettingsPage extends StatelessWidget {
     return Column(children: [
       SettingsSectionCard(children: [
         ListTile(
+          leading: const Icon(Icons.info_outline),
           title: const Text('How mapping works'),
           subtitle: const Text('MeshMapper checks nearby repeaters and skips recently '
               'mapped squares to reduce airtime.'),
-          trailing: const Icon(Icons.info_outline),
+          trailing: const Icon(Icons.chevron_right),
           onTap: () => _open(context, _Page.help),
         ),
       ]),
@@ -190,6 +191,7 @@ class WardrivingSettingsPage extends StatelessWidget {
     return _ChoiceTile(
       icon: trace ? Icons.route_outlined : Icons.linear_scale,
       title: title,
+      regionManaged: enforced,
       subtitle: !supported
           ? 'Set by radio firmware'
           : !trace && connected && app.pathApplyFailed
@@ -285,7 +287,7 @@ class WardrivingSettingsPage extends StatelessWidget {
               leading: const Icon(Icons.straighten),
               title: const Text('Min Ping Distance'),
               subtitle: Text(legacy ? prefs.minPingDistanceDisplay : '${prefs.minPingDistanceMeters} m'),
-              trailing: const Icon(Icons.chevron_right),
+              trailing: const Icon(legacy ? Icons.chevron_right : Icons.edit_outlined),
               enabled: !isAutoMode,
               onTap: isAutoMode
                   ? null
@@ -1399,7 +1401,10 @@ class WardrivingSettingsPage extends StatelessWidget {
           actions: [
             TextButton(onPressed: () => Navigator.pop(context),
                 child: const Text('Cancel')),
-            TextButton(onPressed: () => Navigator.pop(context, true),
+            TextButton(
+                style: TextButton.styleFrom(
+                    foregroundColor: Theme.of(context).colorScheme.error),
+                onPressed: () => Navigator.pop(context, true),
                 child: const Text('Forget')),
           ],
         ),
@@ -1418,6 +1423,7 @@ class WardrivingSettingsPage extends StatelessWidget {
             subtitle: Text('${entry.key.substring(0, 8)}…${entry.key.substring(56)}'),
             trailing: IconButton(
               tooltip: 'Forget saved CARpeater',
+              color: Theme.of(context).colorScheme.error,
               icon: const Icon(Icons.delete_outline),
               onPressed: locked ? null : () => forget(entry.key),
             ),
@@ -1431,6 +1437,7 @@ class WardrivingSettingsPage extends StatelessWidget {
                 ? null : () => app.saveCarpeater(dormant, ''),
             trailing: IconButton(
               tooltip: 'Forget saved CARpeater',
+              color: Theme.of(context).colorScheme.error,
               icon: const Icon(Icons.delete_outline),
               onPressed: locked ? null : () => forget(dormant),
             ),
@@ -1453,7 +1460,7 @@ class WardrivingSettingsPage extends StatelessWidget {
               ? 'None shared for your region yet'
               : '${app.regionalCarpeaterCount} shared'),
           trailing: app.regionalCarpeaterCount == 0
-              ? null : const Icon(Icons.chevron_right),
+              ? null : const Icon(Icons.info_outline),
           onTap: app.regionalCarpeaterCount == 0
               ? null : () => _showRegionalCarpeaters(context, app),
         ),
@@ -1479,6 +1486,7 @@ class WardrivingSettingsPage extends StatelessWidget {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
+        icon: ServerConfig.isAlpha ? const Icon(Icons.info_outline) : null,
         title: const Text('Regional CARpeaters'),
         content: SizedBox(
           width: double.maxFinite,
@@ -1523,7 +1531,7 @@ class WardrivingSettingsPage extends StatelessWidget {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('Close'),
+            child: const Text(ServerConfig.isAlpha ? 'Got it' : 'Close'),
           ),
         ],
       ),
@@ -1591,12 +1599,14 @@ class _ChoiceTile extends StatelessWidget {
       {required this.icon,
       required this.title,
       this.subtitle,
+      this.regionManaged = false,
       required this.value,
       required this.onTap});
 
   final IconData icon;
   final String title;
   final String? subtitle;
+  final bool regionManaged;
   final String? value;
   final VoidCallback? onTap;
 
@@ -1606,14 +1616,16 @@ class _ChoiceTile extends StatelessWidget {
       leading: Icon(icon),
       title: Text(title),
       subtitle: subtitle == null ? null : Text(subtitle!),
-      trailing: value == null
-          ? null
-          : Row(mainAxisSize: MainAxisSize.min, children: [
-              Text(value!,
-                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant)),
-              if (onTap != null) const Icon(Icons.chevron_right),
-            ]),
+      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+        if (value != null)
+          Text(value!,
+              style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant)),
+        if (regionManaged)
+          const Icon(Icons.lock_outline, semanticLabel: 'Set by your region')
+        else if (onTap != null)
+          const Icon(Icons.arrow_drop_down),
+      ]),
       onTap: onTap,
     );
   }
@@ -1742,7 +1754,8 @@ class _ScopedFloodSettingsState extends State<ScopedFloodSettings> {
       ),
       if (paused && enable && !locked)
         ListTile(
-          leading: const Icon(Icons.play_circle_outline),
+          leading: Icon(Icons.play_circle_outline,
+              color: Theme.of(context).colorScheme.secondary),
           title: Text(personal && saved == null
               ? 'Set scope and resume'
               : 'Resume floods'),

@@ -210,8 +210,10 @@ void main() {
       (tester) async {
     final state = await _open(tester);
     expect(find.text('No saved areas'), findsOneWidget);
+    expect(find.byIcon(Icons.arrow_drop_down), findsOneWidget);
     await _tap(tester, 'Recent Only');
     await _tap(tester, 'Offline Maps');
+    expect(find.text('No saved areas'), findsOneWidget);
     await _tap(tester, 'Use Downloaded Tiles Only');
     await _tap(tester, 'Manage Storage');
     expect(find.text('Storage Limit'), findsOneWidget);

@@ -295,7 +295,7 @@ class _SelectionLabel extends StatelessWidget {
               fontWeight: FontWeight.bold,
             )),
         const SizedBox(width: 4),
-        const Icon(Icons.chevron_right, size: 20),
+        Icon(status ? Icons.chevron_right : Icons.arrow_drop_down, size: 20),
       ],
     );
   }

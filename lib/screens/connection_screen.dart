@@ -13,6 +13,7 @@ import '../models/user_preferences.dart';
 import '../providers/app_state_provider.dart';
 import '../services/precise_location_gate.dart';
 import '../services/server_config.dart';
+import '../utils/alpha_actions.dart';
 import '../utils/debug_logger_io.dart';
 import '../utils/distance_formatter.dart';
 import '../utils/slots_chip.dart';
@@ -24,6 +25,7 @@ import '../services/permission_disclosure_service.dart';
 import '../services/transport/android_serial_service.dart';
 import '../services/transport/tcp_service.dart';
 import '../services/transport/web_serial_factory.dart';
+import '../widgets/alpha_info.dart';
 import '../widgets/offline_mode_toggle.dart';
 import '../widgets/regional_config_card.dart';
 import '../widgets/update_required_panel.dart';
@@ -378,7 +380,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
       return _buildBottomButton(
         icon: Icons.close,
         label: 'Cancel',
-        color: Colors.red,
+        color: ServerConfig.isAlpha ? Theme.of(context).colorScheme.onSurfaceVariant : Colors.red,
         onPressed: () => appState.stopScan(),
       );
     }
@@ -1221,6 +1223,15 @@ class _ConnectionScreenState extends State<ConnectionScreen>
   }
 
   void _showAuthMethodInfo(BuildContext context, String currentType) {
+    if (ServerConfig.isAlpha) {
+      showAlphaInfo(context, title: 'Registration Methods',
+          message: 'Registered via $currentType.\n\n'
+              'Mesh means an observer heard your radio’s signed advert over the mesh.\n\n'
+              'API means MeshMapper verified a signed advert sent through the app.\n\n'
+              'Manual means an administrator added your radio.');
+      return;
+    }
+
     showModalBottomSheet(
       context: context,
       backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
@@ -1655,6 +1666,9 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                 onPressed: () => appState.startScan(),
                 icon: const Icon(Icons.refresh),
                 label: const Text('Try Again'),
+                style: ServerConfig.isAlpha
+                    ? ElevatedButton.styleFrom(foregroundColor: AlphaActions.action(context))
+                    : null,
               ),
             ],
           ),
@@ -1687,11 +1701,11 @@ class _ConnectionScreenState extends State<ConnectionScreen>
       locationText = 'Location Off';
       locationColor = Colors.orange;
       locationTap = () => _requestLocationPermission(appState);
-      // Offline mode: show greyed out with "-"
+      // Offline drives still use GPS.
     } else if (appState.offlineMode) {
-      locationIcon = Icons.gps_off;
+      locationIcon = ServerConfig.isAlpha ? Icons.cloud_off : Icons.gps_off;
       locationText = ServerConfig.isAlpha ? 'Offline' : '-';
-      locationColor = Colors.grey;
+      locationColor = ServerConfig.isAlpha ? AlphaActions.attention(context) : Colors.grey;
       // Check maintenance mode
     } else if (appState.maintenanceMode) {
       locationIcon = Icons.engineering;
@@ -1846,6 +1860,14 @@ class _ConnectionScreenState extends State<ConnectionScreen>
   /// still works, so the detail lives here. Layout mirrors
   /// [_showAuthMethodInfo].
   void _showFloodDisabledInfo(BuildContext context) {
+    if (ServerConfig.isAlpha) {
+      showAlphaInfo(context, title: 'Flood Traffic Disabled',
+          message: 'Your region has disabled floods for this radio preset. '
+              'Discovery and Trace are still available.\n\n'
+              'Start Wardriving to check nearby repeaters without sending floods.');
+      return;
+    }
+
     final bodyStyle = TextStyle(
       fontSize: 14,
       height: 1.4,
@@ -1904,25 +1926,19 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      ServerConfig.isAlpha
-                          ? 'Your region has disabled floods for this radio preset. '
-                              'Scoped floods and manual flood pings are unavailable.'
-                          : 'This region has grown large enough that flood traffic '
-                              'started hurting the mesh, so the regional mesh chose '
-                              'to turn it off for your radio\'s settings (frequency, '
-                              'bandwidth and spreading factor). Manual pings, '
-                              'Active and Hybrid are unavailable on these settings.',
+                      'This region has grown large enough that flood traffic '
+                      'started hurting the mesh, so the regional mesh chose '
+                      'to turn it off for your radio\'s settings (frequency, '
+                      'bandwidth and spreading factor). Manual pings, '
+                      'Active and Hybrid are unavailable on these settings.',
                       style: bodyStyle,
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      ServerConfig.isAlpha
-                          ? 'Start Wardriving to listen and check nearby repeaters. '
-                              'You can also use Trace Mode.'
-                          : 'Discovery Mode (discovery requests and RX listening) and '
-                              'Trace Mode still work, and they map a mesh this size '
-                              'well. The app keeps logging everything your radio '
-                              'hears.',
+                      'Discovery Mode (discovery requests and RX listening) and '
+                      'Trace Mode still work, and they map a mesh this size '
+                      'well. The app keeps logging everything your radio '
+                      'hears.',
                       style: bodyStyle,
                     ),
                     const SizedBox(height: 12),
@@ -2120,6 +2136,9 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                     : () => appState.checkZoneStatus(),
                 icon: const Icon(Icons.refresh, size: 18),
                 label: const Text('Retry Now'),
+                style: ServerConfig.isAlpha
+                    ? TextButton.styleFrom(foregroundColor: AlphaActions.action(context))
+                    : null,
               ),
             ]),
           );
@@ -2168,6 +2187,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
               icon: const Icon(Icons.refresh),
               label: const Text('Retry Zone Check'),
               style: FilledButton.styleFrom(
+                backgroundColor: ServerConfig.isAlpha ? Theme.of(context).colorScheme.secondary : null,
+                foregroundColor: ServerConfig.isAlpha ? Theme.of(context).colorScheme.onSecondary : null,
                 padding:
                     const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
               ),
@@ -2210,6 +2231,9 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                   },
             icon: const Icon(Icons.refresh, size: 18),
             label: Text(_retryingGps ? 'Retrying…' : 'Retry GPS'),
+            style: ServerConfig.isAlpha
+                ? OutlinedButton.styleFrom(foregroundColor: AlphaActions.action(context))
+                : null,
           ),
         );
       }
@@ -2723,7 +2747,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                     icon: const Icon(Icons.delete_outline, size: 18),
                     label: const Text('Forget'),
                     style: TextButton.styleFrom(
-                      foregroundColor: Colors.grey,
+                      foregroundColor: ServerConfig.isAlpha
+                          ? Theme.of(context).colorScheme.error : Colors.grey,
                     ),
                   ),
                 ],

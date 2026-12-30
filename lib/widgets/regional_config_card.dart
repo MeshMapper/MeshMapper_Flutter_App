@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/server_config.dart';
+import 'alpha_info.dart';
 
 /// Card displaying regional configuration (zone + channels)
 /// Shows the current zone and RX channels available for monitoring
@@ -195,11 +196,14 @@ class RegionalConfigCard extends StatelessWidget {
             const SizedBox(width: 12),
             Expanded(child: Row(children: [
               Flexible(child: Text('RX Channels', style: titleStyle)),
-              IconButton(
+              const AlphaInfoButton(
                 tooltip: 'About RX channels',
-                icon: const Icon(Icons.info_outline, size: 19),
-                color: colors.onSurfaceVariant,
-                onPressed: () => _showChannelInfo(context),
+                title: 'Which channels count for RX?',
+                message:
+                    'For text messages, only the listed channels count toward receive (RX) coverage.\n\n'
+                    'MeshMapper decrypts each message on your phone and checks for readable text. '
+                    'This helps prevent damaged packets from creating false coverage.\n\n'
+                    'These checks don’t change the channels on your radio.',
               ),
             ])),
             Text('${rxChannels.length}', style: valueStyle),
@@ -227,25 +231,6 @@ class RegionalConfigCard extends StatelessWidget {
             child: Text('Drives are saved on this device for later upload to MeshMapper Development.'),
           ),
       ]),
-    );
-  }
-
-  void _showChannelInfo(BuildContext context) {
-    showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        scrollable: true,
-        title: const Text('Which channels count for RX?'),
-        content: const Text(
-          'For text messages, only the listed channels count toward receive (RX) coverage.\n\n'
-          'MeshMapper decrypts each message on your phone and checks for readable text. '
-          'This helps prevent damaged packets from creating false coverage.\n\n'
-          'These checks don’t change the channels on your radio.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Got it')),
-        ],
-      ),
     );
   }
 

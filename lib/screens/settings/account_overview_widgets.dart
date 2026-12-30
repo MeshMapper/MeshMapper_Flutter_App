@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../../services/portal_account_service.dart';
+import '../../services/server_config.dart';
+import '../../widgets/alpha_info.dart';
 import 'settings_section_card.dart';
 
 /// The portal Overview tab, on the phone: three totals and the awards row.
@@ -51,6 +53,13 @@ class AccountOverviewCard extends StatelessWidget {
   }
 
   void _showAward(BuildContext context, PortalAward award) {
+    final description = award.description.isEmpty
+        ? 'No description yet.'
+        : award.description;
+    if (ServerConfig.isAlpha) {
+      showAlphaInfo(context, title: award.name, message: description);
+      return;
+    }
     showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -59,9 +68,7 @@ class AccountOverviewCard extends StatelessWidget {
           const SizedBox(width: 8),
           Expanded(child: Text(award.name)),
         ]),
-        content: Text(award.description.isEmpty
-            ? 'No description yet.'
-            : award.description),
+        content: Text(description),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),

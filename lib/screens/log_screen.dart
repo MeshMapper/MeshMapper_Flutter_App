@@ -9,9 +9,14 @@ import '../providers/app_state_provider.dart';
 import '../services/server_config.dart';
 import '../utils/ping_colors.dart';
 import '../utils/ping_symbol.dart';
+import '../widgets/activity_signal_chip.dart';
+import '../widgets/alpha_empty_state.dart';
 import '../widgets/log_table_cell_fit.dart';
 import '../widgets/repeater_id_chip.dart';
 import '../widgets/rx_path_chain.dart';
+
+({double lat, double lon})? _logOrigin(double lat, double lon) =>
+    ServerConfig.isAlpha ? (lat: lat, lon: lon) : null;
 
 /// Log screen with two tabs: All Pings (unified TX+RX+DISC+TRC) and Errors
 class LogScreen extends StatefulWidget {
@@ -235,8 +240,9 @@ class _LogScreenState extends State<LogScreen>
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Clear All Logs?'),
-        content: const Text(
-            'This will clear TX, RX, DISC, TRC, SCP, and error logs.'),
+        content: const Text(ServerConfig.isAlpha
+            ? 'This clears all ping and error logs on this device.'
+            : 'This will clear TX, RX, DISC, TRC, SCP, and error logs.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
@@ -247,6 +253,9 @@ class _LogScreenState extends State<LogScreen>
               appState.clearLogs();
               Navigator.pop(context);
             },
+            style: ServerConfig.isAlpha
+                ? TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error)
+                : null,
             child: const Text('Clear'),
           ),
         ],
@@ -530,27 +539,7 @@ class _AllPingsTabState extends State<AllPingsTab> {
         // List
         Expanded(
           child: !hasResults
-              ? Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        hasEntries ? Icons.search_off : Icons.list_alt,
-                        size: 48,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                      const SizedBox(height: 16),
-                      Text(
-                        hasEntries && _searchQuery.isNotEmpty
-                            ? 'No results for \'$_searchQuery\''
-                            : 'No pings logged yet',
-                        style: TextStyle(
-                            color:
-                                Theme.of(context).colorScheme.onSurfaceVariant),
-                      ),
-                    ],
-                  ),
-                )
+              ? _emptyLog(context, hasEntries)
               : Scrollbar(
                   controller: _scrollController,
                   interactive: true,
@@ -585,6 +574,51 @@ class _AllPingsTabState extends State<AllPingsTab> {
     );
   }
 
+  Widget _emptyLog(BuildContext context, bool hasEntries) {
+    if (ServerConfig.isAlpha) {
+      final searching = _searchQuery.isNotEmpty;
+      return Center(
+        child: SingleChildScrollView(
+          primary: false,
+          child: AlphaEmptyState(
+            icon: !hasEntries ? Icons.list_alt : Icons.search_off,
+            title: !hasEntries
+                ? 'No pings logged yet'
+                : searching
+                    ? 'No matching pings'
+                    : 'No pings match these filters',
+            message: !hasEntries
+                ? 'Pings you send and mesh traffic you hear will appear here.'
+                : searching
+                    ? 'Clear the search or try a different repeater ID or name.'
+                    : 'Select another ping type above to see more activity.',
+          ),
+        ),
+      );
+    }
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            hasEntries ? Icons.search_off : Icons.list_alt,
+            size: 48,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+          const SizedBox(height: 16),
+          Text(
+            hasEntries && _searchQuery.isNotEmpty
+                ? 'No results for \'$_searchQuery\''
+                : 'No pings logged yet',
+            style: TextStyle(
+                color:
+                    Theme.of(context).colorScheme.onSurfaceVariant),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildFilterSegment(
       PingLogType type, String label, int count, Color color,
       {bool isFirst = false, bool isLast = false}) {
@@ -613,12 +647,17 @@ class _AllPingsTabState extends State<AllPingsTab> {
   // ---------------------------------------------------------------------------
 
   static Widget _buildTypeBadge(BuildContext context, PingLogType type) {
+    (String, IconData, Color) badge(PingSymbol symbol, String abbreviation) =>
+        (ServerConfig.isAlpha ? symbol.label : abbreviation,
+         symbol.icon, symbol.accent(context));
+
     final (label, icon, color) = switch (type) {
-      PingLogType.tx => ('TX', PingSymbol.flood.icon, PingSymbol.flood.accent(context)),
-      PingLogType.rx => ('RX', PingSymbol.received.icon, PingSymbol.received.accent(context)),
-      PingLogType.disc => ('DISC', PingSymbol.discovery.icon, PingSymbol.discovery.accent(context)),
-      PingLogType.trace => ('TRC', PingSymbol.trace.icon, PingSymbol.trace.accent(context)),
-      PingLogType.scopes => ('SCP', Icons.travel_explore, PingColors.scopesFor(Theme.of(context).brightness)),
+      PingLogType.tx => badge(PingSymbol.flood, 'TX'),
+      PingLogType.rx => badge(PingSymbol.received, 'RX'),
+      PingLogType.disc => badge(PingSymbol.discovery, 'DISC'),
+      PingLogType.trace => badge(PingSymbol.trace, 'TRC'),
+      PingLogType.scopes => (ServerConfig.isAlpha ? 'Scope' : 'SCP', Icons.travel_explore,
+          PingColors.scopesFor(Theme.of(context).brightness)),
     };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -644,6 +683,7 @@ class _AllPingsTabState extends State<AllPingsTab> {
   // ---------------------------------------------------------------------------
 
   static Widget _buildChip(String value, Color color) {
+    if (ServerConfig.isAlpha) return ActivitySignalChip(value, color);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
@@ -723,7 +763,7 @@ class _AllPingsTabState extends State<AllPingsTab> {
               // Direct echoes table
               if (entry.events.isNotEmpty) ...[
                 const SizedBox(height: 10),
-                _buildRepeaterTable(context, entry.events, widget.repeaters),
+                _buildRepeaterTable(context, entry, widget.repeaters),
               ] else if (entry.multiHopEvents.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 Text(
@@ -739,7 +779,7 @@ class _AllPingsTabState extends State<AllPingsTab> {
               if (entry.multiHopEvents.isNotEmpty) ...[
                 const SizedBox(height: 10),
                 _buildMultiHopSection(
-                    context, entry.multiHopEvents, widget.repeaters),
+                    context, entry, widget.repeaters),
               ],
               // No echoes at all
               if (entry.events.isEmpty && entry.multiHopEvents.isEmpty) ...[
@@ -754,7 +794,8 @@ class _AllPingsTabState extends State<AllPingsTab> {
   }
 
   Widget _buildRepeaterTable(
-      BuildContext context, List<RxEvent> events, List<Repeater> repeaters) {
+      BuildContext context, TxLogEntry entry, List<Repeater> repeaters) {
+    final events = entry.events;
     var maxIdLen = 0;
     for (final e in events) {
       if (e.repeaterId.length > maxIdLen) maxIdLen = e.repeaterId.length;
@@ -784,19 +825,20 @@ class _AllPingsTabState extends State<AllPingsTab> {
           ),
           Divider(height: 1, color: Theme.of(context).dividerColor),
           ...events.map((event) =>
-              _buildTxRepeaterRow(context, event, nodeWidth, repeaters)),
+              _buildTxRepeaterRow(context, entry, event, nodeWidth, repeaters)),
         ],
       ),
     );
   }
 
-  Widget _buildTxRepeaterRow(BuildContext context, RxEvent event,
+  Widget _buildTxRepeaterRow(BuildContext context, TxLogEntry entry, RxEvent event,
       double nodeWidth, List<Repeater> repeaters) {
     final snrColor = _snrColor(event.severity);
     final rssiColor = _rssiColor(event.rssi);
     final isAmbiguous = _isAmbiguousId(event.repeaterId, repeaters);
     return InkWell(
-      onTap: () => RepeaterIdChip.showRepeaterPopup(context, event.repeaterId),
+      onTap: () => RepeaterIdChip.showRepeaterPopup(context, event.repeaterId,
+          fromLatLng: _logOrigin(entry.latitude, entry.longitude)),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         child: Row(
@@ -826,7 +868,8 @@ class _AllPingsTabState extends State<AllPingsTab> {
   // ---------------------------------------------------------------------------
 
   Widget _buildMultiHopSection(BuildContext context,
-      List<MultiHopEchoEvent> events, List<Repeater> repeaters) {
+      TxLogEntry entry, List<Repeater> repeaters) {
+    final events = entry.multiHopEvents;
     var maxIdLen = 0;
     for (final e in events) {
       if (e.repeaterId.length > maxIdLen) maxIdLen = e.repeaterId.length;
@@ -884,7 +927,8 @@ class _AllPingsTabState extends State<AllPingsTab> {
               children: [
                 InkWell(
                   onTap: () => RepeaterIdChip.showRepeaterPopup(
-                      context, event.repeaterId),
+                      context, event.repeaterId,
+                      fromLatLng: _logOrigin(entry.latitude, entry.longitude)),
                   child: Padding(
                     padding:
                         const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -929,6 +973,7 @@ class _AllPingsTabState extends State<AllPingsTab> {
                         Expanded(
                           child: RxPathChain(
                             hops: event.pathHops,
+                            fromLatLng: _logOrigin(entry.latitude, entry.longitude),
                             fontSize: 11,
                           ),
                         ),
@@ -1003,7 +1048,8 @@ class _AllPingsTabState extends State<AllPingsTab> {
                     Divider(height: 1, color: Theme.of(context).dividerColor),
                     InkWell(
                       onTap: () => RepeaterIdChip.showRepeaterPopup(
-                          context, entry.repeaterId),
+                          context, entry.repeaterId,
+                          fromLatLng: _logOrigin(entry.latitude, entry.longitude)),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 10, vertical: 6),
@@ -1136,7 +1182,7 @@ class _AllPingsTabState extends State<AllPingsTab> {
                       ),
                       Divider(height: 1, color: Theme.of(context).dividerColor),
                       ...entry.discoveredNodes.map((node) => _buildDiscNodeRow(
-                          context, node, nodeWidth, widget.repeaters)),
+                          context, entry, node, nodeWidth, widget.repeaters)),
                     ],
                   ),
                 ),
@@ -1151,7 +1197,7 @@ class _AllPingsTabState extends State<AllPingsTab> {
     );
   }
 
-  Widget _buildDiscNodeRow(BuildContext context, DiscoveredNodeEntry node,
+  Widget _buildDiscNodeRow(BuildContext context, DiscLogEntry entry, DiscoveredNodeEntry node,
       double nodeWidth, List<Repeater> repeaters) {
     final rxSnrColor = _snrColorFromValue(node.localSnr);
     final rssiColor = _rssiColor(node.localRssi);
@@ -1160,7 +1206,8 @@ class _AllPingsTabState extends State<AllPingsTab> {
 
     return InkWell(
       onTap: () => RepeaterIdChip.showRepeaterPopup(context, node.repeaterId,
-          fullHexId: node.pubkeyHex),
+          fullHexId: node.pubkeyHex,
+          fromLatLng: _logOrigin(entry.latitude, entry.longitude)),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         child: Row(
@@ -1283,7 +1330,7 @@ class _AllPingsTabState extends State<AllPingsTab> {
     final txSnrColor = _snrColorFromNullableValue(entry.remoteSnr);
     final isAmbiguous = _isAmbiguousId(entry.targetRepeaterId, repeaters);
 
-    return Padding(
+    final row = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       child: Row(
         children: [
@@ -1308,6 +1355,13 @@ class _AllPingsTabState extends State<AllPingsTab> {
                       entry.remoteSnr?.toStringAsFixed(1) ?? '-', txSnrColor))),
         ],
       ),
+    );
+    if (!ServerConfig.isAlpha) return row;
+    return InkWell(
+      onTap: () => RepeaterIdChip.showRepeaterPopup(
+          context, entry.targetRepeaterId,
+          fromLatLng: (lat: entry.latitude, lon: entry.longitude)),
+      child: row,
     );
   }
 
@@ -1347,7 +1401,15 @@ class _AllPingsTabState extends State<AllPingsTab> {
     ];
     return Row(
       children: [
-        _buildTypeBadge(context, type),
+        if (ServerConfig.isAlpha)
+          Flexible(
+            child: LogTableCellFit(
+              alignment: Alignment.centerLeft,
+              child: _buildTypeBadge(context, type),
+            ),
+          )
+        else
+          _buildTypeBadge(context, type),
         if (showAmbiguity) ...[
           const SizedBox(width: 2),
           Tooltip(
@@ -1636,7 +1698,8 @@ class ScopeLogCard extends StatelessWidget {
               InkWell(
                 onTap: () => RepeaterIdChip.showRepeaterPopup(
                     context, entry.repeaterId,
-                    fullHexId: entry.pubkeyHex),
+                    fullHexId: entry.pubkeyHex,
+                    fromLatLng: _logOrigin(entry.latitude, entry.longitude)),
                 child:
                     RepeaterIdChip(repeaterId: entry.repeaterId, fontSize: 14),
               ),
@@ -1704,6 +1767,18 @@ class _ErrorLogTabState extends State<_ErrorLogTab> {
   Widget build(BuildContext context) {
     final entries = widget.entries;
     if (entries.isEmpty) {
+      if (ServerConfig.isAlpha) {
+        return const Center(
+          child: SingleChildScrollView(
+            primary: false,
+            child: AlphaEmptyState(
+              icon: Icons.check_circle_outline,
+              title: 'No errors logged',
+              message: 'Session messages and warnings will appear here.',
+            ),
+          ),
+        );
+      }
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,

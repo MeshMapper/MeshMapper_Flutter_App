@@ -414,6 +414,9 @@ class _InstallationStatusPageState extends State<InstallationStatusPage> {
                 status == AuthStatus.androidKeyFailed ||
                 status == AuthStatus.deviceUnsupported))
           TextButton(
+              style: ServerConfig.isAlpha
+                  ? TextButton.styleFrom(foregroundColor: theme.colorScheme.secondary)
+                  : null,
               onPressed: (!paused ? mayChange : enabled) ? checkAccess : null,
               child: Text(switch (status) {
                 _ when !paused => 'Check now',

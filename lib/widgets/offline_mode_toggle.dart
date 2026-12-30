@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../utils/alpha_actions.dart';
 import '../providers/app_state_provider.dart';
 import '../services/server_config.dart';
 
@@ -9,7 +10,7 @@ import '../services/server_config.dart';
 class OfflineModeToggle extends StatelessWidget {
   const OfflineModeToggle({super.key});
 
-  static const goOfflineIcon = Icons.cloud_queue;
+  static const goOfflineIcon = ServerConfig.isAlpha ? Icons.cloud_off : Icons.cloud_queue;
   static const goOfflineLabel = 'Go Offline';
 
   /// Handle offline mode toggle with progress dialog when connected
@@ -90,10 +91,14 @@ class OfflineModeToggle extends StatelessWidget {
   /// Show confirmation dialog explaining what the mode does
   static Future<bool?> _showConfirmDialog(
       BuildContext context, bool switchingToOffline) {
-    final title =
-        switchingToOffline ? 'Enable Offline Mode?' : 'Switch to Online Mode?';
+    final confirmLabel = switchingToOffline ? goOfflineLabel : 'Go Online';
+    final title = ServerConfig.isAlpha
+        ? '$confirmLabel?'
+        : switchingToOffline ? 'Enable Offline Mode?' : 'Switch to Online Mode?';
     final icon = switchingToOffline ? Icons.cloud_off : Icons.cloud_done;
-    final iconColor = switchingToOffline ? Colors.orange : Colors.green;
+    final iconColor = ServerConfig.isAlpha
+        ? _actionColor(context, switchingToOffline)
+        : switchingToOffline ? Colors.orange : Colors.green;
     final description = ServerConfig.isAlpha
         ? switchingToOffline
             ? 'Save drives on this phone. Discovery and Trace can continue. '
@@ -107,11 +112,10 @@ class OfflineModeToggle extends StatelessWidget {
                 'You can upload saved data later from the Settings tab.'
             : 'Wardrive data will be uploaded to MeshMapper immediately as you drive.\n\n'
                 'This requires an active internet connection.';
-    final confirmLabel = switchingToOffline ? goOfflineLabel : 'Go Online';
-
     return showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: ServerConfig.isAlpha,
         title: Row(
           children: [
             Icon(icon, color: iconColor, size: 22),
@@ -131,7 +135,10 @@ class OfflineModeToggle extends StatelessWidget {
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
             style: switchingToOffline
-                ? FilledButton.styleFrom(backgroundColor: Colors.orange)
+                ? FilledButton.styleFrom(
+                    backgroundColor: ServerConfig.isAlpha ? iconColor : Colors.orange,
+                    foregroundColor: ServerConfig.isAlpha
+                        ? Theme.of(context).colorScheme.surface : null)
                 : null,
             child: Text(confirmLabel),
           ),
@@ -140,6 +147,9 @@ class OfflineModeToggle extends StatelessWidget {
     );
   }
 
+  static Color _actionColor(BuildContext context, bool goingOffline) =>
+      goingOffline ? AlphaActions.attention(context) : AlphaActions.positive(context);
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -147,15 +157,14 @@ class OfflineModeToggle extends StatelessWidget {
     final offlineMode = appState.offlineMode;
     final isConnected = appState.isConnected;
 
-    final color = offlineMode
+    final color = ServerConfig.isAlpha
+        ? _actionColor(context, !offlineMode)
+        : offlineMode
         ? (isDark ? Colors.orange.shade400 : Colors.orange.shade700)
         : (isDark ? Colors.green.shade400 : Colors.green.shade700);
-    final bgColor = offlineMode
-        ? Colors.orange.withValues(alpha: 0.15)
-        : Colors.green.withValues(alpha: 0.15);
-    final borderColor = offlineMode
-        ? Colors.orange.withValues(alpha: 0.4)
-        : Colors.green.withValues(alpha: 0.4);
+    final tint = ServerConfig.isAlpha ? color : offlineMode ? Colors.orange : Colors.green;
+    final bgColor = tint.withValues(alpha: 0.15);
+    final borderColor = tint.withValues(alpha: 0.4);
 
     return Material(
       color: Colors.transparent,
@@ -175,7 +184,9 @@ class OfflineModeToggle extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Icon(
-                offlineMode ? Icons.cloud_off : goOfflineIcon,
+                offlineMode
+                    ? (ServerConfig.isAlpha ? Icons.cloud_done : Icons.cloud_off)
+                    : goOfflineIcon,
                 size: 18,
                 color: color,
               ),

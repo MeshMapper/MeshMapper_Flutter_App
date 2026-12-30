@@ -84,7 +84,7 @@ void main() {
       expect(app.autoPingEnabled, isFalse);
       app.updatePreferences(const UserPreferences(externalAntennaSet: false));
       await tester.pumpAndSettle();
-      expect(find.text('Set antenna'), findsOneWidget);
+      expect(find.text('Set Antenna Position'), findsOneWidget);
     });
 
     testWidgets('disconnected map restores the app name without antenna actions',
@@ -138,7 +138,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Where’s the antenna?'), findsNothing);
       expect(app.preferences.externalAntennaSet, isFalse);
-      expect(find.text('Set antenna position'), findsOneWidget);
+      expect(find.text('Set Antenna Position'), findsOneWidget);
       await tester.ensureVisible(find.text('Required before wardriving'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Required before wardriving'));
@@ -147,7 +147,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(app.preferences.externalAntenna, isTrue);
       expect(app.preferences.externalAntennaSet, isTrue);
-      expect(find.text('Set antenna position'), findsNothing);
+      expect(find.text('Set Antenna Position'), findsNothing);
       expect(find.text('Antenna position'), findsOneWidget);
       expect(app.autoPingEnabled, isFalse);
     });
@@ -194,7 +194,8 @@ void main() {
       await tester.tap(find.text('Registered via'));
       await tester.pumpAndSettle();
       expect(find.text('Registration Methods'), findsOneWidget);
-      await tester.tap(find.byIcon(Icons.close));
+      expect(find.textContaining('Registered via API'), findsOneWidget);
+      await tester.tap(find.text('Got it'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Disconnect'));
       await tester.pump();
@@ -218,6 +219,9 @@ void main() {
       await tester.tap(find.text('Flood Off'));
       await tester.pumpAndSettle();
       expect(find.text('Flood Traffic Disabled'), findsOneWidget);
+      expect(find.textContaining('Discovery and Trace'), findsOneWidget);
+      await tester.tap(find.text('Got it'));
+      await tester.pumpAndSettle();
     });
 
     testWidgets('location recovery stays visible and offline hides live data',
@@ -228,6 +232,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Location Off'), findsOneWidget);
       expect(find.text('10/10 Open'), findsOneWidget);
+      expect(find.byIcon(Icons.cloud_off), findsWidgets);
       app.gpsStatus = GpsStatus.locked;
       app.offlineMode = true;
       app.updatePreferences(app.preferences);
@@ -237,6 +242,7 @@ void main() {
       expect(find.text('ONQC'), findsNothing);
       expect(find.text('#ottawa'), findsNothing);
       expect(find.text('Go Online'), findsOneWidget);
+      expect(find.byIcon(Icons.cloud_done), findsWidgets);
       await tester.tap(find.text('RX Channels'));
       await tester.pumpAndSettle();
       expect(find.text('#testing'), findsOneWidget);
@@ -290,7 +296,7 @@ void main() {
         expect(find.text('Retrying in 15s...'), findsOneWidget);
         await tester.tap(find.text('Go Offline'));
         await tester.pumpAndSettle();
-        expect(find.text('Enable Offline Mode?'), findsOneWidget);
+        expect(find.text(ServerConfig.isAlpha ? 'Go Offline?' : 'Enable Offline Mode?'), findsOneWidget);
       }
     });
   }
@@ -309,7 +315,7 @@ void main() {
     expect(find.textContaining('Planned outage'), findsOneWidget);
     await tester.tap(find.text('Go Offline'));
     await tester.pumpAndSettle();
-    expect(find.text('Enable Offline Mode?'), findsOneWidget);
+    expect(find.text(ServerConfig.isAlpha ? 'Go Offline?' : 'Enable Offline Mode?'), findsOneWidget);
   });
 
   testWidgets('waiting for GPS offers a retry before checking the zone',

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/screens/settings/account_overview_widgets.dart';
 import 'package:mesh_mapper/services/portal_account_service.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 
 void main() {
   Widget host(Widget child) =>
@@ -48,7 +49,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Mapped 100 grid squares'), findsOneWidget);
-      await tester.tap(find.text('Close'));
+      await tester.tap(find.text(ServerConfig.isAlpha ? 'Got it' : 'Close'));
       await tester.pumpAndSettle();
       expect(find.text('Mapped 100 grid squares'), findsNothing);
     });

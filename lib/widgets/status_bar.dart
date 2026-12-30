@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../utils/alpha_actions.dart';
 import '../models/connection_state.dart';
 import '../providers/app_state_provider.dart';
 import '../services/server_config.dart';
@@ -8,6 +9,24 @@ import '../utils/compact_count.dart';
 import '../utils/distance_formatter.dart';
 import '../utils/ping_colors.dart';
 import '../utils/ping_symbol.dart';
+import 'alpha_info.dart';
+
+/// Both map layouts count answered checks, not individual repeaters.
+void showMapStatInfo(BuildContext context, String id, String title, String message) {
+  final (heading, body) = switch (id) {
+    'disc' => ('Discovery Replies',
+        'Each Discovery check counts once if at least one repeater replies.'),
+    'scope' => ('Scope Replies',
+        'Each reply to a scope request counts once. See SCP in the Log tab. '
+        'A reply does not grant permission to send floods.'),
+    'trace' => ('Trace Replies', 'Trace requests answered by the target repeater.'),
+    'tx' => ('Floods (TX)', 'Mapping pings sent by your radio. They use no channel slots and stay out of chat.'),
+    'rx' => ('Received (RX)', 'Mesh traffic heard by your radio. See RX Channels on the Connect tab for text messages.'),
+    'upload' => ('Uploaded', 'Observations uploaded to MeshMapper Development.'),
+    _ => (title, message),
+  };
+  showAlphaInfo(context, title: heading, message: body);
+}
 
 /// Direct drives do not request a slot. The badge still shows regional
 /// availability, while the TX counter requires an actual current grant.
@@ -100,6 +119,10 @@ class _StatusBarState extends State<StatusBar> {
     final (title, description, icon, color) =
         _getPopupContent(context, id, appState);
 
+    if (ServerConfig.isAlpha) {
+      showMapStatInfo(context, id, title, description);
+      return;
+    }
     showModalBottomSheet(
       context: context,
       useSafeArea: true,
@@ -176,7 +199,7 @@ class _StatusBarState extends State<StatusBar> {
       case 'gps':
         if (appState.offlineMode) {
           return (
-            'Offline Mode Active',
+            ServerConfig.isAlpha ? 'Offline' : 'Offline Mode Active',
             'Pings are saved locally. Zone detection is paused until you go back online.',
             Icons.flight,
             Colors.grey
@@ -302,11 +325,11 @@ class _StatusBarState extends State<StatusBar> {
     Color color;
     String text;
 
-    // Offline mode: show greyed out with "-"
+    // Offline drives still use GPS.
     if (appState.offlineMode) {
-      icon = Icons.flight;
-      color = Colors.grey;
-      text = '-';
+      icon = ServerConfig.isAlpha ? Icons.cloud_off : Icons.flight;
+      color = ServerConfig.isAlpha ? AlphaActions.attention(context) : Colors.grey;
+      text = ServerConfig.isAlpha ? 'Offline' : '-';
       return _buildStatChip(
           icon: icon,
           value: text,
@@ -440,7 +463,7 @@ class _StatusBarState extends State<StatusBar> {
         _AnimatedStatChip(
           icon: Icons.cloud_done,
           value: stats.successfulUploads,
-          color: Colors.teal[400]!,
+          color: ServerConfig.isAlpha ? AlphaActions.positive(context) : Colors.teal[400]!,
           onTap: () => _showInfoPopup(context, 'upload'),
         ),
       ],

@@ -6,29 +6,84 @@ import 'package:provider/provider.dart';
 import '../models/noise_floor_session.dart';
 import '../providers/app_state_provider.dart';
 import '../services/server_config.dart';
+import '../utils/activity_details.dart';
+import '../utils/alpha_actions.dart';
 import '../utils/ping_symbol.dart';
+import '../widgets/alpha_empty_state.dart';
 import '../widgets/noise_floor_chart.dart';
+
+// Old Discovery recordings and current Wardriving both store "passive".
+// Keep the mode visible without inferring a build or a flood setting.
+String _driveTitle(NoiseFloorSession session) {
+  if (!ServerConfig.isAlpha) return session.modeDisplay;
+  return switch (session.mode) {
+    'passive' => 'Wardriving',
+    'targeted' => 'Trace',
+    'active' || 'hybrid' => session.modeDisplay,
+    _ => session.mode.trim().isEmpty ? 'Recorded drive' : session.mode,
+  };
+}
+
+String _recordedAt(BuildContext context, NoiseFloorSession session) {
+  final time = session.startTime;
+  if (!ServerConfig.isAlpha) {
+    return '${time.month}/${time.day} ${time.hour}:${time.minute.toString().padLeft(2, '0')}';
+  }
+  final date = MaterialLocalizations.of(context).formatShortDate(time);
+  return '$date · ${formatActivityTime(time)}';
+}
+
+String _driveStats(NoiseFloorSession session) {
+  final samples = session.samples.length;
+  final events = session.markers.length;
+  return [
+    if (session.mode == 'passive') 'Discovery',
+    session.durationDisplay,
+    '$samples ${samples == 1 ? 'sample' : 'samples'}',
+    '$events ${events == 1 ? 'event' : 'events'}',
+  ].join(' · ');
+}
 
 Widget _modeIcon(BuildContext context, String mode, Color legacyColor) {
   if (!ServerConfig.isAlpha) {
-    return Icon(switch (mode) {
-      'active' => Icons.send,
-      'hybrid' => Icons.swap_horiz,
-      'targeted' => Icons.track_changes,
-      _ => Icons.radar,
-    }, size: 20, color: legacyColor);
+    return Icon(
+        switch (mode) {
+          'active' => Icons.send,
+          'hybrid' => Icons.swap_horiz,
+          'targeted' => Icons.track_changes,
+          _ => Icons.radar,
+        },
+        size: 20,
+        color: legacyColor);
   }
   Widget icon(PingSymbol symbol) =>
       Icon(symbol.icon, size: 20, color: symbol.accent(context));
   return switch (mode) {
     'active' => icon(PingSymbol.flood),
     'hybrid' => Row(mainAxisSize: MainAxisSize.min, children: [
-      icon(PingSymbol.discovery),
-      icon(PingSymbol.flood),
-    ]),
+        icon(PingSymbol.discovery),
+        icon(PingSymbol.flood),
+      ]),
     'targeted' => icon(PingSymbol.trace),
-    _ => icon(PingSymbol.discovery),
+    'passive' => icon(PingSymbol.discovery),
+    _ => Icon(Icons.history, size: 20, color: legacyColor),
   };
+}
+
+Widget _liveBadge(BuildContext context) {
+  final color =
+      ServerConfig.isAlpha ? AlphaActions.positive(context) : Colors.green;
+  return Container(
+    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: 0.2),
+      borderRadius: BorderRadius.circular(8),
+      border: Border.all(color: color),
+    ),
+    child: Text(ServerConfig.isAlpha ? 'Live' : 'LIVE',
+        style:
+            TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: color)),
+  );
 }
 
 /// Screen showing session history with options to view on map or noise floor graph
@@ -44,14 +99,18 @@ class GraphScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(
         toolbarHeight: 40,
-        title: const Text('Session History', style: TextStyle(fontSize: 18)),
+        title: const Text(
+            ServerConfig.isAlpha ? 'Drive History' : 'Session History',
+            style: TextStyle(fontSize: 18)),
         automaticallyImplyLeading: false,
         actions: [
           if (sessions.isNotEmpty)
             IconButton(
               icon: const Icon(Icons.delete_outline, size: 20),
               onPressed: () => _confirmClearSessions(context, appState),
-              tooltip: 'Clear all sessions',
+              tooltip: ServerConfig.isAlpha
+                  ? 'Clear drive history'
+                  : 'Clear all sessions',
             ),
         ],
       ),
@@ -66,6 +125,18 @@ class GraphScreen extends StatelessWidget {
     List<NoiseFloorSession> sessions,
   ) {
     if (currentSession == null && sessions.isEmpty) {
+      if (ServerConfig.isAlpha) {
+        return const Center(
+          child: SingleChildScrollView(
+            child: AlphaEmptyState(
+              icon: Icons.history,
+              title: 'No drives recorded yet',
+              message:
+                  'Tap Start Wardriving on the map to record your first drive.',
+            ),
+          ),
+        );
+      }
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(32),
@@ -139,9 +210,12 @@ class GraphScreen extends StatelessWidget {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Clear All Sessions?'),
-        content: const Text(
-            'This will delete all saved session history. The current active session will not be affected.'),
+        title: const Text(ServerConfig.isAlpha
+            ? 'Clear Drive History?'
+            : 'Clear All Sessions?'),
+        content: const Text(ServerConfig.isAlpha
+            ? 'This deletes saved drive history on this device. Your current drive and offline uploads are unaffected.'
+            : 'This will delete all saved session history. The current active session will not be affected.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
@@ -152,6 +226,10 @@ class GraphScreen extends StatelessWidget {
               appState.clearStoredNoiseFloorSessions();
               Navigator.pop(context);
             },
+            style: ServerConfig.isAlpha
+                ? TextButton.styleFrom(
+                    foregroundColor: Theme.of(context).colorScheme.error)
+                : null,
             child: const Text('Clear'),
           ),
         ],
@@ -177,9 +255,29 @@ class _SessionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final largeText =
+        ServerConfig.isAlpha && MediaQuery.textScalerOf(context).scale(12) > 14;
     final timestamp = Text(
-      _formatDateTime(session.startTime),
+      _recordedAt(context, session),
       style: TextStyle(fontSize: 12, color: colorScheme.onSurfaceVariant),
+    );
+
+    final mode = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _modeIcon(context, session.mode,
+            isActive ? Colors.green : colorScheme.onSurfaceVariant),
+        const SizedBox(width: 8),
+        Flexible(
+            child: Text(_driveTitle(session),
+                style: const TextStyle(
+                    fontSize: ServerConfig.isAlpha ? 15 : 14,
+                    fontWeight: FontWeight.w600))),
+        if (isActive) ...[
+          const SizedBox(width: 8),
+          _liveBadge(context),
+        ],
+      ],
     );
 
     return Card(
@@ -189,57 +287,30 @@ class _SessionCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Header row: mode icon, mode name, live badge, time
-            Row(
-              children: [
-                _modeIcon(context, session.mode,
-                    isActive ? Colors.green : colorScheme.onSurfaceVariant),
-                const SizedBox(width: 8),
-                Text(
-                  session.modeDisplay,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                if (isActive) ...[
-                  const SizedBox(width: 8),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: Colors.green.withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Colors.green),
-                    ),
-                    child: const Text(
-                      'LIVE',
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.green,
-                      ),
-                    ),
-                  ),
-                ],
-                if (ServerConfig.isAlpha)
-                  Expanded(child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerRight,
-                    child: timestamp,
+            if (largeText) ...[
+              mode,
+              const SizedBox(height: 4),
+              timestamp,
+            ] else if (ServerConfig.isAlpha)
+              SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [mode, timestamp],
                   ))
-                else ...[
-                  const Spacer(),
-                  timestamp,
-                ],
-              ],
-            ),
+            else
+              Row(children: [Expanded(child: mode), timestamp]),
             const SizedBox(height: 6),
             // Stats row
             Text(
-              '${session.durationDisplay} duration | '
-              '${session.samples.length} samples | '
-              '${session.markers.length} events',
+              ServerConfig.isAlpha
+                  ? _driveStats(session)
+                  : '${session.durationDisplay} duration | '
+                      '${session.samples.length} samples | '
+                      '${session.markers.length} events',
               style: TextStyle(
                 fontSize: 12,
                 color: colorScheme.onSurfaceVariant,
@@ -252,7 +323,7 @@ class _SessionCard extends StatelessWidget {
                 Expanded(
                   child: _ActionButton(
                     icon: Icons.map_outlined,
-                    label: 'View on Map',
+                    label: largeText ? 'Map' : 'View on Map',
                     onPressed: onViewMap,
                   ),
                 ),
@@ -270,10 +341,6 @@ class _SessionCard extends StatelessWidget {
         ),
       ),
     );
-  }
-
-  String _formatDateTime(DateTime dt) {
-    return '${dt.month}/${dt.day} ${dt.hour}:${dt.minute.toString().padLeft(2, '0')}';
   }
 }
 
@@ -296,12 +363,16 @@ class _ActionButton extends StatelessWidget {
     return OutlinedButton.icon(
       onPressed: onPressed,
       icon: Icon(icon, size: 16),
-      label: Text(label, style: const TextStyle(fontSize: 12)),
+      label: Text(label,
+          textAlign: TextAlign.center, style: const TextStyle(fontSize: 12)),
       style: OutlinedButton.styleFrom(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         minimumSize: const Size(0, 34),
-        foregroundColor:
-            onPressed != null ? colorScheme.primary : colorScheme.outline,
+        foregroundColor: ServerConfig.isAlpha
+            ? AlphaActions.positive(context)
+            : onPressed != null
+                ? colorScheme.primary
+                : colorScheme.outline,
         side: BorderSide(
           color: onPressed != null
               ? colorScheme.outline
@@ -367,25 +438,12 @@ class _FullScreenGraphPageState extends State<_FullScreenGraphPage> {
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(_session.modeDisplay),
+            Flexible(
+                child: Text(_driveTitle(_session),
+                    maxLines: 1, overflow: TextOverflow.ellipsis)),
             if (_showLiveBadge) ...[
               const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: Colors.green.withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.green),
-                ),
-                child: const Text(
-                  'LIVE',
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.green,
-                  ),
-                ),
-              ),
+              _liveBadge(context),
             ],
           ],
         ),
@@ -415,10 +473,12 @@ class _FullScreenGraphPageState extends State<_FullScreenGraphPage> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      '${_formatDateTime(_session.startTime)} | '
-                      '${_session.durationDisplay} | '
-                      '${_session.samples.length} samples, '
-                      '${_session.markers.length} events',
+                      ServerConfig.isAlpha
+                          ? '${_recordedAt(context, _session)}\n${_driveStats(_session)}'
+                          : '${_recordedAt(context, _session)} | '
+                              '${_session.durationDisplay} | '
+                              '${_session.samples.length} samples, '
+                              '${_session.markers.length} events',
                       style: TextStyle(
                         fontSize: 12,
                         color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -454,9 +514,5 @@ class _FullScreenGraphPageState extends State<_FullScreenGraphPage> {
         ),
       ),
     );
-  }
-
-  String _formatDateTime(DateTime dt) {
-    return '${dt.month}/${dt.day} ${dt.hour}:${dt.minute.toString().padLeft(2, '0')}';
   }
 }

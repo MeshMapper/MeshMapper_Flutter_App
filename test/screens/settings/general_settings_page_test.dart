@@ -211,6 +211,8 @@ void main() {
     await pump(tester, state);
     expect(find.text('Dark'), findsOneWidget);
     expect(find.text('Metric'), findsOneWidget);
+    expect(find.byIcon(Icons.arrow_drop_down), findsNWidgets(2));
+    expect(find.byIcon(Icons.chevron_right), findsOneWidget);
     await tap(tester, 'Theme');
     expect(find.text('Follow your device appearance'), findsOneWidget);
     await tap(tester, 'System');

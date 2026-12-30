@@ -160,7 +160,7 @@ Future<double> _pumpBar(WidgetTester tester, double width, _FakeAppState app,
   final region = tester
       .getSize(find
           .ancestor(
-              of: find.text(app.offlineMode ? '-' : 'YOW'),
+              of: find.text(app.offlineMode ? (ServerConfig.isAlpha ? 'Offline' : '-') : 'YOW'),
               matching: find.byType(Container))
           .first)
       .width;
@@ -175,6 +175,25 @@ void main() {
   setUpAll(() async {
     if (fontDir != null) await _loadFonts(fontDir);
   });
+
+  if (ServerConfig.isAlpha) {
+    testWidgets('offline and reply chips explain what they count', (tester) async {
+      await _pumpBar(tester, 320,
+          _FakeAppState(pingStats: _digits(1), offlineMode: true), 1.3);
+      for (final (icon, title) in [
+        (Icons.cloud_off, 'Offline'),
+        (Icons.radar, 'Discovery Replies'),
+        (Icons.travel_explore, 'Scope Replies'),
+      ]) {
+        await tester.tap(find.byIcon(icon));
+        await tester.pumpAndSettle();
+        expect(find.descendant(of: find.byType(AlertDialog), matching: find.text(title)),
+            findsOneWidget);
+        await tester.tap(find.text('Got it'));
+        await tester.pumpAndSettle();
+      }
+    });
+  }
 
   for (final width in [320.0, 375.0, 393.0]) {
     for (final digits in [1, 2, 3, 4, 7]) {

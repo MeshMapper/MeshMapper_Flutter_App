@@ -5,6 +5,7 @@ import '../../providers/app_state_provider.dart';
 import '../../services/server_config.dart';
 import '../../utils/public_key.dart';
 import '../../utils/repeater_nicknames.dart';
+import '../../widgets/alpha_empty_state.dart';
 import '../../widgets/repeater_nickname_dialog.dart';
 import '../../widgets/repeater_nickname_widgets.dart';
 import '../../widgets/repeater_picker_sheet.dart';
@@ -164,18 +165,25 @@ class RepeaterNicknameList extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.label_outline,
-                  size: 40, color: scheme.onSurfaceVariant),
-              const SizedBox(height: 12),
-              Text(
-                ServerConfig.isAlpha
-                    ? explanation
-                    : 'Give repeaters your own short names, like Mell for 5007. '
-                        'They show instead of the ID in Top Heard, and as the name '
-                        'on the Live Activity, CarPlay, Apple Watch and Siri.',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodyMedium,
-              ),
+              if (ServerConfig.isAlpha)
+                const AlphaEmptyState(
+                  icon: Icons.label_outline,
+                  title: 'No nicknames yet',
+                  message: explanation,
+                  compact: true,
+                )
+              else ...[
+                Icon(Icons.label_outline,
+                    size: 40, color: scheme.onSurfaceVariant),
+                const SizedBox(height: 12),
+                Text(
+                  'Give repeaters your own short names, like Mell for 5007. '
+                  'They show instead of the ID in Top Heard, and as the name '
+                  'on the Live Activity, CarPlay, Apple Watch and Siri.',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyMedium,
+                ),
+              ],
               const SizedBox(height: 16),
               FilledButton.tonalIcon(
                 icon: const Icon(Icons.add),
@@ -213,11 +221,20 @@ class RepeaterNicknameList extends StatelessWidget {
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
               subtitle: e.value.name.isEmpty ? null : Text(e.value.name),
-              trailing: IconButton(
-                icon: const Icon(Icons.delete_outline),
-                tooltip: 'Remove',
-                onPressed: () => onRemove(e.key, e.value),
-              ),
+              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                if (ServerConfig.isAlpha)
+                  IconButton(
+                    icon: const Icon(Icons.edit_outlined),
+                    tooltip: 'Edit nickname',
+                    onPressed: () => onEdit(e.key, e.value),
+                  ),
+                IconButton(
+                  icon: const Icon(Icons.delete_outline),
+                  color: ServerConfig.isAlpha ? scheme.error : null,
+                  tooltip: 'Remove',
+                  onPressed: () => onRemove(e.key, e.value),
+                ),
+              ]),
               onTap: () => onEdit(e.key, e.value),
             ),
         ]),

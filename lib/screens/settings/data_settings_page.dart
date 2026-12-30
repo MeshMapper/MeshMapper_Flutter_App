@@ -15,6 +15,7 @@ import '../../utils/debug_logger_io.dart';
 import '../../utils/share_origin.dart';
 import '../../utils/connection_messages.dart';
 import '../../utils/store_links.dart';
+import '../../widgets/alpha_empty_state.dart';
 import '../../widgets/update_required_panel.dart';
 import 'api_endpoints_settings_page.dart';
 import 'settings_section_card.dart';
@@ -36,6 +37,7 @@ class DataSettingsPage extends StatelessWidget {
   final _DataView _view;
 
   List<Widget> _overview(BuildContext context, AppStateProvider app) {
+    final colors = Theme.of(context).colorScheme;
     final sessions = app.offlineSessions;
     var uploaded = 0, recording = 0, local = 0, pending = 0;
     for (final session in sessions) {
@@ -51,9 +53,12 @@ class DataSettingsPage extends StatelessWidget {
     }
     final held = app.heldUploadCount;
     final waiting = app.queueSize;
-    Widget folder(IconData icon, String title, String subtitle, Widget page) =>
+    final caughtUp = waiting == 0 && held == 0;
+    final allUploaded = sessions.isNotEmpty && uploaded == sessions.length;
+    Widget folder(IconData icon, String title, String subtitle, Widget page,
+            {Color? color}) =>
         ListTile(
-          leading: Icon(icon),
+          leading: Icon(icon, color: color),
           title: Text(title),
           subtitle: Text(subtitle),
           trailing: const Icon(Icons.chevron_right),
@@ -74,12 +79,13 @@ class DataSettingsPage extends StatelessWidget {
       ]),
       SettingsSectionCard(title: 'Current Session', children: [
         folder(
-            Icons.cloud_upload_outlined,
+            caughtUp ? Icons.cloud_done : Icons.cloud_upload,
             'Upload Queue',
             _queueStatus(waiting, held),
-            const DataSettingsPage._(_DataView.queue)),
+            const DataSettingsPage._(_DataView.queue),
+            color: caughtUp ? colors.primary : colors.secondary),
         ListTile(
-          leading: const Icon(Icons.delete_sweep_outlined),
+          leading: Icon(Icons.delete_sweep_outlined, color: colors.error),
           title: const Text('Clear Ping Markers'),
           subtitle: const Text('Remove current pings from the map'),
           onTap: () => _confirmClearPings(context, app),
@@ -89,7 +95,11 @@ class DataSettingsPage extends StatelessWidget {
         folder(
             app.hasUnsavedSessions
                 ? Icons.warning_amber
-                : Icons.cloud_off_outlined,
+                : pending > 0
+                    ? Icons.cloud_upload
+                    : allUploaded
+                        ? Icons.cloud_done
+                        : Icons.cloud_off_outlined,
             'Offline Sessions',
             sessions.isEmpty
                 ? 'No saved sessions'
@@ -102,7 +112,14 @@ class DataSettingsPage extends StatelessWidget {
                     if (recording > 0) '$recording recording',
                     if (local > 0) '$local local only',
                   ].join(' · '),
-            const DataSettingsPage._(_DataView.sessions)),
+            const DataSettingsPage._(_DataView.sessions),
+            color: app.hasUnsavedSessions
+                ? Colors.orange
+                : pending > 0
+                    ? colors.secondary
+                    : allUploaded
+                        ? colors.primary
+                        : null),
         if (app.hasUnsavedSessions) _retrySave(context, app),
       ]),
     ];
@@ -121,6 +138,10 @@ class DataSettingsPage extends StatelessWidget {
         title: const Text('Session changes are only in memory'),
         subtitle: const Text('Keep MeshMapper open until saving succeeds.'),
         trailing: TextButton(
+          style: ServerConfig.isAlpha
+              ? TextButton.styleFrom(
+                  foregroundColor: Theme.of(context).colorScheme.secondary)
+              : null,
           onPressed: () async {
             final saved = await appState.retrySessionSave();
             if (!context.mounted) return;
@@ -137,6 +158,7 @@ class DataSettingsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final appState = context.watch<AppStateProvider>();
+    final colors = Theme.of(context).colorScheme;
 
     return Scaffold(
       appBar: AppBar(
@@ -153,14 +175,23 @@ class DataSettingsPage extends StatelessWidget {
                 title: ServerConfig.isAlpha ? null : 'Current Session',
                 children: [
                   if (ServerConfig.isAlpha) ...[
-                    ListTile(
-                      leading: const Icon(Icons.cloud_queue),
-                      title: Text(_queueStatus(
-                          appState.queueSize, appState.heldUploadCount)),
-                    ),
+                    if (appState.queueSize == 0 && appState.heldUploadCount == 0)
+                      const AlphaEmptyState(
+                        icon: Icons.cloud_done,
+                        title: 'All caught up',
+                        message: 'Pings waiting to upload will appear here.',
+                        compact: true,
+                      )
+                    else
+                      ListTile(
+                        leading: Icon(Icons.cloud_upload, color: colors.secondary),
+                        title: Text(_queueStatus(
+                            appState.queueSize, appState.heldUploadCount)),
+                      ),
                     if (appState.queueSize > 0)
                       ListTile(
-                        leading: const Icon(Icons.cloud_upload),
+                        leading: Icon(Icons.cloud_upload, color: colors.secondary),
+                        textColor: colors.secondary,
                         title: const Text('Force Upload'),
                         onTap: () => appState.forceUploadQueue(),
                       ),
@@ -205,7 +236,7 @@ class DataSettingsPage extends StatelessWidget {
                   if (ServerConfig.isAlpha &&
                       (appState.queueSize > 0 || appState.heldUploadCount > 0))
                     ListTile(
-                      leading: const Icon(Icons.delete_outline),
+                      leading: Icon(Icons.delete_outline, color: colors.error),
                       title: const Text('Clear Queue'),
                       onTap: () => _confirmClearQueue(context, appState),
                     ),
@@ -225,6 +256,13 @@ class DataSettingsPage extends StatelessWidget {
                 children: [
                   if (appState.hasUnsavedSessions)
                     _retrySave(context, appState)
+                  else if (ServerConfig.isAlpha && appState.offlineSessions.isEmpty)
+                    const AlphaEmptyState(
+                      icon: Icons.cloud_off_outlined,
+                      title: 'No offline sessions stored',
+                      message: 'Record a drive in offline mode to save it here for later upload.',
+                      compact: true,
+                    )
                   else if (appState.offlineSessions.isEmpty)
                     ListTile(
                       leading:
@@ -319,6 +357,10 @@ class DataSettingsPage extends StatelessWidget {
                 ));
               }
             },
+            style: ServerConfig.isAlpha
+                ? TextButton.styleFrom(
+                    foregroundColor: Theme.of(context).colorScheme.error)
+                : null,
             child: const Text('Clear'),
           ),
         ],
@@ -352,6 +394,10 @@ class DataSettingsPage extends StatelessWidget {
               }
               Navigator.pop(context);
             },
+            style: ServerConfig.isAlpha
+                ? TextButton.styleFrom(
+                    foregroundColor: Theme.of(context).colorScheme.error)
+                : null,
             child: const Text('Clear'),
           ),
         ],
@@ -425,7 +471,9 @@ class DataSettingsPage extends StatelessWidget {
       switch (result) {
         case OfflineUploadResult.success:
           message = 'Upload Success';
-          backgroundColor = Colors.green;
+          backgroundColor = ServerConfig.isAlpha
+              ? Theme.of(context).colorScheme.primary
+              : Colors.green;
           break;
         case OfflineUploadResult.recording:
           message = 'Finish recording before uploading this drive.';
@@ -508,7 +556,10 @@ class DataSettingsPage extends StatelessWidget {
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(message),
+          content: Text(message,
+              style: ServerConfig.isAlpha && result == OfflineUploadResult.success
+                  ? TextStyle(color: Theme.of(context).colorScheme.onPrimary)
+                  : null),
           duration: const Duration(seconds: 3),
           backgroundColor: backgroundColor,
         ),
@@ -685,6 +736,8 @@ class _OfflineSessionTile extends StatelessWidget {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
+        icon: ServerConfig.isAlpha ? const Icon(Icons.info_outline) : null,
+        scrollable: ServerConfig.isAlpha,
         title: const Text('Upload Summary'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -721,7 +774,7 @@ class _OfflineSessionTile extends StatelessWidget {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Close'),
+            child: const Text(ServerConfig.isAlpha ? 'Got it' : 'Close'),
           ),
         ],
       ),
@@ -730,8 +783,11 @@ class _OfflineSessionTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     final isUploaded = session.uploaded;
     final uploadEnabled = enabled && !recording;
+    final pending = ServerConfig.isAlpha && !recording && !session.localOnly;
+    final successColor = ServerConfig.isAlpha ? colors.primary : Colors.green;
 
     final actions = Wrap(
       children: [
@@ -750,14 +806,16 @@ class _OfflineSessionTile extends StatelessWidget {
             icon: const Icon(Icons.cloud_upload),
             onPressed: uploadEnabled && !(ServerConfig.isAlpha && session.localOnly && session.source == null) ? onUpload : null,
             tooltip: 'Upload session',
-            color: uploadEnabled ? Colors.green : Colors.grey,
+            color: ServerConfig.isAlpha
+                ? colors.secondary
+                : uploadEnabled ? Colors.green : Colors.grey,
           ),
         // Delete button - always available
         IconButton(
           icon: const Icon(Icons.delete_outline),
           onPressed: uploadEnabled ? onDelete : null,
           tooltip: 'Delete session',
-          color: Colors.red,
+          color: ServerConfig.isAlpha ? colors.error : Colors.red,
         ),
       ],
     );
@@ -770,8 +828,13 @@ class _OfflineSessionTile extends StatelessWidget {
             ? () => _showSummaryDialog(context)
             : null,
         leading: Icon(
-          isUploaded ? Icons.cloud_done : Icons.cloud_off,
-          color: isUploaded ? Colors.green : Colors.orange,
+          isUploaded
+              ? Icons.cloud_done
+              : pending ? Icons.cloud_upload : Icons.cloud_off,
+          color: isUploaded
+              ? successColor
+              : pending ? colors.secondary : Colors.orange,
+          semanticLabel: !isUploaded && pending ? 'Awaiting upload' : null,
         ),
         title: Text(session.filename),
         subtitle: Column(
@@ -788,8 +851,8 @@ class _OfflineSessionTile extends StatelessWidget {
             if (isUploaded)
               Text(
                 _hasSummary ? 'Uploaded · ${_placementSummary()}' : 'Uploaded',
-                style: const TextStyle(
-                    color: Colors.green,
+                style: TextStyle(
+                    color: successColor,
                     fontSize: 12,
                     fontWeight: FontWeight.w500),
               ),

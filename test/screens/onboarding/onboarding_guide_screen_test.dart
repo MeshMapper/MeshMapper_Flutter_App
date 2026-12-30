@@ -751,7 +751,7 @@ void main() {
     );
 
     await goToPage(tester, 4);
-    expect(find.textContaining(alpha ? 'Set antenna position' : 'Antenna: Internal / External'), findsOneWidget);
+    expect(find.textContaining(alpha ? 'Set Antenna Position' : 'Antenna: Internal / External'), findsOneWidget);
 
     await goToPage(tester, 9);
     expect(find.text('Legend & Info'), findsOneWidget);

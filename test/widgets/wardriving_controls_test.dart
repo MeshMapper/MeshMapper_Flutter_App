@@ -461,7 +461,7 @@ void main() {
                 home: Scaffold(body: WardrivingPanel(landscape: compact)))));
         await tester.pumpAndSettle();
         expect(find.text('Start Wardriving'), findsNothing);
-        await tester.tap(find.text('Set antenna position'));
+        await tester.tap(find.text('Set Antenna Position'));
         await tester.pumpAndSettle();
         expect(find.text('Where’s the antenna?'), findsOneWidget);
         await tester.tap(compact ? find.text('Enclosed') : find.byType(CloseButton));
@@ -536,6 +536,9 @@ void main() {
         expect(find.text('Admin'), findsOneWidget);
         expect(find.text('Trace'), findsOneWidget);
         expect(find.text('Start Wardriving'), findsOneWidget);
+        final start = tester.element(find.text('Start Wardriving'));
+        expect(start.findAncestorWidgetOfExactType<Material>()?.color,
+            Theme.of(start).colorScheme.primary);
 
         drive.setConnection(false, reconnecting: true);
         await tester.pumpAndSettle();
