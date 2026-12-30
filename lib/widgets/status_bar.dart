@@ -21,18 +21,18 @@ bool showTxCounter(AppStateProvider app) => !ServerConfig.isAlpha ||
 /// What the status bar's shared Trace/Scope slot shows.
 enum StatusBarSlot { trace, scope, hidden }
 
-/// The one slot Trace and Scope share. Trace mode and scope discovery never
-/// run together (scope discovery only follows a Discovery or Hybrid discovery),
-/// so one chip is enough: Trace while Trace is the session's mode, else Scope
-/// while scope discovery can run or once this session has counted a scope,
-/// else nothing. Each count lives on in [PingStats] across a swap.
+/// Trace takes the slot in Trace Mode. Alpha always shows Scope otherwise,
+/// including before connection and offline. Older builds show it only when
+/// discovery can run or the session has replies.
 StatusBarSlot statusBarSharedSlot({
   required bool targetedMode,
   required bool scopeDiscoveryOn,
   required int scopeCount,
 }) {
   if (targetedMode) return StatusBarSlot.trace;
-  if (scopeDiscoveryOn || scopeCount > 0) return StatusBarSlot.scope;
+  if (ServerConfig.isAlpha || scopeDiscoveryOn || scopeCount > 0) {
+    return StatusBarSlot.scope;
+  }
   return StatusBarSlot.hidden;
 }
 

@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/widgets/status_bar.dart';
 
 void main() {
@@ -31,11 +32,11 @@ void main() {
           StatusBarSlot.scope);
     });
 
-    test('neither hides the slot', () {
+    test('only Alpha keeps Scope at zero when discovery is unavailable', () {
       expect(
           statusBarSharedSlot(
               targetedMode: false, scopeDiscoveryOn: false, scopeCount: 0),
-          StatusBarSlot.hidden);
+          ServerConfig.isAlpha ? StatusBarSlot.scope : StatusBarSlot.hidden);
     });
   });
 }

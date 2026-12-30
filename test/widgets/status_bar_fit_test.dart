@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import 'package:mesh_mapper/models/connection_state.dart';
 import 'package:mesh_mapper/models/ping_data.dart';
 import 'package:mesh_mapper/providers/app_state_provider.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/widgets/status_bar.dart';
 
 /// Renders the real [StatusBar] at real phone widths with the real Roboto and
@@ -51,6 +52,8 @@ class _FakeAppState extends ChangeNotifier implements AppStateProvider {
     required this.pingStats,
     this.autoMode = AutoMode.passive,
     this.scopeDiscoveryActive = false,
+    this.isConnected = true,
+    this.offlineMode = false,
   });
 
   @override
@@ -61,7 +64,7 @@ class _FakeAppState extends ChangeNotifier implements AppStateProvider {
   final bool scopeDiscoveryActive;
 
   @override
-  bool get offlineMode => false;
+  final bool offlineMode;
   @override
   GpsStatus get gpsStatus => GpsStatus.locked;
   @override
@@ -71,7 +74,7 @@ class _FakeAppState extends ChangeNotifier implements AppStateProvider {
   @override
   String? get shortZoneCode => 'YOW';
   @override
-  bool get isConnected => true;
+  final bool isConnected;
   @override
   bool get floodDisabled => false;
   @override
@@ -106,12 +109,11 @@ PingStats _digits(int n) => switch (n) {
       _ => _stats(9876543, 8765432, 7654321, 6543210, 5432109, 9999999),
     };
 
-enum _Slot { trace, scope, hidden }
+enum _Slot { trace, scope, inactive }
 
-/// [slot] picks the mode and switch that lead to it. Hidden also needs no
-/// scope counted this session, since a count keeps the Scope chip up.
+/// Inactive simulates a session with no replies and no scope checks available.
 _FakeAppState _app(PingStats stats, _Slot slot) => _FakeAppState(
-      pingStats: slot == _Slot.hidden ? stats.copyWith(scopeCount: 0) : stats,
+      pingStats: slot == _Slot.inactive ? stats.copyWith(scopeCount: 0) : stats,
       autoMode: slot == _Slot.trace ? AutoMode.targeted : AutoMode.passive,
       scopeDiscoveryActive: slot == _Slot.scope,
     );
@@ -157,7 +159,9 @@ Future<double> _pumpBar(WidgetTester tester, double width, _FakeAppState app,
   final naturalStats = tester.getSize(stats).width;
   final region = tester
       .getSize(find
-          .ancestor(of: find.text('YOW'), matching: find.byType(Container))
+          .ancestor(
+              of: find.text(app.offlineMode ? '-' : 'YOW'),
+              matching: find.byType(Container))
           .first)
       .width;
   // Bar padding 10 each side, gap 5 between region and stats.
@@ -222,11 +226,31 @@ void main() {
     expect(scope, findsOneWidget);
     expect(find.text('55'), findsOneWidget);
 
-    // Nothing counted and neither mode: the slot is gone.
-    await _pumpBar(tester, 375, _app(stats, _Slot.hidden), 1);
-    expect(scope, findsNothing);
+    await _pumpBar(tester, 375, _app(stats, _Slot.inactive), 1);
+    expect(scope, ServerConfig.isAlpha ? findsOneWidget : findsNothing);
     expect(route, findsNothing);
   });
+
+  for (final offline in [false, true]) {
+    final state = offline ? 'offline' : 'disconnected';
+    testWidgets('Scope counter before the first reply while $state',
+        (tester) async {
+      final app = _FakeAppState(
+        pingStats: _stats(1, 2, 3, 4, 0, 5),
+        isConnected: offline,
+        offlineMode: offline,
+      );
+      await _pumpBar(tester, 320, app, 1.3);
+      final chip = find.byKey(const ValueKey('status-bar-scope'));
+      if (ServerConfig.isAlpha) {
+        expect(find.descendant(of: chip, matching: find.text('0')),
+            findsOneWidget);
+      } else {
+        expect(chip, findsNothing);
+      }
+      expect(find.byIcon(Icons.route), findsNothing);
+    });
+  }
 
   testWidgets('counts from 1000 are shortened', (tester) async {
     await _pumpBar(tester, 375,
