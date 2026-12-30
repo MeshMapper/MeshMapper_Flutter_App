@@ -37,8 +37,8 @@ void main() {
   for (final (outcome, scopes, message) in [
     (ScopeLogOutcome.noResponse, null, 'This does not affect coverage.'),
     (ScopeLogOutcome.answered, <String>[], 'Carries no scopes'),
-    (ScopeLogOutcome.answered, ['yow'], 'Replied'),
-    (ScopeLogOutcome.withheldHourlyCap, ['yow'], 'Replied'),
+    (ScopeLogOutcome.answered, ['yow'], '#yow'),
+    (ScopeLogOutcome.withheldHourlyCap, ['yow'], '#yow'),
     (null, null, 'Check interrupted.'),
   ]) {
     testWidgets('pending sheet updates in place for $outcome $scopes',
@@ -69,7 +69,8 @@ void main() {
       expect(find.text('45.00000, -75.00000'), findsOneWidget);
       expect(find.text(message), findsOneWidget);
       expect(find.text('Waiting for a reply…'), findsNothing);
-      if (scopes?.isNotEmpty == true) expect(find.text('#yow'), findsOneWidget);
+      expect(find.text('Replied'), findsNothing);
+      expect(find.byIcon(Icons.check), findsNothing);
       expect(find.text('4.5 dB'), findsOneWidget);
       expect(find.text('-75 dBm'), findsOneWidget);
       if (outcome == ScopeLogOutcome.withheldHourlyCap) {

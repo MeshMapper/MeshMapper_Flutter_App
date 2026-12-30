@@ -47,9 +47,6 @@ class ScopeResult extends StatelessWidget {
         : outcome == null
             ? 'Check interrupted.'
             : scopeStatus(outcome);
-    final ok = theme.brightness == Brightness.dark
-        ? Colors.greenAccent.shade100
-        : Colors.green.shade900;
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -71,41 +68,41 @@ class ScopeResult extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     child:
                         RepeaterIdChip(repeaterId: repeaterId, fontSize: 16))),
-          const SizedBox(width: 8),
-          Expanded(
+          if (!answered) ...[
+            const SizedBox(width: 8),
+            Expanded(
               child: Semantics(
-                  liveRegion: true,
-                  child: Wrap(
-                      alignment: WrapAlignment.end,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 3,
-                      children: [
-                        if (answered) Icon(Icons.check, size: 16, color: ok),
-                        Text(status,
-                            textAlign: TextAlign.end,
-                            style: theme.textTheme.labelLarge?.copyWith(
-                                color: answered ? ok : colors.onSurfaceVariant))
-                      ]))),
+                liveRegion: true,
+                child: Text(status,
+                    textAlign: TextAlign.end,
+                    style: theme.textTheme.labelLarge
+                        ?.copyWith(color: colors.onSurfaceVariant)),
+              ),
+            ),
+          ],
         ]),
         if (names != null && names.isNotEmpty)
-          Padding(
-              padding: const EdgeInsets.only(top: 5),
-              child: Wrap(spacing: 5, runSpacing: 5, children: [
-                for (final name in names)
-                  Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 6, vertical: 3),
-                      decoration: BoxDecoration(
-                          color: amber.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(5),
-                          border:
-                              Border.all(color: amber.withValues(alpha: 0.4))),
-                      child: Text(scopeLabel(name),
-                          style: theme.textTheme.labelMedium
-                              ?.copyWith(color: amber))),
-              ])),
-        if (answered && names != null && names.isEmpty)
-          const Text('Carries no scopes'),
+          Semantics(
+              liveRegion: true,
+              label: status,
+              child: Padding(
+                  padding: const EdgeInsets.only(top: 5),
+                  child: Wrap(spacing: 5, runSpacing: 5, children: [
+                    for (final name in names)
+                      Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 3),
+                          decoration: BoxDecoration(
+                              color: amber.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(5),
+                              border: Border.all(
+                                  color: amber.withValues(alpha: 0.4))),
+                          child: Text(scopeLabel(name),
+                              style: theme.textTheme.labelMedium
+                                  ?.copyWith(color: amber))),
+                  ]))),
+        if (answered && (names == null || names.isEmpty))
+          Semantics(liveRegion: true, child: const Text('Carries no scopes')),
         if (withheld) Text(ScopeLogOutcome.withheldHourlyCap.label),
         if (detail && outcome == ScopeLogOutcome.noResponse)
           const Text('This does not affect coverage.'),

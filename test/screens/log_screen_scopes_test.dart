@@ -368,7 +368,9 @@ void main() {
         home: Scaffold(body: ScopeLogCard(entry: entry, onTap: () {})),
       ));
 
-      expect(find.text(ServerConfig.isAlpha ? 'Replied' : 'Answered'), findsOneWidget);
+      expect(find.text('Replied'), findsNothing);
+      expect(find.byIcon(Icons.check), findsNothing);
+      expect(find.text('Answered'), ServerConfig.isAlpha ? findsNothing : findsOneWidget);
       expect(find.text(ServerConfig.isAlpha ? '#Ottawa' : 'Ottawa'), findsOneWidget);
       expect(find.text(ServerConfig.isAlpha ? '#*' : '*'), findsOneWidget);
       expect(find.text(ServerConfig.isAlpha ? '#west' : 'west'), findsOneWidget);
