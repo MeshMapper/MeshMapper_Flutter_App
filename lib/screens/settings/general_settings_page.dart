@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../providers/app_state_provider.dart';
 import '../../services/server_config.dart';
 import '../../widgets/background_location_setup.dart';
+import 'map_settings_page.dart' show ColorVisionPage;
 import 'settings_section_card.dart';
 
 /// Settings folder: General.
@@ -42,6 +43,16 @@ class GeneralSettingsPage extends StatelessWidget {
                   ('dark', 'Dark', Icons.dark_mode, null),
                 ],
                 onChanged: appState.setThemeMode,
+              ),
+              ListTile(
+                leading: const Icon(Icons.visibility),
+                title: const Text('Color Vision'),
+                trailing: _SelectionLabel(
+                    ColorVisionPage.labelFor(prefs.colorVisionType)),
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(builder: (_) => ColorVisionPage(prefs)),
+                ),
               ),
               _ChoiceRow(
                 title: 'Units',

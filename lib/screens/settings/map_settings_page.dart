@@ -81,21 +81,7 @@ class MapSettingsPage extends StatelessWidget {
                 subtitle: Text('Hidden while Use Downloaded Tiles Only is on'),
               ),
             if (prefs.mapTilesEnabled)
-              ListTile(
-                leading: const Icon(Icons.opacity),
-                title: const Text('Coverage Overlay Opacity'),
-                subtitle: Slider(
-                  value: prefs.coverageOverlayOpacity.clamp(0.3, 1.0),
-                  min: 0.3,
-                  max: 1.0,
-                  divisions: 7,
-                  label: '${(prefs.coverageOverlayOpacity * 100).round()}%',
-                  onChanged: (value) =>
-                      appState.setCoverageOverlayOpacity(value),
-                ),
-                trailing:
-                    Text('${(prefs.coverageOverlayOpacity * 100).round()}%'),
-              ),
+              _coverageOpacity(appState, 'Coverage Overlay Opacity'),
             if (prefs.mapTilesEnabled)
               ListTile(
                 leading: const Icon(Icons.grid_on),
@@ -212,13 +198,35 @@ class MapSettingsPage extends StatelessWidget {
     );
   }
 
+  Widget _coverageOpacity(AppStateProvider app, String title) {
+    final value = app.preferences.coverageOverlayOpacity.clamp(0.3, 1.0);
+    String percentage(double opacity) => '${(opacity * 100).round()}%';
+    final percent = percentage(value);
+    return ListTile(
+      leading: const Icon(Icons.opacity),
+      title: Text(title),
+      subtitle: Semantics(
+        label: title,
+        child: Slider(
+          value: value,
+          min: 0.3,
+          max: 1,
+          divisions: 7,
+          label: percent,
+          semanticFormatterCallback: percentage,
+          onChanged: app.setCoverageOverlayOpacity,
+        ),
+      ),
+      trailing: Text(percent),
+    );
+  }
+
   Widget _mapOverview(BuildContext context, AppStateProvider app) {
     final prefs = app.preferences;
     final count = app.repeaterNicknameCount;
     final grid = prefs.coverageGridSize == 100
         ? 'Detailed · 100 m'
         : 'Simplified · 300 m';
-    final palette = _paletteName(prefs.colorVisionType);
     final style = prefs.gpsMarkerStyle;
     final gpsColor = _gpsColorName(style, prefs.gpsMarkerColor);
 
@@ -270,11 +278,7 @@ class MapSettingsPage extends StatelessWidget {
             onTap: () => _showCoverageGridSelector(context, app),
           ),
         ],
-        _MapLink(
-            Icons.visibility,
-            'Coverage Appearance',
-            '$palette · ${(prefs.coverageOverlayOpacity * 100).round()}%',
-            _CoverageAppearance(prefs)),
+        _coverageOpacity(app, 'Coverage Opacity'),
       ]),
       SettingsSectionCard(title: 'Markers', children: [
         _MapLink(Icons.my_location, 'Map Markers',

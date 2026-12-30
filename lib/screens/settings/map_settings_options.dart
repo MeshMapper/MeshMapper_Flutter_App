@@ -217,74 +217,43 @@ class _MapMarkersPage extends StatelessWidget {
   }
 }
 
-String _paletteName(String type) => switch (type) {
-      'protanopia' => 'Protanopia',
-      'deuteranopia' => 'Deuteranopia',
-      'tritanopia' => 'Tritanopia',
-      'achromatopsia' => 'Achromatopsia',
-      _ => 'Default',
-    };
-
-class _CoverageAppearance extends StatefulWidget {
-  const _CoverageAppearance(this.initial);
+/// Opened from General. Uses the same local map sample as Map Markers.
+class ColorVisionPage extends StatefulWidget {
+  const ColorVisionPage(this.initial, {super.key});
   final UserPreferences initial;
 
+  static String labelFor(String type) => switch (type) {
+        'protanopia' => 'Protanopia',
+        'deuteranopia' => 'Deuteranopia',
+        'tritanopia' => 'Tritanopia',
+        'achromatopsia' => 'Achromatopsia',
+        _ => 'Default',
+      };
+
   @override
-  State<_CoverageAppearance> createState() => _CoverageAppearanceState();
+  State<ColorVisionPage> createState() => _ColorVisionPageState();
 }
 
-class _CoverageAppearanceState extends State<_CoverageAppearance> {
-  late double opacity = widget.initial.coverageOverlayOpacity.clamp(0.3, 1.0);
+class _ColorVisionPageState extends State<ColorVisionPage> {
   late String palette = widget.initial.colorVisionType;
 
   void _apply() {
-    final app = context.read<AppStateProvider>();
-    if (opacity != widget.initial.coverageOverlayOpacity) {
-      app.setCoverageOverlayOpacity(opacity);
-    }
     if (palette != widget.initial.colorVisionType) {
-      app.setColorVisionType(palette);
+      context.read<AppStateProvider>().setColorVisionType(palette);
     }
     Navigator.pop(context);
   }
 
   @override
   Widget build(BuildContext context) {
-    final percent = '${(opacity * 100).round()}%';
-    return _MapPage(title: 'Coverage Appearance', children: [
-      _MapSample(
-        height: 185,
-        prefs: widget.initial.copyWith(
-          colorVisionType: palette,
-          coverageOverlayOpacity: opacity,
-        ),
-        showPings: true,
-      ),
+    final preview = _MapSample(
+      height: 185,
+      prefs: widget.initial.copyWith(colorVisionType: palette),
+      showPings: true,
+    );
+    return _MapPage(title: 'Color Vision', preview: preview, children: [
       _SampleLegend(palette),
       SettingsSectionCard(children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Row(children: [
-            const Flexible(child: Text('Opacity')),
-            Expanded(
-              flex: 3,
-              child: Semantics(
-                label: 'Coverage opacity',
-                child: Slider(
-                  value: opacity,
-                  min: 0.3,
-                  max: 1,
-                  divisions: 7,
-                  label: percent,
-                  onChanged: (v) => setState(() => opacity = v),
-                ),
-              ),
-            ),
-            Text(percent),
-          ]),
-        ),
-      ]),
-      SettingsSectionCard(title: 'Color Vision', children: [
         RadioGroup<String>(
           groupValue: palette,
           onChanged: (v) {
@@ -300,7 +269,7 @@ class _CoverageAppearanceState extends State<_CoverageAppearance> {
             ])
               RadioListTile<String>(
                 controlAffinity: ListTileControlAffinity.trailing,
-                title: Text(_paletteName(key)),
+                title: Text(ColorVisionPage.labelFor(key)),
                 subtitle: Text(description),
                 value: key,
               ),

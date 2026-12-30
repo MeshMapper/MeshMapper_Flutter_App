@@ -47,11 +47,12 @@ class SettingsScreen extends StatelessWidget {
             : 'Version ${AppConstants.appVersion}, feedback, debug logs';
     // The background location setting is iOS-only and the exit options are
     // Android-only, so the web build has neither.
+    const appearance = ServerConfig.isAlpha ? 'Theme, color vision' : 'Appearance';
     final generalSubtitle = kIsWeb
-        ? 'Appearance, sounds'
+        ? '$appearance, sounds'
         : defaultTargetPlatform == TargetPlatform.iOS
-            ? 'Appearance, sounds, background location'
-            : 'Appearance, sounds, exit options';
+            ? '$appearance, sounds, background location'
+            : '$appearance, sounds, exit options';
 
     return Scaffold(
       appBar: AppBar(

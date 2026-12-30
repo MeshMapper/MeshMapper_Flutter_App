@@ -6,6 +6,9 @@ import 'package:geolocator/geolocator.dart';
 import 'package:mesh_mapper/models/user_preferences.dart';
 import 'package:mesh_mapper/providers/app_state_provider.dart';
 import 'package:mesh_mapper/screens/settings/general_settings_page.dart';
+import 'package:mesh_mapper/utils/ping_colors.dart';
+import 'package:mesh_mapper/utils/ping_symbol.dart';
+import 'package:mesh_mapper/widgets/map_widget.dart' show MapRepeaterChip;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -18,6 +21,9 @@ class _State extends ChangeNotifier implements AppStateProvider {
     notifyListeners();
   }
 
+  @override
+  void setColorVisionType(String value) =>
+      updatePreferences(preferences.copyWith(colorVisionType: value));
   @override
   void setThemeMode(String mode) =>
       updatePreferences(preferences.copyWith(themeMode: mode));
@@ -97,6 +103,7 @@ void main() {
   Future<void> tap(WidgetTester tester, String label) async {
     final row = find.text(label);
     await tester.ensureVisible(row);
+    await tester.pumpAndSettle();
     await tester.tap(row);
     await tester.pumpAndSettle();
   }
@@ -115,6 +122,7 @@ void main() {
   if (!alpha) {
     testWidgets('other builds retain the existing switches', (tester) async {
       await pump(tester, _State());
+      expect(find.text('Color Vision'), findsNothing);
       expect(find.text('Sound Notifications'), findsOneWidget);
       expect(find.text('Ping Sent'), findsNothing);
       expect(find.text('Repeater Names on Live Activity'), findsOneWidget);
@@ -122,6 +130,74 @@ void main() {
     }, variant: ios);
     return;
   }
+
+  testWidgets('preview stages colors and uses the shared activity symbols',
+      (tester) async {
+    final state = _State();
+    await pump(tester, state);
+    final active = PingColors.repeaterActive;
+    await tap(tester, 'Color Vision');
+    expect(find.byType(Slider), findsNothing);
+    final chips =
+        tester.widgetList<MapRepeaterChip>(find.byType(MapRepeaterChip));
+    expect(chips.map((chip) => chip.hex), ['3F921A', '8BA7C4']);
+    await tap(tester, 'Protanopia');
+    expect(find.text('Map Marker Style'), findsNothing);
+    expect(find.text('Repeater Coverage Lines'), findsNothing);
+    expect(find.text('Preview').hitTestable(), findsOneWidget);
+    expect(
+        tester
+            .widget<MapRepeaterChip>(find.byType(MapRepeaterChip).first)
+            .accent,
+        ColorPalettes.protanopia.repeaterActive);
+    final markers = tester
+        .widgetList<CustomPaint>(find.byType(CustomPaint))
+        .map((paint) => paint.painter)
+        .whereType<PingSymbolPainter>();
+    expect(markers.map((m) => m.symbol), unorderedEquals(PingSymbol.values));
+    expect(PingColors.repeaterActive, active);
+    expect(state.preferences.markerStyle, 'dot');
+    expect(state.preferences.colorVisionType, 'none');
+  });
+
+  testWidgets('General previews all palettes and only Apply saves a choice',
+      (tester) async {
+    final state = _State()
+      ..preferences = const UserPreferences(
+          colorVisionType: 'tritanopia',
+          mapTilesEnabled: false,
+          coverageOverlayOpacity: .4);
+    await pump(tester, state);
+    tester.view.physicalSize = const Size(320, 640);
+    await tester.pumpAndSettle();
+    expect(find.text('Tritanopia'), findsOneWidget);
+    await tap(tester, 'Color Vision');
+    for (final label in [
+      'Default', 'Protanopia', 'Deuteranopia', 'Tritanopia', 'Achromatopsia'
+    ]) {
+      await tap(tester, label);
+      final radio =
+          tester.widget<RadioGroup<String>>(find.byType(RadioGroup<String>));
+      expect(radio.groupValue,
+          label == 'Default' ? 'none' : label.toLowerCase());
+      expect(state.preferences.colorVisionType, 'tritanopia');
+      expect(find.text('Preview').hitTestable(), findsOneWidget);
+    }
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Tritanopia'), findsOneWidget);
+    await tap(tester, 'Color Vision');
+    await tap(tester, 'Achromatopsia');
+    await tap(tester, 'Apply');
+    expect(find.text('Achromatopsia'), findsOneWidget);
+    expect(state.preferences.colorVisionType, 'achromatopsia');
+    expect(state.preferences.coverageOverlayOpacity, .4);
+    expect(state.preferences.mapTilesEnabled, isFalse);
+    await tap(tester, 'Color Vision');
+    final reopened =
+        tester.widget<RadioGroup<String>>(find.byType(RadioGroup<String>));
+    expect(reopened.groupValue, 'achromatopsia');
+  });
 
   testWidgets('appearance rows show choices and only save selected values',
       (tester) async {

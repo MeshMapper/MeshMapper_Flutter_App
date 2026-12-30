@@ -7,7 +7,6 @@ import 'package:mesh_mapper/services/offline_map_service.dart';
 import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/utils/gps_marker_colors.dart';
 import 'package:mesh_mapper/utils/ping_colors.dart';
-import 'package:mesh_mapper/utils/ping_symbol.dart';
 import 'package:mesh_mapper/widgets/gps_info_chip.dart';
 import 'package:mesh_mapper/widgets/map_widget.dart'
     show MapRepeaterChip, gpsMarkerPainters;
@@ -37,9 +36,6 @@ class _State extends ChangeNotifier implements AppStateProvider {
   @override
   void setCoverageOverlayOpacity(double value) =>
       updatePreferences(preferences.copyWith(coverageOverlayOpacity: value));
-  @override
-  void setColorVisionType(String value) =>
-      updatePreferences(preferences.copyWith(colorVisionType: value));
   @override
   void setShowRepeaterCoverageLines(bool value) =>
       updatePreferences(preferences.copyWith(showRepeaterCoverageLines: value));
@@ -210,7 +206,7 @@ void main() {
     expect(find.text('No saved areas'), findsOneWidget);
   });
 
-  testWidgets('downloaded-only keeps appearance accessible and restores grid',
+  testWidgets('downloaded-only keeps opacity accessible and restores grid',
       (tester) async {
     final state = await _open(tester);
     expect(find.text('No saved areas'), findsOneWidget);
@@ -225,7 +221,7 @@ void main() {
     await _back(tester);
     expect(state.preferences.mapTilesEnabled, false);
     expect(find.text('Offline tiles only'), findsOneWidget);
-    expect(find.text('Coverage Appearance'), findsOneWidget);
+    expect(find.text('Coverage Opacity'), findsOneWidget);
     expect(find.text('Grid Mode'), findsNothing);
     expect(find.text('Recent Only'), findsNothing);
     await _tap(tester, 'Offline Maps');
@@ -238,60 +234,41 @@ void main() {
 
   testWidgets('all map samples use the live repeater chip', (tester) async {
     await _open(tester, width: 320);
-    for (final page in ['Coverage Appearance', 'Map Markers', 'Top Heard']) {
+    for (final page in ['Map Markers', 'Top Heard']) {
       await _tap(tester, page);
       final chips =
           tester.widgetList<MapRepeaterChip>(find.byType(MapRepeaterChip));
-      expect(chips.map((c) => c.hex),
-          page == 'Coverage Appearance' ? ['3F921A', '8BA7C4'] : ['3F921A']);
+      expect(chips.map((c) => c.hex), ['3F921A']);
       expect(chips.first.accent, ColorPalettes.none.repeaterActive);
       await _back(tester);
     }
   });
 
-  testWidgets('preview stages colors and uses the shared activity symbols',
+  testWidgets('inline opacity changes preserve the palette and map filters',
       (tester) async {
-    final state = await _open(tester);
-    final active = PingColors.repeaterActive;
-    await _tap(tester, 'Coverage Appearance');
-    await _tap(tester, 'Protanopia');
-    expect(find.text('Map Marker Style'), findsNothing);
-    expect(find.text('Repeater Coverage Lines'), findsNothing);
-    await tester.drag(find.byType(ListView), const Offset(0, 550));
-    await tester.pumpAndSettle();
-    expect(
-        tester
-            .widget<MapRepeaterChip>(find.byType(MapRepeaterChip).first)
-            .accent,
-        ColorPalettes.protanopia.repeaterActive);
-    final markers = tester
-        .widgetList<CustomPaint>(find.byType(CustomPaint))
-        .map((paint) => paint.painter)
-        .whereType<PingSymbolPainter>();
-    expect(markers.map((m) => m.symbol), unorderedEquals(PingSymbol.values));
-    expect(PingColors.repeaterActive, active);
-    expect(state.preferences.markerStyle, 'dot');
-    expect(state.preferences.colorVisionType, 'none');
-  });
-
-  testWidgets('coverage changes stay local until Apply', (tester) async {
     final state = await _open(tester, width: 320);
-    for (final apply in [false, true]) {
-      await _tap(tester, 'Coverage Appearance');
-      tester.widget<Slider>(find.byType(Slider)).onChanged!(.9);
-      await tester.pump();
-      expect(find.text('90%'), findsOneWidget);
-      await _tap(tester, 'Tritanopia');
-      expect(state.preferences.colorVisionType, 'none');
-      expect(state.preferences.coverageOverlayOpacity, .7);
-      if (apply) {
-        await _tap(tester, 'Apply');
-      } else {
-        await _back(tester);
-        expect(find.text('Default · 70%'), findsOneWidget);
-      }
+    expect(find.text('Coverage Appearance'), findsNothing);
+    expect(find.text('Color Vision'), findsNothing);
+    expect(find.text('Coverage Opacity'), findsOneWidget);
+    expect(find.text('70%'), findsOneWidget);
+    state.updatePreferences(state.preferences.copyWith(
+      colorVisionType: 'deuteranopia',
+      smartPingRecentCoverageOnly: true,
+      coverageOverlayOpacity: .9,
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('90%'), findsOneWidget);
+    for (var percent = 30; percent <= 100; percent += 10) {
+      final slider = tester.widget<Slider>(find.byType(Slider));
+      expect(slider.divisions, 7);
+      expect(slider.semanticFormatterCallback!(percent / 100), '$percent%');
+      slider.onChanged!(percent / 100);
+      await tester.pumpAndSettle();
+      expect(find.text('$percent%'), findsOneWidget);
+      expect(state.preferences.coverageOverlayOpacity, percent / 100);
+      expect(state.preferences.colorVisionType, 'deuteranopia');
+      expect(state.preferences.smartPingRecentCoverageOnly, isTrue);
     }
-    expect(find.text('Tritanopia · 90%'), findsOneWidget);
   });
 
   testWidgets('GPS color follows the selected shape unless overridden',
