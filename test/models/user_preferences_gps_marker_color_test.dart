@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/models/user_preferences.dart';
+import 'package:mesh_mapper/utils/gps_marker_colors.dart';
 
 void main() {
   test('the GPS marker colour is the default by default', () {
@@ -10,18 +11,20 @@ void main() {
 
   test('a missing, null, unknown or non-string value reads as the default', () {
     expect(UserPreferences.fromJson({}).gpsMarkerColor, 'default');
-    for (final value in [null, 'purple', '', 3, true]) {
+    for (final value in [null, 'unknown', '', 3, true]) {
       expect(UserPreferences.fromJson({'gpsMarkerColor': value}).gpsMarkerColor,
           'default',
           reason: 'stored value $value');
     }
   });
 
-  test('green round trips through json', () {
-    const prefs = UserPreferences(gpsMarkerColor: 'green');
-    final back = UserPreferences.fromJson(prefs.toJson());
-    expect(back.gpsMarkerColor, 'green');
-    expect(back, prefs);
+  test('marker colors round trip through json', () {
+    for (final color in GpsMarkerColors.palette.keys) {
+      final prefs = UserPreferences(gpsMarkerColor: color);
+      final back = UserPreferences.fromJson(prefs.toJson());
+      expect(back.gpsMarkerColor, color);
+      expect(back, prefs);
+    }
   });
 
   test('copyWith changes only the field it is given', () {

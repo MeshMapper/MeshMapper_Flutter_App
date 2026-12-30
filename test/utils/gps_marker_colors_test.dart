@@ -7,13 +7,13 @@ const _styles = ['arrow', 'car', 'bike', 'boat', 'walk', 'dog', 'chomper'];
 void main() {
   group('normalize', () {
     test('keeps every known choice', () {
-      for (final choice in GpsMarkerColors.choices) {
+      for (final choice in GpsMarkerColors.palette.keys) {
         expect(GpsMarkerColors.normalize(choice), choice);
       }
     });
 
     test('reads null and unknown values as the default', () {
-      for (final value in [null, '', 'purple', 'Green']) {
+      for (final value in [null, '', 'unknown', 'Green']) {
         expect(GpsMarkerColors.normalize(value), 'default',
             reason: 'value $value');
       }
@@ -32,6 +32,35 @@ void main() {
           const Color(0xFF00BCD4));
     });
 
+    test('all ten choices are distinct, legible and fixed across shapes', () {
+      expect(GpsMarkerColors.palette.keys, [
+        'blue',
+        'cyan',
+        'green',
+        'yellow',
+        'orange',
+        'red',
+        'purple',
+        'pink',
+        'white',
+        'black',
+      ]);
+      final bodies = <Color>{};
+      for (final entry in GpsMarkerColors.palette.entries) {
+        final colors = entry.value;
+        bodies.add(colors.body);
+        final body = colors.body.computeLuminance() + .05;
+        final outline = colors.outline.computeLuminance() + .05;
+        expect(body > outline ? body / outline : outline / body,
+            greaterThanOrEqualTo(3),
+            reason: entry.key);
+        for (final style in _styles) {
+          expect(GpsMarkerColors.forStyle(style, entry.key), same(colors));
+        }
+      }
+      expect(bodies, hasLength(10));
+    });
+
     test('green applies to every style, Chomper included', () {
       for (final style in _styles) {
         expect(GpsMarkerColors.forStyle(style, 'green'), GpsMarkerColors.green,
@@ -40,9 +69,9 @@ void main() {
     });
 
     test('an unknown choice paints the default', () {
-      expect(GpsMarkerColors.forStyle('car', 'purple'), GpsMarkerColors.blue);
+      expect(GpsMarkerColors.forStyle('car', 'unknown'), GpsMarkerColors.blue);
       expect(
-          GpsMarkerColors.forStyle('chomper', 'purple'), GpsMarkerColors.cyan);
+          GpsMarkerColors.forStyle('chomper', 'unknown'), GpsMarkerColors.cyan);
     });
 
     test('green is darker than a bidirectional coverage square', () {

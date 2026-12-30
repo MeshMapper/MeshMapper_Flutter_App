@@ -39,12 +39,79 @@ class _MapLink extends StatelessWidget {
       );
 }
 
-String _gpsColorName(String style, String choice) =>
-    choice == GpsMarkerColors.greenChoice
-        ? 'Green'
-        : style == 'chomper'
-            ? 'Cyan'
-            : 'Blue';
+String _gpsColorName(String style, String choice) {
+  final name = GpsMarkerColors.resolve(style, choice);
+  return name[0].toUpperCase() + name.substring(1);
+}
+
+class _GpsColorPicker extends StatelessWidget {
+  const _GpsColorPicker({
+    required this.style,
+    required this.choice,
+    required this.onChanged,
+  });
+
+  final String style;
+  final String choice;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = GpsMarkerColors.resolve(style, choice);
+    final name = _gpsColorName(style, choice);
+    final isDefault = choice == GpsMarkerColors.defaultChoice;
+    final ink = Theme.of(context).colorScheme.onSurface;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Column(children: [
+        Row(children: [
+          const SizedBox(width: 4),
+          Expanded(child: Text(isDefault ? 'Default · $name' : name)),
+          TextButton(
+            onPressed: isDefault ? null : () => onChanged(GpsMarkerColors.defaultChoice),
+            child: const Text('Reset'),
+          ),
+        ]),
+        for (final start in [0, 5])
+          Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
+            for (final entry in GpsMarkerColors.palette.entries.skip(start).take(5))
+              Semantics(
+                label: _gpsColorName(style, entry.key),
+                button: true,
+                selected: selected == entry.key,
+                child: Tooltip(
+                  message: _gpsColorName(style, entry.key),
+                  excludeFromSemantics: true,
+                  child: InkResponse(
+                    onTap: () => onChanged(entry.key),
+                    radius: 24,
+                    child: SizedBox.square(
+                      dimension: 48,
+                      child: Center(
+                        child: Container(
+                          height: 34,
+                          width: 34,
+                          decoration: BoxDecoration(
+                            color: entry.value.body,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: ink.withValues(alpha: .3)),
+                          ),
+                          child: selected == entry.key
+                              ? Icon(Icons.check_rounded, color: entry.value.outline)
+                              : null,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ]),
+        const SizedBox(height: 6),
+      ]),
+    );
+  }
+}
 
 class _GpsMarkerPage extends StatelessWidget {
   const _GpsMarkerPage();
@@ -63,6 +130,14 @@ class _GpsMarkerPage extends StatelessWidget {
         prefs: prefs,
         overlay: Center(child: icon(style)),
       ),
+      SettingsSectionCard(title: 'Color', children: [
+        _GpsColorPicker(
+          style: style,
+          choice: color,
+          onChanged: (value) =>
+              app.updatePreferences(prefs.copyWith(gpsMarkerColor: value)),
+        ),
+      ]),
       SettingsSectionCard(title: 'Shape', children: [
         RadioGroup<String>(
           groupValue: style,
@@ -78,28 +153,6 @@ class _GpsMarkerPage extends StatelessWidget {
                 secondary: icon(shape),
                 title: Text(MapSettingsPage._gpsMarkerLabel(shape)),
                 value: shape,
-              ),
-          ]),
-        ),
-      ]),
-      SettingsSectionCard(title: 'Color', children: [
-        RadioGroup<String>(
-          groupValue: color,
-          onChanged: (value) {
-            if (value != null) {
-              app.updatePreferences(prefs.copyWith(gpsMarkerColor: value));
-            }
-          },
-          child: Column(children: [
-            for (final choice in GpsMarkerColors.choices)
-              RadioListTile<String>(
-                controlAffinity: ListTileControlAffinity.trailing,
-                secondary: Icon(Icons.circle,
-                    color: GpsMarkerColors.forStyle(style, choice).body),
-                title: Text(choice == GpsMarkerColors.defaultChoice
-                    ? 'Default · ${_gpsColorName(style, choice)}'
-                    : 'Green'),
-                value: choice,
               ),
           ]),
         ),

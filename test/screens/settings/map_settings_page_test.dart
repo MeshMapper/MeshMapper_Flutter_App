@@ -96,6 +96,14 @@ Future<void> _back(WidgetTester tester) async {
 
 void main() {
   if (!ServerConfig.isAlpha) {
+    testWidgets('the standalone color sheet uses the same swatches', (tester) async {
+      final state = await _open(tester);
+      await _tap(tester, 'GPS Marker Color');
+      await tester.tap(find.bySemanticsLabel('Purple'));
+      await tester.pumpAndSettle();
+      expect(state.preferences.gpsMarkerColor, 'purple');
+      expect(find.text('Purple'), findsOneWidget);
+    });
     testWidgets('other builds retain the original Map controls',
         (tester) async {
       await _open(tester);
@@ -271,16 +279,40 @@ void main() {
         (w) => w is CustomPaint && w.painter.runtimeType == dog.runtimeType);
     expect(sample, findsNWidgets(2)); // Shape row and map.
     final original = tester.renderObject(sample.first);
-    await _tap(tester, 'Green');
+    await tester.tap(find.bySemanticsLabel('Green'));
+    await tester.pumpAndSettle();
     expect(tester.renderObject(sample.first), isNot(same(original)));
-    await _tap(tester, 'Default · Blue');
+    await _tap(tester, 'Reset');
+    expect(find.text('Default · Blue'), findsOneWidget);
     await _tap(tester, 'Chomper');
     expect(find.text('Default · Cyan'), findsOneWidget);
-    await _tap(tester, 'Green');
+    await tester.tap(find.bySemanticsLabel('Green'));
+    await tester.pumpAndSettle();
     await _tap(tester, 'Boat');
     await _back(tester);
     expect(find.text('Boat · Green'), findsOneWidget);
     expect(state.preferences.markerStyle, 'dot');
+  });
+
+  testWidgets('GPS swatches keep an explicit color across all shapes on narrow screens',
+      (tester) async {
+    final state = await _open(tester, width: 320);
+    await _tap(tester, 'GPS Marker');
+    for (final color in GpsMarkerColors.palette.keys) {
+      final name = color[0].toUpperCase() + color.substring(1);
+      final swatch = find.bySemanticsLabel(name);
+      expect(tester.getSize(swatch).shortestSide, greaterThanOrEqualTo(48));
+      await tester.tap(swatch);
+      await tester.pumpAndSettle();
+      expect(state.preferences.gpsMarkerColor, color);
+      expect(find.text(name), findsOneWidget);
+    }
+    await tester.tap(find.bySemanticsLabel('Blue'));
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Chomper');
+    expect(state.preferences.gpsMarkerColor, 'blue');
+    await _back(tester);
+    expect(find.text('Chomper · Blue'), findsOneWidget);
   });
 
   testWidgets('Top Heard previews every setting with the map overlay off',

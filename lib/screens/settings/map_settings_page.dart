@@ -141,7 +141,9 @@ class MapSettingsPage extends StatelessWidget {
             ListTile(
               leading: const Icon(Icons.palette),
               title: const Text('GPS Marker Color'),
-              subtitle: Text(_gpsMarkerColorLabel(prefs.gpsMarkerColor)),
+              subtitle: Text(prefs.gpsMarkerColor == GpsMarkerColors.defaultChoice
+                  ? 'Default'
+                  : _gpsColorName(prefs.gpsMarkerStyle, prefs.gpsMarkerColor)),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => _showGpsMarkerColorSelector(context, appState),
             ),
@@ -428,13 +430,6 @@ class MapSettingsPage extends StatelessWidget {
     };
   }
 
-  String _gpsMarkerColorLabel(String color) {
-    return switch (GpsMarkerColors.normalize(color)) {
-      GpsMarkerColors.greenChoice => 'Green',
-      _ => 'Default',
-    };
-  }
-
   void _showGpsMarkerSelector(BuildContext context, AppStateProvider appState) {
     final options = <(String, String, Widget)>[
       for (final style in _gpsMarkerStyles)
@@ -485,8 +480,7 @@ class MapSettingsPage extends StatelessWidget {
     );
   }
 
-  /// GPS marker colour picker. Each option shows the current marker style in
-  /// that colour, so the choice previews what the map will show.
+  /// Standalone colour picker for the original settings layout.
   void _showGpsMarkerColorSelector(
       BuildContext context, AppStateProvider appState) {
     final style = appState.preferences.gpsMarkerStyle;
@@ -506,32 +500,14 @@ class MapSettingsPage extends StatelessWidget {
                     style:
                         TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
               ),
-              RadioGroup<String>(
-                groupValue: GpsMarkerColors.normalize(
-                    appState.preferences.gpsMarkerColor),
-                onChanged: (v) {
-                  if (v != null) {
-                    appState.updatePreferences(
-                        appState.preferences.copyWith(gpsMarkerColor: v));
-                  }
+              _GpsColorPicker(
+                style: style,
+                choice: appState.preferences.gpsMarkerColor,
+                onChanged: (value) {
+                  appState.updatePreferences(
+                      appState.preferences.copyWith(gpsMarkerColor: value));
                   Navigator.pop(context);
                 },
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (final color in GpsMarkerColors.choices)
-                      RadioListTile<String>(
-                        secondary: IconTheme.merge(
-                          data: IconThemeData(
-                            color: GpsMarkerColors.forStyle(style, color).body,
-                          ),
-                          child: _gpsMarkerIcon(style),
-                        ),
-                        title: Text(_gpsMarkerColorLabel(color)),
-                        value: color,
-                      ),
-                  ],
-                ),
               ),
               const SizedBox(height: 8),
             ],

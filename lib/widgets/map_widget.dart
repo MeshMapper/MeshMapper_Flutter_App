@@ -120,14 +120,9 @@ class _MapImages {
 
   static const coverageTypes = ['tx', 'rx', 'disc', 'trace', 'deferred'];
 
-  // GPS marker bitmaps: one per style and colour choice
-  // Names: gps_arrow, gps_car, etc. for the default colour, gps_car_green etc.
-  // for the others. The list of styles lives in _registerMapImages where we
-  // map each style key to its CustomPainter.
+  // A shape's default and explicitly choosing that color share an image.
   static String gps(String style, String color) =>
-      GpsMarkerColors.normalize(color) == GpsMarkerColors.defaultChoice
-          ? 'gps_$style'
-          : 'gps_${style}_$color';
+      'gps_${style}_${GpsMarkerColors.resolve(style, color)}';
 }
 
 /// Renders a [CustomPainter] into a PNG byte buffer using `dart:ui`.
@@ -987,6 +982,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   static const String _gpsPuckSourceId = 'gps-puck-source';
   static const String _gpsPuckLayerId = 'gps-puck-layer';
   bool _gpsPuckLayerInstalled = false;
+  final Set<String> _registeredGpsImages = {};
   final Map<String, Symbol> _distanceLabelSymbols =
       {}; // key: focused repeater id
   // Per focused-repeater metadata used by the collision-avoidance reflow:
@@ -3506,6 +3502,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       // The dedicated GPS-puck source/layer is wiped by the style reload too;
       // reset the guard so _ensureGpsPuckLayer recreates it (topmost) below.
       _gpsPuckLayerInstalled = false;
+      _registeredGpsImages.clear();
       _scopePulse?.cancel();
       _coverageSymbols.clear();
       _coverageSymbolSig.clear();
@@ -4476,9 +4473,8 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   ///     of the state bar; a `new` chip is taller than the rest.
   ///   - 5 cluster badge discs, one per dominant state.
   ///   - 8 coverage marker bitmaps for the user's currently-selected style.
-  ///   - 14 GPS marker bitmaps (7 styles × 2 colour choices). Every colour is
-  ///     baked up front, so a colour change only swaps the image name.
   ///
+  /// GPS images are baked on first use by [_syncGpsSymbol].
   /// The cluster presence-dot strips are NOT registered here: which ones are
   /// reachable depends on the states actually on screen, so
   /// [_ensureRepeaterDotImages] bakes them from the live repeater set.
@@ -4534,25 +4530,9 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
           'registering coverage images (${appState.preferences.markerStyle})';
       await _registerCoverageImages(appState.preferences.markerStyle);
 
-      // 4. GPS marker variants: 7 styles × every colour choice
-      const gpsSize = Size(48, 48);
-      var gpsImageCount = 0;
-      for (final entry in gpsMarkerPainters.entries) {
-        for (final color in GpsMarkerColors.choices) {
-          final name = _MapImages.gps(entry.key, color);
-          final painter =
-              entry.value(GpsMarkerColors.forStyle(entry.key, color));
-          stage = 'rendering $name';
-          final bytes = await _renderPainterToPng(painter, gpsSize);
-          stage = 'adding $name';
-          await _mapController!.addImage(name, bytes);
-          gpsImageCount++;
-        }
-      }
-
       _imagesRegistered = true;
       debugLog(
-          '[MAP] Registered ${_MapImages.repeaterStatuses.length * _MapImages.repeaterHopBytes.length} repeater chip + ${_MapImages.repeaterStatuses.length} cluster badge + 8 coverage + $gpsImageCount GPS marker images');
+          '[MAP] Registered ${_MapImages.repeaterStatuses.length * _MapImages.repeaterHopBytes.length} repeater chip + ${_MapImages.repeaterStatuses.length} cluster badge + coverage images');
       // NOTE: do NOT trigger _syncAllAnnotations here. The repeater cluster
       // source/layers haven't been created yet — _onStyleLoaded calls
       // _setupRepeaterClusterLayers AFTER us, then triggers the initial sync
@@ -5908,7 +5888,24 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       return;
     }
 
+    // Register only the requested marker, avoiding 70 image uploads on
+    // every map style change. Rotation updates reuse the registered image.
     final style = appState.preferences.gpsMarkerStyle;
+    final color = appState.preferences.gpsMarkerColor;
+    final name = _MapImages.gps(style, color);
+    if (!_registeredGpsImages.contains(name)) {
+      final painter = gpsMarkerPainters[style] ?? gpsMarkerPainters['arrow']!;
+      final bytes = await _renderPainterToPng(
+          painter(GpsMarkerColors.forStyle(style, color)), const Size.square(48));
+      if (!mounted || !_gpsPuckLayerInstalled) return;
+      await _mapController!.addImage(name, bytes);
+      if (!mounted || !_gpsPuckLayerInstalled) return;
+      _registeredGpsImages.add(name);
+      if (appState.preferences.gpsMarkerStyle != style ||
+          appState.preferences.gpsMarkerColor != color) {
+        return;
+      }
+    }
     // Use the derived heading (updated by _computeHeading in build()) so the
     // arrow/walk/chomper markers actually point in the direction of travel
     // even when pos.heading is stale or unset.
@@ -5918,7 +5915,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       await _mapController!.setGeoJsonSource(
         _gpsPuckSourceId,
         _buildGpsPuckFeatureCollection(pos.latitude, pos.longitude, style,
-            appState.preferences.gpsMarkerColor, iconRotate),
+            color, iconRotate),
       );
       _recordGpsSyncVersion(appState, pos);
     } catch (e) {
@@ -6038,7 +6035,11 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     final pos = appState.currentPosition;
     if (pos == null) return;
     final style = appState.preferences.gpsMarkerStyle;
-    if (!_gpsStyleFacesHeading(style)) return;
+    if (!_gpsStyleFacesHeading(style) ||
+        !_registeredGpsImages.contains(
+            _MapImages.gps(style, appState.preferences.gpsMarkerColor))) {
+      return;
+    }
     try {
       await _mapController!.setGeoJsonSource(
         _gpsPuckSourceId,
@@ -11679,9 +11680,9 @@ class _ArrowPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height / 2);
 
-    // White outline/shadow for visibility
+    // Contrasting outline/shadow for visibility
     final outlinePaint = Paint()
-      ..color = Colors.white
+      ..color = colors.outline
       ..style = PaintingStyle.fill;
 
     final outlinePath = ui.Path()
@@ -11722,9 +11723,9 @@ class _CarMarkerPainter extends CustomPainter {
     final cx = size.width / 2;
     final cy = size.height / 2;
 
-    // White outline
+    // Contrasting outline
     final outlinePaint = Paint()
-      ..color = Colors.white
+      ..color = colors.outline
       ..style = PaintingStyle.fill;
 
     // Car body outline (rounded rect, slightly larger)
@@ -11771,7 +11772,7 @@ class _BikeMarkerPainter extends CustomPainter {
     final cy = size.height / 2;
 
     final outlinePaint = Paint()
-      ..color = Colors.white
+      ..color = colors.outline
       ..style = PaintingStyle.stroke
       ..strokeWidth = 3;
 
@@ -11790,7 +11791,7 @@ class _BikeMarkerPainter extends CustomPainter {
     final leftWheel = Offset(cx - 5, cy + 3);
     final rightWheel = Offset(cx + 5, cy + 3);
 
-    // White outlines for wheels
+    // Contrasting outlines for wheels
     canvas.drawCircle(leftWheel, wheelR + 1, outlinePaint);
     canvas.drawCircle(rightWheel, wheelR + 1, outlinePaint);
 
@@ -11804,7 +11805,7 @@ class _BikeMarkerPainter extends CustomPainter {
     canvas.drawPath(
         framePath,
         Paint()
-          ..color = Colors.white
+          ..color = colors.outline
           ..style = PaintingStyle.stroke
           ..strokeWidth = 3.5
           ..strokeCap = StrokeCap.round);
@@ -11834,9 +11835,9 @@ class _BoatMarkerPainter extends CustomPainter {
     final cx = size.width / 2;
     final cy = size.height / 2;
 
-    // White outline
+    // Contrasting outline
     final outlinePaint = Paint()
-      ..color = Colors.white
+      ..color = colors.outline
       ..style = PaintingStyle.fill;
 
     final fillPaint = Paint()
@@ -11866,7 +11867,7 @@ class _BoatMarkerPainter extends CustomPainter {
         Offset(cx, cy + 2),
         Offset(cx, cy - 9),
         Paint()
-          ..color = Colors.white
+          ..color = colors.outline
           ..strokeWidth = 3
           ..strokeCap = StrokeCap.round);
     // Mast
@@ -11914,7 +11915,7 @@ class _WalkMarkerPainter extends CustomPainter {
     final cy = size.height / 2;
 
     final outlinePaint = Paint()
-      ..color = Colors.white
+      ..color = colors.outline
       ..style = PaintingStyle.stroke
       ..strokeWidth = 3.5
       ..strokeCap = StrokeCap.round;
@@ -11934,7 +11935,7 @@ class _WalkMarkerPainter extends CustomPainter {
         Offset(cx, cy - 7),
         3.5,
         Paint()
-          ..color = Colors.white
+          ..color = colors.outline
           ..style = PaintingStyle.fill);
     canvas.drawCircle(Offset(cx, cy - 7), 2.5, fillPaint);
 
@@ -11982,9 +11983,9 @@ class _ChomperMarkerPainter extends CustomPainter {
     const startAngle = -math.pi / 2 + mouthAngle / 2; // right edge of mouth
     const sweepAngle = 2 * math.pi - mouthAngle;
 
-    // White outline for visibility
+    // Contrasting outline for visibility
     final outlinePaint = Paint()
-      ..color = Colors.white
+      ..color = colors.outline
       ..style = PaintingStyle.fill;
 
     final outlinePath = ui.Path()
@@ -12083,15 +12084,15 @@ class _DogMarkerPainter extends CustomPainter {
     final body = _bodyPath(cx, cy);
     final tail = _tailPath(cx, cy);
 
-    // Every white outline goes down before any fill, so the halo around one
+    // Every outline goes down before any fill, so the halo around one
     // limb never paints over the fill of the one beside it.
     final legOutline = Paint()
-      ..color = Colors.white
+      ..color = colors.outline
       ..style = PaintingStyle.stroke
       ..strokeWidth = 5
       ..strokeCap = StrokeCap.round;
     final bodyOutline = Paint()
-      ..color = Colors.white
+      ..color = colors.outline
       ..style = PaintingStyle.stroke
       ..strokeWidth = 3.5
       ..strokeCap = StrokeCap.round
@@ -12112,12 +12113,12 @@ class _DogMarkerPainter extends CustomPainter {
     canvas.drawPath(body, Paint()..color = colors.body);
 
     // Ear and nose read as darker shading on top of the body, the way the car
-    // marker's windshield does — no white outline, so nothing separates limbs.
+    // marker's windshield does — no outline, so nothing separates limbs.
     canvas.drawPath(_earPath(cx, cy), Paint()..color = colors.shade);
     canvas.drawCircle(
         Offset(cx + 11.3, cy - 6.3), 0.9, Paint()..color = colors.shade);
     canvas.drawCircle(
-        Offset(cx + 7, cy - 8.5), 1, Paint()..color = Colors.white);
+        Offset(cx + 7, cy - 8.5), 1, Paint()..color = colors.outline);
   }
 
   @override

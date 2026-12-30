@@ -211,7 +211,7 @@ class UserPreferences {
   /// GPS position marker style (arrow, car, bike, boat, walk)
   final String gpsMarkerStyle;
 
-  /// GPS position marker colour, for every style ('default', 'green').
+  /// A fixed GPS marker colour or the shape's own default.
   /// See [GpsMarkerColors].
   final String gpsMarkerColor;
 
