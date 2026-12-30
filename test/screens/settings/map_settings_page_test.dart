@@ -248,7 +248,7 @@ void main() {
       (tester) async {
     final state = await _open(tester, width: 320);
     expect(find.text('Coverage Appearance'), findsNothing);
-    expect(find.text('Color Vision'), findsNothing);
+    expect(find.text('Color Accessibility'), findsNothing);
     expect(find.text('Coverage Opacity'), findsOneWidget);
     expect(find.text('70%'), findsOneWidget);
     state.updatePreferences(state.preferences.copyWith(

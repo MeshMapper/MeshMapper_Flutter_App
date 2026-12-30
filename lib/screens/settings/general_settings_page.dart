@@ -46,9 +46,21 @@ class GeneralSettingsPage extends StatelessWidget {
               ),
               ListTile(
                 leading: const Icon(Icons.visibility),
-                title: const Text('Color Vision'),
-                trailing: _SelectionLabel(
-                    ColorVisionPage.labelFor(prefs.colorVisionType)),
+                title: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  children: [
+                    const Text('Color Accessibility'),
+                    Text(ColorVisionPage.labelFor(prefs.colorVisionType),
+                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                              color: Theme.of(context).colorScheme.onSurfaceVariant,
+                              fontWeight: FontWeight.bold,
+                            )),
+                  ],
+                ),
+                subtitle: const Text('Adjust colors for color blindness.'),
+                trailing: const Icon(Icons.chevron_right, size: 20),
                 onTap: () => Navigator.push(
                   context,
                   MaterialPageRoute<void>(builder: (_) => ColorVisionPage(prefs)),

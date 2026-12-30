@@ -3,7 +3,7 @@ import '../utils/debug_logger_io.dart';
 
 /// Color vision deficiency types for accessibility.
 ///
-/// Users select their CVD type in Settings > General > Color Vision.
+/// Choose a palette in Settings > General > Appearance > Color Accessibility.
 /// The app adapts all semantic colors (ping types, signal quality,
 /// repeater status, noise floor) to a distinguishable palette.
 enum ColorVisionType {

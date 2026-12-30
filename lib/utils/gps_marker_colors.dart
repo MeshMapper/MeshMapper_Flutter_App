@@ -45,7 +45,7 @@ class GpsMarkerColors {
   /// A dark Material green. Darker than the pale green of a bidirectional
   /// coverage square (`#7EE094`), so the marker stands apart from the
   /// coverage under it by lightness as well as by its white outline. Like the
-  /// blue, it does not change with Color Vision: it is the user's own pick,
+  /// blue, it does not change with Color Accessibility. It is the user's own pick,
   /// not a semantic colour, and the white outline separates it from the
   /// coverage under any palette.
   static const green = GpsMarkerColors(

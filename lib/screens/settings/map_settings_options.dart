@@ -251,7 +251,7 @@ class _ColorVisionPageState extends State<ColorVisionPage> {
       prefs: widget.initial.copyWith(colorVisionType: palette),
       showPings: true,
     );
-    return _MapPage(title: 'Color Vision', preview: preview, children: [
+    return _MapPage(title: 'Color Accessibility', preview: preview, children: [
       _SampleLegend(palette),
       SettingsSectionCard(children: [
         RadioGroup<String>(
@@ -262,9 +262,9 @@ class _ColorVisionPageState extends State<ColorVisionPage> {
           child: Column(children: [
             for (final (key, description) in const [
               ('none', 'Standard colors'),
-              ('protanopia', 'Red-green · red sensitivity'),
-              ('deuteranopia', 'Red-green · green sensitivity'),
-              ('tritanopia', 'Blue-yellow'),
+              ('protanopia', 'Reduced red sensitivity'),
+              ('deuteranopia', 'Reduced green sensitivity'),
+              ('tritanopia', 'Reduced blue sensitivity'),
               ('achromatopsia', 'Grayscale')
             ])
               RadioListTile<String>(

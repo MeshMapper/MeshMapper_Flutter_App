@@ -122,7 +122,7 @@ void main() {
   if (!alpha) {
     testWidgets('other builds retain the existing switches', (tester) async {
       await pump(tester, _State());
-      expect(find.text('Color Vision'), findsNothing);
+      expect(find.text('Color Accessibility'), findsNothing);
       expect(find.text('Sound Notifications'), findsOneWidget);
       expect(find.text('Ping Sent'), findsNothing);
       expect(find.text('Repeater Names on Live Activity'), findsOneWidget);
@@ -135,8 +135,9 @@ void main() {
       (tester) async {
     final state = _State();
     await pump(tester, state);
+    expect(find.text('Adjust colors for color blindness.'), findsOneWidget);
     final active = PingColors.repeaterActive;
-    await tap(tester, 'Color Vision');
+    await tap(tester, 'Color Accessibility');
     expect(find.byType(Slider), findsNothing);
     final chips =
         tester.widgetList<MapRepeaterChip>(find.byType(MapRepeaterChip));
@@ -171,10 +172,15 @@ void main() {
     tester.view.physicalSize = const Size(320, 640);
     await tester.pumpAndSettle();
     expect(find.text('Tritanopia'), findsOneWidget);
-    await tap(tester, 'Color Vision');
-    for (final label in [
-      'Default', 'Protanopia', 'Deuteranopia', 'Tritanopia', 'Achromatopsia'
+    await tap(tester, 'Color Accessibility');
+    for (final (label, description) in const [
+      ('Default', 'Standard colors'),
+      ('Protanopia', 'Reduced red sensitivity'),
+      ('Deuteranopia', 'Reduced green sensitivity'),
+      ('Tritanopia', 'Reduced blue sensitivity'),
+      ('Achromatopsia', 'Grayscale'),
     ]) {
+      expect(find.text(description), findsOneWidget);
       await tap(tester, label);
       final radio =
           tester.widget<RadioGroup<String>>(find.byType(RadioGroup<String>));
@@ -186,14 +192,14 @@ void main() {
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(find.text('Tritanopia'), findsOneWidget);
-    await tap(tester, 'Color Vision');
+    await tap(tester, 'Color Accessibility');
     await tap(tester, 'Achromatopsia');
     await tap(tester, 'Apply');
     expect(find.text('Achromatopsia'), findsOneWidget);
     expect(state.preferences.colorVisionType, 'achromatopsia');
     expect(state.preferences.coverageOverlayOpacity, .4);
     expect(state.preferences.mapTilesEnabled, isFalse);
-    await tap(tester, 'Color Vision');
+    await tap(tester, 'Color Accessibility');
     final reopened =
         tester.widget<RadioGroup<String>>(find.byType(RadioGroup<String>));
     expect(reopened.groupValue, 'achromatopsia');

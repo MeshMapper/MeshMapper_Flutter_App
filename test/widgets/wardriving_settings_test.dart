@@ -88,7 +88,7 @@ void main() {
           value: _Drive(), child: const MaterialApp(home: SettingsScreen())));
       expect(find.text('API Endpoints'), findsNothing);
       expect(find.text('Profile Visibility'), findsOneWidget);
-      expect(find.textContaining('color vision'), findsOneWidget);
+      expect(find.textContaining('color accessibility'), findsOneWidget);
       await tester.tap(find.text('Data'));
       await tester.pumpAndSettle();
       expect(find.text('API Endpoints'), findsOneWidget);
