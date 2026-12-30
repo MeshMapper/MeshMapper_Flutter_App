@@ -198,37 +198,28 @@ class MapSettingsPage extends StatelessWidget {
     );
   }
 
-  Widget _coverageOpacity(AppStateProvider app, String title) {
+  static String _percentage(double opacity) => '${(opacity * 100).round()}%';
+
+  static Widget _coverageOpacity(AppStateProvider app, String title) {
     final value = app.preferences.coverageOverlayOpacity.clamp(0.3, 1.0);
-    String percentage(double opacity) => '${(opacity * 100).round()}%';
-    final percent = percentage(value);
-    final slider = Semantics(
-      label: title,
-      child: Slider(
-        value: value,
-        min: 0.3,
-        max: 1,
-        divisions: 7,
-        label: percent,
-        semanticFormatterCallback: percentage,
-        onChanged: app.setCoverageOverlayOpacity,
-      ),
-    );
-    final tile = ListTile(
+    final percent = _percentage(value);
+    return ListTile(
       leading: const Icon(Icons.opacity),
       title: Text(title),
-      subtitle: ServerConfig.isAlpha ? null : slider,
+      subtitle: Semantics(
+        label: title,
+        child: Slider(
+          value: value,
+          min: 0.3,
+          max: 1,
+          divisions: 7,
+          label: percent,
+          semanticFormatterCallback: _percentage,
+          onChanged: app.setCoverageOverlayOpacity,
+        ),
+      ),
       trailing: Text(percent),
     );
-    if (!ServerConfig.isAlpha) return tile;
-    return Column(children: [
-      tile,
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: _MapSample(height: 140, prefs: app.preferences),
-      ),
-      slider,
-    ]);
   }
 
   Widget _mapOverview(BuildContext context, AppStateProvider app) {
@@ -239,6 +230,7 @@ class MapSettingsPage extends StatelessWidget {
         : 'Simplified · 300 m';
     final style = prefs.gpsMarkerStyle;
     final gpsColor = _gpsColorName(style, prefs.gpsMarkerColor);
+    final opacity = _percentage(prefs.coverageOverlayOpacity.clamp(0.3, 1.0));
 
     return _MapPage(title: 'Map', children: [
       SettingsSectionCard(title: 'Map Tiles', children: [
@@ -288,11 +280,13 @@ class MapSettingsPage extends StatelessWidget {
             onTap: () => _showCoverageGridSelector(context, app),
           ),
         ],
-        _coverageOpacity(app, 'Coverage Opacity'),
       ]),
-      SettingsSectionCard(title: 'Markers', children: [
-        _MapLink(Icons.my_location, 'Map Markers',
-            '${_gpsMarkerLabel(style)} · $gpsColor', const _MapMarkersPage()),
+      SettingsSectionCard(title: 'Appearance', children: [
+        _MapLink(
+            Icons.palette_outlined,
+            'Map Appearance',
+            'Opacity $opacity · ${_gpsMarkerLabel(style)} · $gpsColor',
+            const _MapAppearancePage()),
         _MapLink(
             Icons.cell_tower,
             'Top Heard',

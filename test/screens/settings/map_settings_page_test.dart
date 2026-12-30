@@ -124,7 +124,7 @@ void main() {
   testWidgets('the preview scrolls away in landscape so all shapes are reachable',
       (tester) async {
     final app = await _open(tester);
-    await _tap(tester, 'Map Markers');
+    await _tap(tester, 'Map Appearance');
     tester.view.physicalSize = const Size(740, 320);
     await tester.pumpAndSettle();
     await _tap(tester, 'Chomper');
@@ -140,7 +140,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(app.preferences.showScopeDiscoveryMarkers, isTrue);
     expect(find.text('Show Scope Discovery Markers'), findsNothing);
-    await _tap(tester, 'Map Markers');
+    await _tap(tester, 'Map Appearance');
     final scopeMarkers = find.byWidgetPredicate(
         (w) => w is CustomPaint && w.painter is ScopeMarkerPainter);
     expect(scopeMarkers, findsNWidgets(2));
@@ -159,9 +159,9 @@ void main() {
     final state = await _open(tester);
     expect(find.text('Show coverage from the last 7 days.'), findsOneWidget);
     await _tap(tester, 'Recent Only');
-    expect(find.text('Show Deferred Markers'), findsNothing);
-    await _tap(tester, 'Map Markers');
-    await _tap(tester, 'Show Deferred Markers');
+    expect(find.text('Show Skipped Markers'), findsNothing);
+    await _tap(tester, 'Map Appearance');
+    await _tap(tester, 'Show Skipped Markers');
     expect(find.bySemanticsLabel('Skipped'), findsNothing);
     await _back(tester);
     await _tap(tester, 'Grid Mode');
@@ -187,8 +187,8 @@ void main() {
     expect(state.preferences.smartPingEnabled, isFalse);
     expect(state.preferences.smartPingDays, 12);
     expect(state.autoPingEnabled, isTrue);
-    await _tap(tester, 'Map Markers');
-    final deferred = find.widgetWithText(SwitchListTile, 'Show Deferred Markers');
+    await _tap(tester, 'Map Appearance');
+    final deferred = find.widgetWithText(SwitchListTile, 'Show Skipped Markers');
     expect(tester.widget<SwitchListTile>(deferred).onChanged, isNull);
   });
 
@@ -221,10 +221,13 @@ void main() {
     await _back(tester);
     expect(state.preferences.mapTilesEnabled, false);
     expect(find.text('Offline tiles only'), findsOneWidget);
-    expect(find.text('Coverage Opacity'), findsOneWidget);
+    expect(find.byType(Slider), findsNothing);
     expect(find.text('Grid Mode'), findsNothing);
     expect(find.text('Recent Only'), findsNothing);
+    await _tap(tester, 'Map Appearance');
+    expect(find.text('Coverage Opacity'), findsOneWidget);
     expect(find.text('Preview').hitTestable(), findsOneWidget);
+    await _back(tester);
     await _tap(tester, 'Offline Maps');
     await _tap(tester, 'Use Downloaded Tiles Only');
     await _back(tester);
@@ -235,7 +238,7 @@ void main() {
 
   testWidgets('all map samples use the live repeater chip', (tester) async {
     await _open(tester, width: 320);
-    for (final page in ['Map Markers', 'Top Heard']) {
+    for (final page in ['Map Appearance', 'Top Heard']) {
       await _tap(tester, page);
       final chips =
           tester.widgetList<MapRepeaterChip>(find.byType(MapRepeaterChip));
@@ -245,17 +248,24 @@ void main() {
     }
   });
 
-  testWidgets('inline opacity changes preserve the palette and map filters',
+  testWidgets('one appearance preview for opacity, GPS and activity markers',
       (tester) async {
     final state = await _open(tester, width: 320);
-    expect(find.text('Coverage Appearance'), findsNothing);
+    expect(find.text('Appearance'), findsOneWidget);
+    expect(find.text('Preview'), findsNothing);
+    expect(find.byType(Slider), findsNothing);
+    expect(find.text('Opacity 70% · Arrow · Blue'), findsOneWidget);
+    await _tap(tester, 'Map Appearance');
+    expect(find.text('Map Markers'), findsOneWidget);
+    expect(find.text('GPS Marker'), findsOneWidget);
+    expect(find.bySemanticsLabel('Skipped'), findsOneWidget);
     expect(find.text('Color Accessibility'), findsNothing);
     expect(find.text('Coverage Opacity'), findsOneWidget);
     expect(find.text('70%'), findsOneWidget);
     expect(find.text('Preview').hitTestable(), findsOneWidget);
     final preview = tester.getCenter(find.text('Preview'));
     expect(preview.dy,
-        greaterThan(tester.getBottomLeft(find.text('Coverage Opacity')).dy));
+        lessThan(tester.getTopLeft(find.text('Coverage Opacity')).dy));
     expect(preview.dy, lessThan(tester.getTopLeft(find.byType(Slider)).dy));
     state.updatePreferences(state.preferences.copyWith(
       colorVisionType: 'deuteranopia',
@@ -278,12 +288,17 @@ void main() {
       expect(state.preferences.colorVisionType, 'deuteranopia');
       expect(state.preferences.smartPingRecentCoverageOnly, isTrue);
     }
+    await _tap(tester, 'Dog');
+    expect(tester.getCenter(find.text('Preview')), preview);
+    await _back(tester);
+    expect(find.text('Opacity 100% · Dog · Blue'), findsOneWidget);
+    expect(find.text('Preview'), findsNothing);
   });
 
   testWidgets('GPS color follows the selected shape unless overridden',
       (tester) async {
     final state = await _open(tester);
-    await _tap(tester, 'Map Markers');
+    await _tap(tester, 'Map Appearance');
     await _tap(tester, 'Dog');
     final dog = gpsMarkerPainters['dog']!(GpsMarkerColors.blue);
     final sample = find.byWidgetPredicate(
@@ -303,29 +318,33 @@ void main() {
     await tester.pumpAndSettle();
     await _tap(tester, 'Boat');
     await _back(tester);
-    expect(find.text('Boat · Green'), findsOneWidget);
+    expect(find.text('Opacity 70% · Boat · Green'), findsOneWidget);
     expect(state.preferences.markerStyle, 'dot');
   });
 
   testWidgets('GPS swatches keep an explicit color across all shapes on narrow screens',
       (tester) async {
     final state = await _open(tester, width: 320);
-    await _tap(tester, 'Map Markers');
+    await _tap(tester, 'Map Appearance');
     for (final color in GpsMarkerColors.palette.keys) {
       final name = color[0].toUpperCase() + color.substring(1);
       final swatch = find.bySemanticsLabel(name);
+      await tester.ensureVisible(swatch);
+      await tester.pumpAndSettle();
       expect(tester.getSize(swatch).shortestSide, greaterThanOrEqualTo(48));
       await tester.tap(swatch);
       await tester.pumpAndSettle();
       expect(state.preferences.gpsMarkerColor, color);
       expect(find.text(name), findsOneWidget);
     }
+    await tester.ensureVisible(find.bySemanticsLabel('Blue'));
+    await tester.pumpAndSettle();
     await tester.tap(find.bySemanticsLabel('Blue'));
     await tester.pumpAndSettle();
     await _tap(tester, 'Chomper');
     expect(state.preferences.gpsMarkerColor, 'blue');
     await _back(tester);
-    expect(find.text('Chomper · Blue'), findsOneWidget);
+    expect(find.text('Opacity 70% · Chomper · Blue'), findsOneWidget);
   });
 
   testWidgets('Top Heard previews every setting with the map overlay off',

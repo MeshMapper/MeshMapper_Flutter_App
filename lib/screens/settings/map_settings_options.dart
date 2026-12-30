@@ -127,8 +127,8 @@ class _GpsColorPicker extends StatelessWidget {
   }
 }
 
-class _MapMarkersPage extends StatelessWidget {
-  const _MapMarkersPage();
+class _MapAppearancePage extends StatelessWidget {
+  const _MapAppearancePage();
 
   @override
   Widget build(BuildContext context) {
@@ -162,11 +162,14 @@ class _MapMarkersPage extends StatelessWidget {
       ]),
     );
 
-    return _MapPage(title: 'Map Markers', preview: preview, children: [
-      SettingsSectionCard(title: 'Mapping Activity', children: [
+    return _MapPage(title: 'Map Appearance', preview: preview, children: [
+      SettingsSectionCard(children: [
+        MapSettingsPage._coverageOpacity(app, 'Coverage Opacity'),
+      ]),
+      SettingsSectionCard(title: 'Map Markers', children: [
         SwitchListTile(
           secondary: const Icon(Icons.circle_outlined),
-          title: const Text('Show Deferred Markers'),
+          title: const Text('Show Skipped Markers'),
           subtitle: Text(app.autoPingEnabled
               ? 'Stop wardriving to change this setting.'
               : 'Show a hollow circle when Auto Skip holds a ping.'),
@@ -186,15 +189,7 @@ class _MapMarkersPage extends StatelessWidget {
           onChanged: app.setShowScopeDiscoveryMarkers,
         ),
       ]),
-      SettingsSectionCard(title: 'Your Location', children: [
-        _GpsColorPicker(
-          style: style,
-          choice: color,
-          onChanged: (value) =>
-              app.updatePreferences(prefs.copyWith(gpsMarkerColor: value)),
-        ),
-      ]),
-      SettingsSectionCard(title: 'Shape', children: [
+      SettingsSectionCard(title: 'GPS Marker', children: [
         RadioGroup<String>(
           groupValue: style,
           onChanged: (value) {
@@ -212,12 +207,19 @@ class _MapMarkersPage extends StatelessWidget {
               ),
           ]),
         ),
+        const Divider(height: 1, indent: 16, endIndent: 16),
+        _GpsColorPicker(
+          style: style,
+          choice: color,
+          onChanged: (value) =>
+              app.updatePreferences(prefs.copyWith(gpsMarkerColor: value)),
+        ),
       ]),
     ]);
   }
 }
 
-/// Opened from General. Uses the same local map sample as Map Markers.
+/// Opened from General. Uses the same local map sample as Map Appearance.
 class ColorVisionPage extends StatefulWidget {
   const ColorVisionPage(this.initial, {super.key});
   final UserPreferences initial;
