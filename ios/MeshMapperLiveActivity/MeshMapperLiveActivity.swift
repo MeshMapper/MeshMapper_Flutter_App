@@ -17,7 +17,7 @@ struct MeshMapperLiveActivity: Widget {
     } dynamicIsland: { context in
       DynamicIsland {
         DynamicIslandExpandedRegion(.leading) {
-          MeshMapperModeBadge(mode: context.state.displayMode)
+          MeshMapperModeBadge(state: context.state)
         }
         DynamicIslandExpandedRegion(.trailing) {
           MeshMapperIslandOutcome(state: context.state, isStale: context.isStale)
@@ -32,12 +32,19 @@ struct MeshMapperLiveActivity: Widget {
           MeshMapperIslandBottom(state: context.state)
         }
       } compactLeading: {
-        Image(
-          systemName: context.isStale
-            ? "exclamationmark.triangle.fill" : context.state.phaseSymbol
-        )
-        .foregroundStyle(context.isStale ? Color.orange : context.state.phaseColor)
-        .accessibilityLabel(context.isStale ? "Update delayed" : context.state.phaseTitle)
+        if !context.isStale, let activity = context.state.currentActivity {
+          ActivityGlyph(activity: activity, size: 17)
+            .foregroundStyle(context.state.activityTint)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(context.state.phaseTitle)
+        } else {
+          Image(
+            systemName: context.isStale
+              ? "exclamationmark.triangle.fill" : context.state.phaseSymbol
+          )
+          .foregroundStyle(context.isStale ? Color.orange : context.state.phaseColor)
+          .accessibilityLabel(context.isStale ? "Update delayed" : context.state.phaseTitle)
+        }
       } compactTrailing: {
         MeshMapperCompactTrailing(state: context.state)
       } minimal: {
@@ -114,7 +121,7 @@ private struct MeshMapperLockScreenContent: View {
       )
 
       HStack(spacing: 8) {
-        MeshMapperModeBadge(mode: state.displayMode)
+        MeshMapperModeBadge(state: state)
         // Counts describe the session, so they belong beside its mode. Keeping
         // them out of the repeater stack prevents the last row from reading as
         // though TX, RX, and queue values belong to that individual node.
@@ -261,10 +268,15 @@ private struct MeshMapperSmallActivityContent: View {
           .lineLimit(1)
           .minimumScaleFactor(0.85)
       } else if isWide {
-        Text(state.bandPhaseTitle)
+        if let activity = state.currentActivity {
+          ActivityGlyph(activity: activity, size: 14)
+            .foregroundStyle(state.activityTint)
+            .accessibilityHidden(true)
+        }
+        Text(state.dashboardTitle)
           .font(.system(size: 13, weight: .semibold))
           .foregroundStyle(
-            state.phaseColor.opacity(state.phaseDeadlineHasLapsed ? 0.45 : 1)
+            state.activityTint.opacity(state.phaseDeadlineHasLapsed ? 0.45 : 1)
           )
           .lineLimit(1)
           // Shrink before truncating: a title clipped to "Liste…" reads as a
@@ -312,7 +324,7 @@ private struct MeshMapperSmallActivityContent: View {
     HStack(spacing: isWide ? 4 : 3) {
       // The mode icon earns its place only beside the wide band's title; on
       // the watch the logo owns identity and the zone reads better bigger.
-      if isWide {
+      if isWide && state.activityIcons != true {
         if state.displayMode == "Discovery" {
           DiscoveryRadar(size: 11)
         } else {
@@ -320,7 +332,7 @@ private struct MeshMapperSmallActivityContent: View {
             .font(.system(size: 9, weight: .bold))
         }
       }
-      if showsModeWord {
+      if showsModeWord && state.activityIcons != true {
         Text(state.displayMode.uppercased())
           .font(.system(size: 10, weight: .bold))
           .tracking(0.3)
@@ -328,7 +340,7 @@ private struct MeshMapperSmallActivityContent: View {
       if let zone = state.zoneCode {
         // The pin is the least informative pixel on the 40 mm card, and its
         // width is exactly what "Listening" needs to render unclipped.
-        if isWide {
+        if isWide && state.activityIcons != true {
           Image(systemName: "mappin.and.ellipse")
             .font(.system(size: 9, weight: .bold))
         }
@@ -799,14 +811,51 @@ private struct DiscoveryRadar: View {
   }
 }
 
+private enum DriveActivity: String {
+  case discovery = "Discovery"
+  case flood = "Flood"
+  case trace = "Trace"
+}
+
+private struct ActivityGlyph: View {
+  let activity: DriveActivity
+  let size: CGFloat
+
+  var body: some View {
+    switch activity {
+    case .discovery:
+      ZStack {
+        Circle().strokeBorder(lineWidth: 1.4)
+        Circle().trim(from: 0.21, to: 1)
+          .stroke(style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+          .padding(size * 0.23)
+        Circle().frame(width: size * 0.18, height: size * 0.18)
+        Path { path in
+          path.move(to: CGPoint(x: size / 2, y: size / 2))
+          path.addLine(to: CGPoint(x: size * 0.84, y: size * 0.84))
+        }.stroke(style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+      }.frame(width: size, height: size)
+    case .flood:
+      Image(systemName: "arrow.up").font(.system(size: size, weight: .bold))
+    case .trace:
+      Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
+        .font(.system(size: size * 0.88, weight: .semibold))
+    }
+  }
+}
+
 private struct MeshMapperModeBadge: View {
-  let mode: String
+  let state: MeshMapperActivityAttributes.ContentState
+  private var mode: String { state.currentActivity?.rawValue ?? state.displayMode }
 
   var body: some View {
     Label {
       Text(mode.uppercased())
     } icon: {
-      if mode == "Discovery" {
+      if let activity = state.currentActivity {
+        ActivityGlyph(activity: activity, size: 13)
+          .foregroundStyle(state.activityTint)
+      } else if mode == "Discovery" {
         DiscoveryRadar(size: 13)
       } else {
         Image(systemName: "antenna.radiowaves.left.and.right")
@@ -966,7 +1015,41 @@ extension MeshMapperActivityAttributes.ContentState {
     }
   }
 
+  // The phone identifies each leg separately. Keep status and warning
+  // symbols for every phase that is not an actual mapping operation.
+  fileprivate var currentActivity: DriveActivity? {
+    guard activityIcons == true else { return nil }
+    switch phase {
+    case "discovering", "listening_discovery", "waiting_discovery": return .discovery
+    case "tracing", "listening_trace", "waiting_trace": return .trace
+    case "sending", "listening", "cooldown": return .flood
+    case "waiting" where mode.lowercased() == "active": return .flood
+    default: return nil
+    }
+  }
+
+  fileprivate var activityTint: Color {
+    guard currentActivity != nil else { return phaseColor }
+    return modeColor.map(Color.init) ?? phaseColor
+  }
+
+  fileprivate var dashboardTitle: String {
+    guard let currentActivity else { return bandPhaseTitle }
+    switch phase {
+    case "waiting", "waiting_discovery", "waiting_trace": return currentActivity.rawValue
+    default: return bandPhaseTitle
+    }
+  }
+
   fileprivate var repeaterEmptyLabel: String {
+    if activityIcons == true {
+      switch phase {
+      case "listening", "listening_discovery", "listening_trace": return "Awaiting replies"
+      case "waiting", "waiting_discovery", "waiting_trace", "cooldown":
+        return pingColor == nil ? "Waiting for first result" : "No replies"
+      default: return "Nothing heard"
+      }
+    }
     switch phase {
     case "listening", "listening_discovery", "listening_trace":
       return "Nothing heard"

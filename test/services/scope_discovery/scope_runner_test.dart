@@ -652,6 +652,8 @@ void main() {
         expect(marker.visible, isTrue);
         expect(marker.timedOut, isFalse);
         expect(marker.result!.scopes, isEmpty);
+        expect(marker.result, same(h.logged.single));
+        expect(h.logged.single.latitude, 45.0);
         expect(h.enqueued.single.answer.lat, 45.0);
         expect(h.radio.asks, hasLength(1));
       });

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/models/log_entry.dart';
+import 'package:mesh_mapper/models/scope_marker.dart';
 import 'package:mesh_mapper/models/scope_log_entry.dart';
 import 'package:mesh_mapper/screens/log_screen.dart';
 import 'package:mesh_mapper/utils/ping_colors.dart';
@@ -41,6 +42,67 @@ UnifiedPingLogEntry _scopeUnified(ScopeLogEntry entry) => UnifiedPingLogEntry(
     type: PingLogType.scopes, timestamp: entry.timestamp, entry: entry);
 
 void main() {
+  testWidgets('TX follows flood availability and recorded transmissions',
+      (tester) async {
+    Future<void> pump(bool active, int count) => tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+            body: AllPingsTab(
+              allEntries: [_scopeUnified(_entry())],
+              repeaters: const [],
+              scopedFloodsActive: active,
+              txCount: count,
+              rxCount: 0,
+              discCount: 0,
+              traceCount: 0,
+              scopeCount: 1,
+            ),
+          ),
+        ));
+    await pump(false, 0);
+    expect(find.text('TX'), ServerConfig.isAlpha ? findsNothing : findsOneWidget);
+    await pump(true, 0);
+    expect(find.text('TX'), findsOneWidget);
+    await pump(false, 1);
+    expect(find.text('TX'), findsOneWidget);
+    for (final filter in ['RX', 'DISC', 'TRC', 'SCP']) {
+      await tester.tap(find.text(filter).first);
+      await tester.pump();
+    }
+    expect(find.byType(ScopeLogCard), findsNothing);
+    await pump(false, 0);
+    if (ServerConfig.isAlpha) {
+      expect(find.byType(ScopeLogCard), findsOneWidget);
+      for (final filter in ['RX', 'DISC', 'TRC', 'SCP']) {
+        await tester.tap(find.text(filter).first);
+        await tester.pump();
+      }
+      expect(find.byType(ScopeLogCard), findsOneWidget);
+    }
+  });
+
+  testWidgets('same repeater matches its own request, CSV keeps Discovery',
+      (tester) async {
+    final first = _entry(scopes: const ['#Ottawa']);
+    final second = _entry(scopes: const ['west']);
+    final request = ScopeMarker(
+        sentAt: first.timestamp, latitude: 46, longitude: -76,
+        repeaterId: first.repeaterId, discoveryRssi: -85, discoverySnr: 2)
+      ..finish(first);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: AllPingsTab(
+      allEntries: [_scopeUnified(first), _scopeUnified(second)],
+      repeaters: const [], scopeRequests: {first: request},
+      txCount: 0, rxCount: 0, discCount: 0, traceCount: 0, scopeCount: 2,
+    ))));
+    expect(find.text('46.00000,-76.00000'), findsOneWidget);
+    expect(find.text(second.locationString), findsOneWidget);
+    expect(find.text('#Ottawa'), findsOneWidget);
+    expect(first.toCsv(), contains('45.1,-75.2'));
+    if (ServerConfig.isAlpha) {
+      expect(scopeEntryMatchesSearch(second, '#west'), isTrue);
+      expect(scopeEntryMatchesSearch(second, 'replied'), isTrue);
+    }
+  });
+
   group('AllPingsTab (real wiring)', () {
     testWidgets(
         'tapping SCP hides the rendered scope cards, tapping again shows them',
@@ -295,7 +357,7 @@ void main() {
         ));
         final ink = PingColors.scopesFor(brightness);
         expect(tester.widget<Text>(find.text(ServerConfig.isAlpha ? 'Scope' : 'SCP')).style?.color, ink);
-        expect(tester.widget<Text>(find.text('Ottawa')).style?.color, ink);
+        expect(tester.widget<Text>(find.text(ServerConfig.isAlpha ? '#Ottawa' : 'Ottawa')).style?.color, ink);
       });
     }
 
@@ -306,10 +368,10 @@ void main() {
         home: Scaffold(body: ScopeLogCard(entry: entry, onTap: () {})),
       ));
 
-      expect(find.text('Answered'), findsOneWidget);
-      expect(find.text('Ottawa'), findsOneWidget);
-      expect(find.text('*'), findsOneWidget);
-      expect(find.text('west'), findsOneWidget);
+      expect(find.text(ServerConfig.isAlpha ? 'Replied' : 'Answered'), findsOneWidget);
+      expect(find.text(ServerConfig.isAlpha ? '#Ottawa' : 'Ottawa'), findsOneWidget);
+      expect(find.text(ServerConfig.isAlpha ? '#*' : '*'), findsOneWidget);
+      expect(find.text(ServerConfig.isAlpha ? '#west' : 'west'), findsOneWidget);
       expect(find.text('Carries no scopes'), findsNothing);
     });
 
@@ -329,7 +391,7 @@ void main() {
         home: Scaffold(body: ScopeLogCard(entry: entry, onTap: () {})),
       ));
 
-      expect(find.text('No response from repeater'), findsOneWidget);
+      expect(find.text(ServerConfig.isAlpha ? 'No reply' : 'No response from repeater'), findsOneWidget);
       expect(find.text('Carries no scopes'), findsNothing);
     });
 

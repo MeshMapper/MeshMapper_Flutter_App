@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/services/live_activity/live_activity_models.dart';
 
 void main() {
@@ -33,6 +34,7 @@ void main() {
 
     expect(snapshot.toMap(), {
       'sessionId': 'session-1',
+      if (ServerConfig.isAlpha) 'activityIcons': true,
       'mode': 'Hybrid',
       'phase': 'listening',
       'phaseTitle': 'Listening…',

@@ -136,6 +136,7 @@ final class LiveActivityManager {
 
     let attributes = MeshMapperActivityAttributes(sessionID: sessionID)
     let state = MeshMapperActivityAttributes.ContentState(
+      activityIcons: payload["activityIcons"] as? Bool,
       mode: mode,
       phase: phase,
       phaseTitle: phaseTitle,

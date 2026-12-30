@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../models/log_entry.dart';
 import '../models/repeater.dart';
 import '../models/scope_log_entry.dart';
+import '../models/scope_marker.dart';
 import '../providers/app_state_provider.dart';
 import '../services/server_config.dart';
 import '../utils/ping_colors.dart';
@@ -14,6 +15,7 @@ import '../widgets/alpha_empty_state.dart';
 import '../widgets/log_table_cell_fit.dart';
 import '../widgets/repeater_id_chip.dart';
 import '../widgets/rx_path_chain.dart';
+import '../widgets/scope_result.dart';
 
 ({double lat, double lon})? _logOrigin(double lat, double lon) =>
     ServerConfig.isAlpha ? (lat: lat, lon: lon) : null;
@@ -119,7 +121,7 @@ class _LogScreenState extends State<LogScreen>
             tabs: [
               Tab(
                   height: 32,
-                  text: 'All Pings${totalPings > 0 ? ' ($totalPings)' : ''}'),
+                  text: '${ServerConfig.isAlpha ? 'Activity' : 'All Pings'}${totalPings > 0 ? ' ($totalPings)' : ''}'),
               Tab(
                   height: 32,
                   text: 'Errors${errorCount > 0 ? ' ($errorCount)' : ''}'),
@@ -135,6 +137,12 @@ class _LogScreenState extends State<LogScreen>
             allEntries: appState.unifiedPingLogEntries,
             repeaters: appState.repeaters,
             txCount: appState.txLogEntries.length,
+            scopedFloodsActive: appState.scopedFloodsActive,
+            scopeRequests: {
+              for (final marker in appState.scopeMarkers)
+                if (marker.visible && marker.result != null)
+                  marker.result!: marker,
+            },
             rxCount: appState.rxLogEntries.length,
             discCount: appState.discLogEntries.length,
             traceCount: appState.traceLogEntries.length,
@@ -280,16 +288,22 @@ class AllPingsTab extends StatefulWidget {
   final List<UnifiedPingLogEntry> allEntries;
   final List<Repeater> repeaters;
   final int txCount;
+  final bool scopedFloodsActive;
+  final Map<ScopeLogEntry, ScopeMarker> scopeRequests;
   final int rxCount;
   final int discCount;
   final int traceCount;
   final int scopeCount;
+
+  bool get showTx => !ServerConfig.isAlpha || scopedFloodsActive || txCount > 0;
 
   const AllPingsTab({
     super.key,
     required this.allEntries,
     required this.repeaters,
     required this.txCount,
+    this.scopedFloodsActive = false,
+    this.scopeRequests = const {},
     required this.rxCount,
     required this.discCount,
     required this.traceCount,
@@ -326,11 +340,21 @@ class _AllPingsTabState extends State<AllPingsTab> {
     super.dispose();
   }
 
+  @override
+  void didUpdateWidget(AllPingsTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.showTx && !widget.showTx &&
+        _activeFilters.every((type) => type == PingLogType.tx)) {
+      _activeFilters.addAll(PingLogType.values);
+    }
+  }
+
   void _toggleFilter(PingLogType type) {
     setState(() {
       if (_activeFilters.contains(type)) {
         // Don't allow deselecting the last filter
-        if (_activeFilters.length > 1) {
+        if (_activeFilters.any((other) =>
+            other != type && (widget.showTx || other != PingLogType.tx))) {
           _activeFilters.remove(type);
         }
       } else {
@@ -511,13 +535,15 @@ class _AllPingsTabState extends State<AllPingsTab> {
             child: IntrinsicHeight(
               child: Row(
                 children: [
-                  _buildFilterSegment(PingLogType.tx, 'TX', widget.txCount,
-                      PingSymbol.flood.accent(context),
-                      isFirst: true),
-                  _segmentDivider(context),
+                  if (widget.showTx) ...[
+                    _buildFilterSegment(PingLogType.tx, 'TX', widget.txCount,
+                        PingSymbol.flood.accent(context),
+                        isFirst: true),
+                    _segmentDivider(context),
+                  ],
                   _buildFilterSegment(
                       PingLogType.rx, 'RX', widget.rxCount,
-                      PingSymbol.received.accent(context)),
+                      PingSymbol.received.accent(context), isFirst: !widget.showTx),
                   _segmentDivider(context),
                   _buildFilterSegment(PingLogType.disc, 'DISC',
                       widget.discCount, PingSymbol.discovery.accent(context)),
@@ -1375,12 +1401,16 @@ class _AllPingsTabState extends State<AllPingsTab> {
   // needs no Provider ancestor at all.
   Widget _buildScopeCard(BuildContext context, ScopeLogEntry entry,
       {bool showAmbiguity = false}) {
+    // Match the exact request, even if the same repeater was queried twice.
+    final request = widget.scopeRequests[entry];
     return ScopeLogCard(
       entry: entry,
+      request: request,
       showAmbiguity: showAmbiguity,
-      onTap: () => context
-          .read<AppStateProvider>()
-          .navigateToMapCoordinates(entry.latitude, entry.longitude),
+      onTap: () => context.read<AppStateProvider>().navigateToMapCoordinates(
+          request?.latitude ?? entry.latitude,
+          request?.longitude ?? entry.longitude,
+          scopeRequest: request),
     );
   }
 
@@ -1399,47 +1429,41 @@ class _AllPingsTabState extends State<AllPingsTab> {
         fontSize: 12, color: ink, fontFamily: 'monospace',
       )),
     ];
-    return Row(
-      children: [
-        if (ServerConfig.isAlpha)
-          Flexible(
-            child: LogTableCellFit(
-              alignment: Alignment.centerLeft,
-              child: _buildTypeBadge(context, type),
-            ),
-          )
-        else
-          _buildTypeBadge(context, type),
-        if (showAmbiguity) ...[
-          const SizedBox(width: 2),
-          Tooltip(
-            message: 'Repeater ID matches multiple nodes',
-            child: Icon(Icons.help_outline,
-                size: 14, color: Colors.amber.shade700),
-          ),
-        ],
-        const SizedBox(width: 6),
-        Text(
-          timeString,
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-            fontFamily: 'monospace',
-            color: Theme.of(context).colorScheme.onSurface,
-          ),
+    final leading = <Widget>[
+      _buildTypeBadge(context, type),
+      if (showAmbiguity) ...[
+        const SizedBox(width: 2),
+        Tooltip(
+          message: 'Repeater ID matches multiple nodes',
+          child: Icon(Icons.help_outline,
+              size: 14, color: Colors.amber.shade700),
         ),
-        if (ServerConfig.isAlpha)
-          Expanded(child: FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerRight,
-            child: Row(mainAxisSize: MainAxisSize.min, children: location),
-          ))
-        else ...[
-          const Spacer(),
-          ...location,
-        ],
       ],
-    );
+      const SizedBox(width: 6),
+      Text(
+        timeString,
+        style: TextStyle(
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+          fontFamily: 'monospace',
+          color: Theme.of(context).colorScheme.onSurface,
+        ),
+      ),
+    ];
+    if (!ServerConfig.isAlpha) {
+      return Row(children: [...leading, const Spacer(), ...location]);
+    }
+    return Row(children: [
+      Expanded(child: LogTableCellFit(
+        alignment: Alignment.centerLeft,
+        child: Row(mainAxisSize: MainAxisSize.min, children: leading),
+      )),
+      const SizedBox(width: 8),
+      Expanded(child: LogTableCellFit(
+        alignment: Alignment.centerRight,
+        child: Row(mainAxisSize: MainAxisSize.min, children: location),
+      )),
+    ]);
   }
 
   static Widget _tableHeader(BuildContext context, String text,
@@ -1494,6 +1518,11 @@ bool scopeEntryMatchesSearch(ScopeLogEntry entry, String query) {
   if (query.isEmpty) return true;
   final lower = query.toLowerCase();
   if (entry.repeaterId.toLowerCase().startsWith(lower)) return true;
+  if (ServerConfig.isAlpha &&
+      (scopeStatus(entry.outcome).toLowerCase().contains(lower) ||
+          (entry.scopes ?? const <String>[]).any((name) => scopeLabel(name).contains(query)))) {
+    return true;
+  }
   if ((entry.scopes ?? const <String>[]).any((name) => name.contains(query))) {
     return true;
   }
@@ -1667,12 +1696,14 @@ class LogFilterSegment extends StatelessWidget {
 /// same `navigateToMapCoordinates` tap every other card uses.
 class ScopeLogCard extends StatelessWidget {
   final ScopeLogEntry entry;
+  final ScopeMarker? request;
   final bool showAmbiguity;
   final VoidCallback onTap;
 
   const ScopeLogCard({
     super.key,
     required this.entry,
+    this.request,
     this.showAmbiguity = false,
     required this.onTap,
   });
@@ -1680,10 +1711,14 @@ class ScopeLogCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scopes = entry.scopes;
+    final lat = request?.latitude ?? entry.latitude;
+    final lon = request?.longitude ?? entry.longitude;
     final colorScheme = Theme.of(context).colorScheme;
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
-      color: colorScheme.surfaceContainerHigh,
+      color: ServerConfig.isAlpha
+          ? colorScheme.surface
+          : colorScheme.surfaceContainerHigh,
       child: InkWell(
         onTap: onTap,
         child: Padding(
@@ -1692,45 +1727,50 @@ class ScopeLogCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _AllPingsTabState._buildCardHeader(context, PingLogType.scopes,
-                  entry.timeString, entry.locationString,
+                  entry.timeString, '${lat.toStringAsFixed(5)},${lon.toStringAsFixed(5)}',
                   showAmbiguity: showAmbiguity),
               const SizedBox(height: 10),
-              InkWell(
-                onTap: () => RepeaterIdChip.showRepeaterPopup(
-                    context, entry.repeaterId,
-                    fullHexId: entry.pubkeyHex,
-                    fromLatLng: _logOrigin(entry.latitude, entry.longitude)),
-                child:
-                    RepeaterIdChip(repeaterId: entry.repeaterId, fontSize: 14),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                entry.outcome.label,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: colorScheme.onSurfaceVariant,
+              if (ServerConfig.isAlpha)
+                ScopeResult(entry: entry, repeaterId: entry.repeaterId,
+                    latitude: lat, longitude: lon)
+              else ...[
+                InkWell(
+                  onTap: () => RepeaterIdChip.showRepeaterPopup(
+                      context, entry.repeaterId,
+                      fullHexId: entry.pubkeyHex,
+                      fromLatLng: _logOrigin(entry.latitude, entry.longitude)),
+                  child:
+                      RepeaterIdChip(repeaterId: entry.repeaterId, fontSize: 14),
                 ),
-              ),
-              if (scopes != null) ...[
                 const SizedBox(height: 8),
-                if (scopes.isEmpty)
-                  Text(
-                    'Carries no scopes',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontStyle: FontStyle.italic,
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  )
-                else
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: scopes
-                        .map((name) => _AllPingsTabState._buildChip(name,
-                            PingColors.scopesFor(Theme.of(context).brightness)))
-                        .toList(),
+                Text(
+                  entry.outcome.label,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colorScheme.onSurfaceVariant,
                   ),
+                ),
+                if (scopes != null) ...[
+                  const SizedBox(height: 8),
+                  if (scopes.isEmpty)
+                    Text(
+                      'Carries no scopes',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontStyle: FontStyle.italic,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    )
+                  else
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: scopes
+                          .map((name) => _AllPingsTabState._buildChip(name,
+                              PingColors.scopesFor(Theme.of(context).brightness)))
+                          .toList(),
+                    ),
+                ],
               ],
             ],
           ),

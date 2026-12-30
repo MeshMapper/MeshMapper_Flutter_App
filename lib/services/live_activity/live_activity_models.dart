@@ -1,3 +1,4 @@
+import '../server_config.dart';
 import '../watch/watch_color.dart';
 
 /// High-level phase shared by native glance surfaces.
@@ -147,6 +148,7 @@ class LiveActivitySnapshot {
 
   Map<String, Object?> toMap() => {
         'sessionId': sessionId,
+        if (ServerConfig.isAlpha) 'activityIcons': true,
         'mode': mode,
         'phase': phase.wireValue,
         'phaseTitle': phaseTitle,

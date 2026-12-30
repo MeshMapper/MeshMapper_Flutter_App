@@ -22,6 +22,7 @@ struct MeshMapperActivityAttributes: ActivityAttributes {
   }
 
   struct ContentState: Codable, Hashable {
+    var activityIcons: Bool? = nil
     var mode: String
     var phase: String
     var phaseTitle: String

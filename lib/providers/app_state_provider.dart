@@ -9,7 +9,7 @@ import 'flood_permission.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show SystemNavigator;
 import 'package:flutter/widgets.dart'
-    show WidgetsBinding, WidgetsBindingObserver, AppLifecycleState, Rect;
+    show WidgetsBinding, WidgetsBindingObserver, AppLifecycleState, Brightness, Rect;
 import 'package:geolocator/geolocator.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:app_links/app_links.dart';
@@ -141,6 +141,7 @@ import '../utils/repeater_collision.dart';
 import '../utils/repeater_nicknames.dart';
 import '../utils/short_hop_ids.dart';
 import '../utils/ping_colors.dart';
+import '../utils/ping_symbol.dart';
 import '../utils/radio_filter.dart' as radio_filter;
 import '../utils/zone_group.dart';
 import '../services/wakelock_service.dart';
@@ -3709,23 +3710,23 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// Live Activity's progress bar. Hybrid follows the half of the cycle that
   /// is on the air, so the bar says which ping type is running right now.
   WatchColor? _resolveLiveActivityModeColor(LiveActivityPhase phase) {
-    switch (phase) {
-      case LiveActivityPhase.discovering:
-      case LiveActivityPhase.listeningDiscovery:
-      case LiveActivityPhase.waitingDiscovery:
-        return WatchColor.fromColor(PingColors.discSuccess);
-      case LiveActivityPhase.tracing:
-      case LiveActivityPhase.listeningTrace:
-      case LiveActivityPhase.waitingTrace:
-        return WatchColor.fromColor(PingColors.traceSuccess);
-      default:
-        break;
-    }
-    return switch (_liveActivityModeTitle.toLowerCase()) {
-      'discovery' => WatchColor.fromColor(PingColors.discSuccess),
-      'trace' => WatchColor.fromColor(PingColors.traceSuccess),
-      _ => WatchColor.fromColor(PingColors.txSuccess),
+    final symbol = switch (phase) {
+      LiveActivityPhase.discovering ||
+      LiveActivityPhase.listeningDiscovery ||
+      LiveActivityPhase.waitingDiscovery => PingSymbol.discovery,
+      LiveActivityPhase.tracing ||
+      LiveActivityPhase.listeningTrace ||
+      LiveActivityPhase.waitingTrace => PingSymbol.trace,
+      LiveActivityPhase.sending ||
+      LiveActivityPhase.listening ||
+      LiveActivityPhase.cooldown when ServerConfig.isAlpha => PingSymbol.flood,
+      _ => switch (_liveActivityModeTitle.toLowerCase()) {
+          'discovery' => PingSymbol.discovery,
+          'trace' => PingSymbol.trace,
+          _ => PingSymbol.flood,
+        },
     };
+    return WatchColor.fromColor(symbol.accentFor(Brightness.dark));
   }
 
   /// Colour of the most recent completed coverage event, matching the marker
@@ -13654,8 +13655,22 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     ));
   }
 
+  ScopeMarker? _mapScopeRequest;
+
+  // Consume once so rebuilding the map cannot reopen an old sheet.
+  ScopeMarker? takeMapScopeRequest() {
+    final marker = _mapScopeRequest;
+    _mapScopeRequest = null;
+    if (!_preferences.showScopeDiscoveryMarkers || !_scopeMarkers.contains(marker)) {
+      return null;
+    }
+    return marker;
+  }
+
   /// Navigate to coordinates on map (triggered from log entries)
-  void navigateToMapCoordinates(double latitude, double longitude) {
+  void navigateToMapCoordinates(double latitude, double longitude,
+      {ScopeMarker? scopeRequest}) {
+    _mapScopeRequest = scopeRequest;
     _mapNavigationTarget = (lat: latitude, lon: longitude);
     _mapNavigationTrigger++; // Increment to trigger listeners
     _requestMapTabSwitch = true; // Request tab switch

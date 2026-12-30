@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../models/scope_marker.dart';
 import '../utils/ping_colors.dart';
+import 'scope_result.dart';
+import 'activity_signal_chip.dart';
 
 /// The centre of a timed-out marker is clear. Outline the globe as well as
 /// the rim so the hollow version still reads over white streets.
@@ -67,16 +69,6 @@ class ScopeMarkerDetails extends StatelessWidget {
         builder: (context, _) {
           final theme = Theme.of(context);
           final amber = PingColors.scopesFor(theme.brightness);
-          final scopes = marker.result?.scopes;
-          final status = marker.pending
-              ? 'Waiting for a reply…'
-              : marker.timedOut
-                  ? 'No reply. This does not affect coverage.'
-                  : !marker.visible
-                      ? 'Check interrupted.'
-                      : scopes == null || scopes.isEmpty
-                          ? 'Answered. This repeater carries no scopes.'
-                          : 'Answered';
           final time = marker.sentAt.toLocal();
           String two(int n) => n.toString().padLeft(2, '0');
           return SafeArea(
@@ -111,26 +103,56 @@ class ScopeMarkerDetails extends StatelessWidget {
                       const CloseButton(),
                     ]),
                     const SizedBox(height: 16),
-                    Text('Repeater ${marker.repeaterId}',
-                        style: theme.textTheme.titleMedium),
-                    const SizedBox(height: 6),
-                    Semantics(liveRegion: true, child: Text(status)),
-                    if (scopes != null && scopes.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      Wrap(spacing: 6, runSpacing: 4, children: [
-                        for (final name in scopes) Chip(label: Text(name)),
-                      ]),
-                    ],
+                    ScopeResult(
+                        entry: marker.result,
+                        repeaterId: marker.repeaterId,
+                        latitude: marker.latitude,
+                        longitude: marker.longitude,
+                        pending: marker.pending,
+                        detail: true),
                     const SizedBox(height: 16),
-                    Text('Request location',
-                        style: theme.textTheme.labelMedium),
-                    Text(
-                        '${marker.latitude.toStringAsFixed(5)}, ${marker.longitude.toStringAsFixed(5)}'),
-                    const SizedBox(height: 12),
                     Text('Earlier Discovery signal',
                         style: theme.textTheme.labelMedium),
-                    Text(
-                        'SNR ${marker.discoverySnr.toStringAsFixed(1)} dB   ·   RSSI ${marker.discoveryRssi} dBm'),
+                    const SizedBox(height: 6),
+                    Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                            color: theme.colorScheme.surface,
+                            borderRadius: BorderRadius.circular(10)),
+                        child: Wrap(
+                            alignment: WrapAlignment.spaceBetween,
+                            spacing: 12,
+                            runSpacing: 8,
+                            children: [
+                              for (final (label, value, color) in [
+                                (
+                                  'SNR',
+                                  '${marker.discoverySnr.toStringAsFixed(1)} dB',
+                                  PingColors.snrColor(marker.discoverySnr)
+                                ),
+                                (
+                                  'RSSI',
+                                  '${marker.discoveryRssi} dBm',
+                                  PingColors.rssiColor(marker.discoveryRssi)
+                                ),
+                              ])
+                                Row(mainAxisSize: MainAxisSize.min, children: [
+                                  Text(label,
+                                      style: theme.textTheme.labelMedium),
+                                  const SizedBox(width: 8),
+                                  Flexible(
+                                      child: ActivitySignalChip(value, color)),
+                                ])
+                            ])),
+                    const SizedBox(height: 14),
+                    Wrap(spacing: 10, children: [
+                      Text('Request location',
+                          style: theme.textTheme.labelMedium),
+                      Text(
+                          '${marker.latitude.toStringAsFixed(5)}, ${marker.longitude.toStringAsFixed(5)}',
+                          style: theme.textTheme.bodySmall),
+                    ]),
                   ]),
             ),
           );

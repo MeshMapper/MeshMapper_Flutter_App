@@ -5,19 +5,40 @@ import 'package:mesh_mapper/models/scope_marker.dart';
 import 'package:mesh_mapper/widgets/scope_marker.dart';
 
 void main() {
+  testWidgets('scope names wrap on a narrow phone with larger text',
+      (tester) async {
+    final marker = ScopeMarker(
+        sentAt: DateTime(2026, 12, 30),
+        latitude: 45,
+        longitude: -75,
+        repeaterId: '8426A0',
+        discoveryRssi: -119,
+        discoverySnr: -12.5);
+    marker.finish(ScopeLogEntry(
+        timestamp: marker.sentAt,
+        latitude: 44,
+        longitude: -74,
+        repeaterId: marker.repeaterId,
+        pubkeyHex: '01' * 32,
+        outcome: ScopeLogOutcome.answered,
+        scopes: const ['*', '#Ottawa', 'on', 'onqc', 'can', 'na']));
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+      body: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(1.6)),
+          child: SizedBox(width: 320, child: ScopeMarkerDetails(marker))),
+    )));
+    expect(tester.takeException(), isNull);
+    expect(find.text('#Ottawa'), findsOneWidget);
+    expect(find.text('#*'), findsOneWidget);
+    expect(find.text('#na'), findsOneWidget);
+  });
+
   for (final (outcome, scopes, message) in [
-    (
-      ScopeLogOutcome.noResponse,
-      null,
-      'No reply. This does not affect coverage.'
-    ),
-    (
-      ScopeLogOutcome.answered,
-      <String>[],
-      'Answered. This repeater carries no scopes.'
-    ),
-    (ScopeLogOutcome.answered, ['yow'], 'Answered'),
-    (ScopeLogOutcome.withheldHourlyCap, ['yow'], 'Answered'),
+    (ScopeLogOutcome.noResponse, null, 'This does not affect coverage.'),
+    (ScopeLogOutcome.answered, <String>[], 'Carries no scopes'),
+    (ScopeLogOutcome.answered, ['yow'], 'Replied'),
+    (ScopeLogOutcome.withheldHourlyCap, ['yow'], 'Replied'),
     (null, null, 'Check interrupted.'),
   ]) {
     testWidgets('pending sheet updates in place for $outcome $scopes',
@@ -32,7 +53,7 @@ void main() {
       await tester.pumpWidget(
           MaterialApp(home: Scaffold(body: ScopeMarkerDetails(marker))));
       expect(find.text('Waiting for a reply…'), findsOneWidget);
-      expect(find.text('Repeater 8426A0'), findsOneWidget);
+      expect(find.text('8426A0'), findsOneWidget);
       expect(find.text('Earlier Discovery signal'), findsOneWidget);
       marker.finish(outcome == null
           ? null
@@ -48,7 +69,13 @@ void main() {
       expect(find.text('45.00000, -75.00000'), findsOneWidget);
       expect(find.text(message), findsOneWidget);
       expect(find.text('Waiting for a reply…'), findsNothing);
-      if (scopes?.isNotEmpty == true) expect(find.text('yow'), findsOneWidget);
+      if (scopes?.isNotEmpty == true) expect(find.text('#yow'), findsOneWidget);
+      expect(find.text('4.5 dB'), findsOneWidget);
+      expect(find.text('-75 dBm'), findsOneWidget);
+      if (outcome == ScopeLogOutcome.withheldHourlyCap) {
+        expect(
+            find.text(ScopeLogOutcome.withheldHourlyCap.label), findsOneWidget);
+      }
       expect(marker.visible, outcome != null);
       expect(marker.timedOut, outcome == ScopeLogOutcome.noResponse);
     });

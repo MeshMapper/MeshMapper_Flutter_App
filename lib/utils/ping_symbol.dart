@@ -20,7 +20,9 @@ enum PingSymbol {
 
   /// Use the activity accent only on controls and details. The map must
   /// stay legible on every coverage colour, including custom palettes.
-  Color accent(BuildContext context) {
+  Color accent(BuildContext context) => accentFor(Theme.of(context).brightness);
+
+  Color accentFor(Brightness brightness) {
     if (!ServerConfig.isAlpha ||
         PingColors.currentType != ColorVisionType.none) {
       return switch (this) {
@@ -32,7 +34,7 @@ enum PingSymbol {
         skipped => PingColors.deferred,
       };
     }
-    final dark = Theme.of(context).brightness == Brightness.dark;
+    final dark = brightness == Brightness.dark;
     return switch (this) {
       flood => dark ? const Color(0xff69d58e) : const Color(0xff18733c),
       received => dark ? const Color(0xffb89aff) : const Color(0xff7043a9),

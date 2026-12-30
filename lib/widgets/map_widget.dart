@@ -2059,6 +2059,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
         appState.mapNavigationTrigger != _lastNavigationTrigger) {
       _lastNavigationTrigger = appState.mapNavigationTrigger;
       final target = appState.mapNavigationTarget;
+      final trigger = _lastNavigationTrigger;
       if (target != null) {
         // Reset map controls to default state
         _autoFollow = false; // Disable center on GPS
@@ -2073,6 +2074,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
         // Center directly on target without offset - we want the pin in the middle
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && _mapController != null) {
+            if (trigger != appState.mapNavigationTrigger) return;
             final targetPosition = LatLng(target.lat, target.lon);
 
             // Rotate map back to north (0 degrees) first
@@ -2083,6 +2085,8 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
 
             // Animate to the exact target position (no offset)
             _animateToPositionWithZoom(targetPosition, 18.0 - _zoomEpsilon);
+            final request = appState.takeMapScopeRequest();
+            if (request != null) _showScopeDetails(request);
           }
         });
       }
@@ -2736,13 +2740,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
         }
         final marker = appState.scopeMarkers.where((m) =>
             m.visible && m.sentAt.microsecondsSinceEpoch == id).firstOrNull;
-        if (marker != null) {
-          showModalBottomSheet<void>(
-            context: context,
-            isScrollControlled: true,
-            builder: (_) => ScopeMarkerDetails(marker),
-          );
-        }
+        if (marker != null) _showScopeDetails(marker);
         break;
       case 'deferred':
       case 'history_deferred':
@@ -8395,6 +8393,15 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
         _focusedPingTimestamp == timestamp &&
         _focusedPingLocation!.latitude == lat &&
         _focusedPingLocation!.longitude == lon;
+  }
+
+  void _showScopeDetails(ScopeMarker marker) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
+      builder: (_) => ScopeMarkerDetails(marker),
+    );
   }
 
   void _showTraceDetails(TraceLogEntry entry, {bool fromMinimized = false}) {
