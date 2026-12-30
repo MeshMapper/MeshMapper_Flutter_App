@@ -6,6 +6,7 @@ import 'package:geolocator/geolocator.dart';
 
 import '../app_auth/drive_deadline.dart';
 import '../../models/scope_log_entry.dart';
+import '../../models/scope_marker.dart';
 import '../../utils/debug_logger_io.dart';
 import '../../utils/public_key.dart';
 import '../meshcore/connection.dart';
@@ -180,6 +181,8 @@ class ScopeRunner {
   final RadioPermit? permit;
   final void Function(bool active) _onActiveChanged;
   final void Function(ScopeLogEntry entry) _onLogged;
+  final void Function(ScopeMarker marker)? onMarker;
+  ScopeMarker? _pendingMarker;
   final List<ContactRecord> _pendingRestores;
   final Set<String> _knownNonContacts;
   final bool Function() _cannotAskNonContacts;
@@ -203,6 +206,7 @@ class ScopeRunner {
 
   ScopeRunner({
     this.permit,
+    this.onMarker,
     required ScopeRadio radio,
     required ScopeCancelToken cancel,
     required DateTime hardStop,
@@ -255,6 +259,7 @@ class ScopeRunner {
     _stopReason ??= reason;
     debugLog('[SCOPES] Runner stopped: $reason');
     _cancel.cancel();
+    _finishMarker(null);
     final lease = _lease;
     if (lease != null) unawaited(lease.release());
     _setActive(false);
@@ -272,6 +277,7 @@ class ScopeRunner {
       debugError('[SCOPES] Runner failed: $e');
       debugError('[SCOPES] $st');
     } finally {
+      _finishMarker(null);
       _hardStopTimer?.cancel();
       _hardStopTimer = null;
       _setActive(false);
@@ -431,7 +437,8 @@ class ScopeRunner {
     Future<ScopeRequestOutcome> request() =>
         lease.requestScopes(_bytes(key), buildRegionsRequest(),
             answerWait: c.discoveryReplyAfter == null ? null : wait,
-            notAfter: hardStop);
+            notAfter: hardStop,
+            onSent: onMarker == null ? null : (_) => _markSent(c));
     final outcome = await (permit
             ?.requiring(() => !_cancel.isCancelled && _stillWanted())
             .dispatch(request) ??
@@ -440,6 +447,9 @@ class ScopeRunner {
     _keepUnrestored(lease, outcome);
     _setActive(false);
 
+    if (outcome is! ScopeAnswered && outcome is! ScopeNoAnswer) {
+      _finishMarker(null);
+    }
     switch (outcome) {
       case ScopeAnswered(:final body, :final receivedAt):
         if (_cancel.isCancelled) return false;
@@ -605,17 +615,45 @@ class ScopeRunner {
     }
   }
 
+  void _markSent(ScopeCandidate candidate) {
+    if (_cancel.isCancelled || isCurrent?.call() == false) return;
+    try {
+      final here = _currentPosition();
+      if (here == null || !(here.lat.abs() <= 90 && here.lon.abs() <= 180)) return;
+      final marker = ScopeMarker(
+        sentAt: clock.now(),
+        latitude: here.lat,
+        longitude: here.lon,
+        repeaterId: candidate.repeaterId,
+        discoveryRssi: candidate.localRssi,
+        discoverySnr: candidate.localSnr,
+      );
+      _pendingMarker = marker;
+      onMarker?.call(marker);
+    } catch (e) {
+      debugError('[SCOPES] Could not display scope request: $e');
+    }
+  }
+
+  void _finishMarker(ScopeLogEntry? entry) {
+    final marker = _pendingMarker;
+    _pendingMarker = null;
+    marker?.finish(entry);
+  }
+
   void _log(ScopeCandidate c, String key, ScopeLogOutcome outcome,
       {DateTime? at, List<String>? scopes}) {
     try {
-      _onLogged(ScopeLogEntry(
+      final entry = ScopeLogEntry(
           timestamp: at ?? clock.now(),
           latitude: c.lat,
           longitude: c.lon,
           repeaterId: c.repeaterId,
           pubkeyHex: key,
           outcome: outcome,
-          scopes: scopes));
+          scopes: scopes);
+      _finishMarker(entry);
+      _onLogged(entry);
     } catch (e) {
       debugError('[SCOPES] Log entry failed: $e');
     }

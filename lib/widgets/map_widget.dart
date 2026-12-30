@@ -12,6 +12,8 @@ import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:provider/provider.dart';
 
 import 'gps_info_chip.dart';
+import 'scope_marker.dart';
+import '../models/scope_marker.dart';
 
 import '../models/log_entry.dart';
 import '../models/map_view_state.dart';
@@ -959,6 +961,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   // NOTE: repeaters do NOT use the annotation manager — they live in a custom
   // cluster-enabled GeoJSON source so MapLibre can group nearby markers into
   // count bubbles at low zoom. See _setupRepeaterClusterLayers().
+  Timer? _scopePulse;
   final Map<String, Symbol> _coverageSymbols = {}; // key: "{type}_{ts.ms}"
   // Last-applied visual signature (iconImage|iconSize) per coverage symbol.
   // A symbol's geometry is baked into its key, so only icon image/size can
@@ -1284,6 +1287,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _scopePulse?.cancel();
     final controller = _mapController;
     // Invalidate the field before any async restore helper can resume. Those
     // helpers dereference the field after awaits, so they fail closed here;
@@ -2725,6 +2729,21 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
             .firstOrNull;
         if (entry != null) _showTraceDetails(entry);
         break;
+      case 'scope':
+        if (!ServerConfig.isAlpha ||
+            !appState.preferences.showScopeDiscoveryMarkers) {
+          return;
+        }
+        final marker = appState.scopeMarkers.where((m) =>
+            m.visible && m.sentAt.microsecondsSinceEpoch == id).firstOrNull;
+        if (marker != null) {
+          showModalBottomSheet<void>(
+            context: context,
+            isScrollControlled: true,
+            builder: (_) => ScopeMarkerDetails(marker),
+          );
+        }
+        break;
       case 'deferred':
       case 'history_deferred':
         final markers = kind == 'deferred'
@@ -3487,6 +3506,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       // The dedicated GPS-puck source/layer is wiped by the style reload too;
       // reset the guard so _ensureGpsPuckLayer recreates it (topmost) below.
       _gpsPuckLayerInstalled = false;
+      _scopePulse?.cancel();
       _coverageSymbols.clear();
       _coverageSymbolSig.clear();
       // The native SymbolManager is rebuilt empty here, so the next sync re-adds
@@ -4566,6 +4586,13 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
         );
       }
     }
+    if (ServerConfig.isAlpha) {
+      for (final hollow in [false, true]) {
+        final bytes = await _renderPainterToPng(
+            ScopeMarkerPainter(hollow: hollow), coverageSize);
+        await _mapController!.addImage(_MapImages.coverage('scope', !hollow), bytes);
+      }
+    }
     _registeredCoverageStyle = styleName;
   }
 
@@ -5507,6 +5534,32 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     _syncRepeaterSymbols(context.read<AppStateProvider>());
   }
 
+  // One scope request can be in flight. Only resize its existing symbol.
+  void _pulseScopeMarker(ScopeMarker marker, String key, Symbol symbol) {
+    _scopePulse?.cancel();
+    var busy = false;
+    _scopePulse = Timer.periodic(const Duration(milliseconds: 400), (timer) async {
+      final controller = _mapController;
+      if (!mounted || !marker.pending || controller == null ||
+          !identical(_coverageSymbols[key], symbol)) {
+        timer.cancel();
+        return;
+      }
+      if (busy) return;
+      busy = true;
+      try {
+        await controller.updateSymbol(
+          symbol, SymbolOptions(iconSize: timer.tick.isOdd ? 1.25 : 1.0),
+        );
+      } catch (e) {
+        timer.cancel();
+        debugError('[MAP] Scope pulse stopped: $e');
+      } finally {
+        busy = false;
+      }
+    });
+  }
+
   /// Composite key for a coverage marker symbol — kind + timestamp ms + lat/lon.
   /// Used as the map key in [_coverageSymbols] and to detect updates/removals.
   /// Lat/lon at 5-decimal precision (~1.1m) is included so two distinct pings
@@ -5579,6 +5632,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       required int idForMetadata,
       String? iconImageOverride,
       String? keyOverride,
+      bool pending = false,
     }) async {
       final key = keyOverride ?? _coverageKey(type, ts, lat, lon);
       final isFocused = _isFocusedPing(lat, lon, ts);
@@ -5592,7 +5646,8 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       final iconSize = isFocused ? 1.2 : 1.0;
       // Everything that can change for an existing symbol (geometry is fixed by
       // the key). If unchanged, skip the native round-trip entirely.
-      final sig = '$iconImage|$iconSize';
+      // Reset the size after a pending pulse even if the image is unchanged.
+      final sig = '$iconImage|$iconSize|$pending';
 
       final existing = _coverageSymbols[key];
       if (existing == null) {
@@ -5635,6 +5690,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       }
     }
 
+    _scopePulse?.cancel();
     // When viewing a history session, show only those markers
     if (appState.viewingHistorySession &&
         appState.historySessionMarkers != null) {
@@ -5746,6 +5802,29 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
           success: entry.success,
           idForMetadata: entry.timestamp.millisecondsSinceEpoch,
         );
+      }
+
+      if (ServerConfig.isAlpha && appState.preferences.showScopeDiscoveryMarkers) {
+        for (final marker in appState.scopeMarkers) {
+          if (!marker.visible) continue;
+          final id = marker.sentAt.microsecondsSinceEpoch;
+          final key = 'scope_$id';
+          await syncOne(
+            type: 'scope',
+            keyOverride: key,
+            lat: marker.latitude,
+            lon: marker.longitude,
+            ts: marker.sentAt,
+            success: !marker.timedOut,
+            pending: marker.pending,
+            idForMetadata: id,
+          );
+          final symbol = _coverageSymbols[key];
+          if (mounted && marker.pending && wantedKeys.contains(key) &&
+              symbol != null && !MediaQuery.disableAnimationsOf(context)) {
+            _pulseScopeMarker(marker, key, symbol);
+          }
+        }
       }
     }
 
@@ -6968,6 +7047,8 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     return Object.hashAll([
       if (ServerConfig.isAlpha) appState.markerClearRevision,
       if (ServerConfig.isAlpha) appState.pendingDiscovery,
+      if (ServerConfig.isAlpha) appState.scopeMarkerRevision,
+      if (ServerConfig.isAlpha) appState.preferences.showScopeDiscoveryMarkers,
       cappedListSignature(appState.txPings),
       cappedListSignature(appState.rxPings),
       cappedListSignature(appState.discLogEntries),
@@ -7496,6 +7577,18 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                               swatch: ExcludeSemantics(child: symbol.sample),
                               label: symbol.label,
                               description: symbol.description,
+                            ),
+                          for (final hollow in [false, true])
+                            _legendRow(
+                              context: context,
+                              swatch: CustomPaint(
+                                size: const Size.square(24),
+                                painter: ScopeMarkerPainter(hollow: hollow),
+                              ),
+                              label: hollow ? 'Scope Discovery · No reply' : 'Scope Discovery',
+                              description: hollow
+                                  ? 'No reply. This does not affect coverage.'
+                                  : 'Pulses while waiting. Stays solid after a reply.',
                             ),
                         ] else
                         Container(

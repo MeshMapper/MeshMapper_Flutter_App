@@ -286,6 +286,16 @@ class MapSettingsPage extends StatelessWidget {
               : (value) => app.updatePreferences(
                   prefs.copyWith(showDeferredMarkers: value)),
         ),
+        if (ServerConfig.isAlpha)
+          SwitchListTile(
+            secondary: Icon(Icons.travel_explore,
+                color: PingColors.scopesFor(Theme.of(context).brightness)),
+            title: const Text('Show Scope Discovery Markers'),
+            subtitle: const Text('Show requests and replies on the live map. '
+                'Hiding them keeps automatic checks and logging on.'),
+            value: prefs.showScopeDiscoveryMarkers,
+            onChanged: app.setShowScopeDiscoveryMarkers,
+          ),
         _MapLink(Icons.my_location, 'GPS Marker',
             '${_gpsMarkerLabel(style)} · $gpsColor', const _GpsMarkerPage()),
         _MapLink(

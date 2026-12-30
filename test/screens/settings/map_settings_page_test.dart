@@ -19,6 +19,9 @@ class _State extends ChangeNotifier implements AppStateProvider {
   @override
   int get repeaterNicknameCount => 0;
   @override
+  void setShowScopeDiscoveryMarkers(bool value) => updatePreferences(
+      preferences.copyWith(showScopeDiscoveryMarkers: value));
+  @override
   void setRecentCoverageOnly(bool value) => updatePreferences(
       preferences.copyWith(smartPingRecentCoverageOnly: value));
   @override
@@ -76,6 +79,10 @@ Future<_State> _open(WidgetTester tester, {double width = 390}) async {
 
 Future<void> _tap(WidgetTester tester, String label) async {
   final target = find.text(label);
+  if (target.evaluate().isEmpty) {
+    await tester.scrollUntilVisible(target, label == 'Offline Maps' ? -160 : 160,
+        scrollable: find.byType(Scrollable).first);
+  }
   await tester.ensureVisible(target);
   await tester.pumpAndSettle();
   await tester.tap(target);
@@ -104,9 +111,23 @@ void main() {
         expect(find.text(label), findsOneWidget);
       }
       expect(find.text('Recent Only'), findsNothing);
+      expect(find.text('Show Scope Discovery Markers'), findsNothing);
     });
     return;
   }
+
+  testWidgets('scope markers default on and can be hidden during a drive', (tester) async {
+    final app = await _open(tester);
+    app.autoPingEnabled = true;
+    app.updatePreferences(UserPreferences.fromJson({}));
+    await tester.pumpAndSettle();
+    expect(app.preferences.showScopeDiscoveryMarkers, isTrue);
+    await _tap(tester, 'Show Scope Discovery Markers');
+    final restored = UserPreferences.fromJson(app.preferences.toJson());
+    expect(restored.showScopeDiscoveryMarkers, isFalse);
+    expect(restored.showDeferredMarkers, isTrue);
+    expect(app.autoPingEnabled, isTrue);
+  });
 
   testWidgets(
       'seven-day display filter, saved grid and independent marker visibility',

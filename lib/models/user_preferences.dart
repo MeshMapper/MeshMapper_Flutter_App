@@ -134,6 +134,7 @@ class UserPreferences {
   /// Show hollow circle markers on the map where pings were deferred by
   /// Smart Pinging.
   final bool showDeferredMarkers;
+  final bool showScopeDiscoveryMarkers;
 
   /// Map auto-follow GPS position
   final bool mapAutoFollow;
@@ -282,6 +283,7 @@ class UserPreferences {
     this.scopeDiscoveryEnabled = false,
     this.scopeDiscoveryDays = ScopeDiscoveryDays.defaultDays,
     this.showDeferredMarkers = true,
+    this.showScopeDiscoveryMarkers = true,
     this.mapAutoFollow = false,
     this.mapAlwaysNorth = true,
     this.mapRotationLocked = false,
@@ -355,6 +357,7 @@ class UserPreferences {
       smartPingRecentCoverageOnly:
           read<bool>('smartPingRecentCoverageOnly') ?? false,
       showDeferredMarkers: read<bool>('showDeferredMarkers') ?? true,
+      showScopeDiscoveryMarkers: read<bool>('showScopeDiscoveryMarkers') ?? true,
       smartPingDays: switch (read<num>('smartPingDays')?.toInt()) {
         final int d when d >= SmartPingDays.min && d <= SmartPingDays.max => d,
         _ => SmartPingDays.defaultDays,
@@ -486,6 +489,7 @@ class UserPreferences {
       'scopeDiscoveryEnabled': scopeDiscoveryEnabled,
       'scopeDiscoveryDays': scopeDiscoveryDays,
       'showDeferredMarkers': showDeferredMarkers,
+      if (ServerConfig.isAlpha) 'showScopeDiscoveryMarkers': showScopeDiscoveryMarkers,
       'mapAutoFollow': mapAutoFollow,
       'mapAlwaysNorth': mapAlwaysNorth,
       'mapRotationLocked': mapRotationLocked,
@@ -553,6 +557,7 @@ class UserPreferences {
     bool? scopeDiscoveryEnabled,
     int? scopeDiscoveryDays,
     bool? showDeferredMarkers,
+    bool? showScopeDiscoveryMarkers,
     bool? mapAutoFollow,
     bool? mapAlwaysNorth,
     bool? mapRotationLocked,
@@ -624,6 +629,7 @@ class UserPreferences {
           scopeDiscoveryEnabled ?? this.scopeDiscoveryEnabled,
       scopeDiscoveryDays: scopeDiscoveryDays ?? this.scopeDiscoveryDays,
       showDeferredMarkers: showDeferredMarkers ?? this.showDeferredMarkers,
+      showScopeDiscoveryMarkers: showScopeDiscoveryMarkers ?? this.showScopeDiscoveryMarkers,
       mapAutoFollow: mapAutoFollow ?? this.mapAutoFollow,
       mapAlwaysNorth: mapAlwaysNorth ?? this.mapAlwaysNorth,
       mapRotationLocked: mapRotationLocked ?? this.mapRotationLocked,

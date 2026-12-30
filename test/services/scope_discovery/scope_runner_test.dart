@@ -8,6 +8,7 @@ import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:mesh_mapper/models/scope_log_entry.dart';
+import 'package:mesh_mapper/models/scope_marker.dart';
 import 'package:mesh_mapper/services/meshcore/connection.dart';
 import 'package:mesh_mapper/services/meshcore/protocol_constants.dart';
 import 'package:mesh_mapper/services/meshcore/scope_lease.dart';
@@ -230,6 +231,7 @@ class _Harness {
   final List<({ScopeAnswer answer, ScopePersistContext ctx})> enqueued = [];
   Future<bool> Function(ScopeAnswer, ScopePersistContext)? enqueueOverride;
   final List<bool> badge = [];
+  final markers = <ScopeMarker>[];
   final List<ScopeLogEntry> logged = [];
   ({double lat, double lon})? position = (lat: 45.0, lon: -75.0);
   bool wanted = true;
@@ -272,6 +274,7 @@ class _Harness {
       stillWanted: () => wanted,
       onActiveChanged: badge.add,
       onLogged: logged.add,
+      onMarker: markers.add,
       pendingRestores: pendingRestores,
       knownNonContacts: knownNonContacts,
       cannotAskNonContacts: () => cannotAskNonContacts,
@@ -628,6 +631,62 @@ void main() {
     });
   });
 
+  group('scope markers', () {
+    test('confirmed send uses the current position and resolves in place', () {
+      _run((async, h) {
+        h.radio.scripts[_key(0x11)] = _Script.answers('');
+        _start(async, h.build(), [_cand(0x11)]);
+        async.elapse(const Duration(milliseconds: 50));
+        expect(h.markers, isEmpty);
+        h.position = (lat: 45.001, lon: -75.002);
+        async.elapse(const Duration(milliseconds: 100));
+        final marker = h.markers.single;
+        expect(marker.pending, isTrue);
+        expect(marker.latitude, 45.001);
+        expect(marker.longitude, -75.002);
+        expect(marker.discoveryRssi, -80);
+        expect(h.logged, isEmpty);
+        async.elapse(const Duration(seconds: 5));
+        expect(h.markers.single, same(marker));
+        expect(marker.pending, isFalse);
+        expect(marker.visible, isTrue);
+        expect(marker.timedOut, isFalse);
+        expect(marker.result!.scopes, isEmpty);
+        expect(h.enqueued.single.answer.lat, 45.0);
+        expect(h.radio.asks, hasLength(1));
+      });
+    });
+
+    test('cancel removes the pending marker without manufacturing a timeout', () {
+      _run((async, h) {
+        final runner = h.build();
+        _start(async, runner, [_cand(0x11)]);
+        async.elapse(const Duration(milliseconds: 200));
+        expect(h.markers.single.pending, isTrue);
+        runner.cancel();
+        expect(h.markers.single.visible, isFalse);
+        async.elapse(const Duration(seconds: 10));
+        expect(h.logged, isEmpty);
+        expect(h.enqueued, isEmpty);
+      });
+    });
+
+    test('no direct send or no location leaves no map marker', () {
+      _run((async, h) {
+        h.radio.scripts[_key(0x11)] = const _Script(inLease: ScopeFlooded());
+        _start(async, h.build(), [_cand(0x11)]);
+        async.elapse(const Duration(seconds: 6));
+        expect(h.markers, isEmpty);
+        h.position = null;
+        h.radio.scripts[_key(0x22)] = _Script.answers('west');
+        _start(async, h.build(), [_cand(0x22)]);
+        async.elapse(const Duration(seconds: 6));
+        expect(h.markers, isEmpty);
+        expect(h.enqueued.single.answer.scopes, ['west']);
+      });
+    });
+  });
+
   group('outcomes', () {
     test('an answer with names: one enqueue at the discovery point, stamped',
         () {
@@ -671,6 +730,8 @@ void main() {
       _run((async, h) {
         _start(async, h.build(), [_cand(0x11)]);
         async.elapse(const Duration(seconds: 10));
+        expect(h.markers.single.timedOut, isTrue);
+        expect(h.markers.single.visible, isTrue);
         expect(h.logged.single.outcome, ScopeLogOutcome.noResponse);
         expect(h.enqueued, isEmpty);
         expect(h.cache[_key(0x11)], isNull);

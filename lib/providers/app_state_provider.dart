@@ -30,6 +30,7 @@ import '../models/ping_data.dart';
 import '../models/log_entry.dart';
 import '../models/remembered_device.dart';
 import '../models/scope_log_entry.dart';
+import '../models/scope_marker.dart';
 import '../models/repeater.dart';
 import '../models/map_view_state.dart';
 import '../models/user_preferences.dart';
@@ -761,6 +762,27 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   final List<RxLogEntry> _rxLogEntries = [];
   final List<DiscLogEntry> _discLogEntries = [];
   final List<TraceLogEntry> _traceLogEntries = [];
+  final List<ScopeMarker> _scopeMarkers = [];
+  List<ScopeMarker> get scopeMarkers => List.unmodifiable(_scopeMarkers);
+  int _scopeMarkerRevision = 0;
+  int get scopeMarkerRevision => _scopeMarkerRevision;
+
+  void _addScopeMarker(ScopeMarker marker) {
+    if (_isDisposed) return;
+    if (_scopeMarkers.length >= _maxLogEntries) _scopeMarkers.removeAt(0);
+    _scopeMarkers.add(marker);
+    void finish() {
+      marker.removeListener(finish);
+      if (_isDisposed || !_scopeMarkers.contains(marker)) return;
+      if (!marker.visible) _scopeMarkers.remove(marker);
+      _scopeMarkerRevision++;
+      _notifyMapNow();
+    }
+    marker.addListener(finish);
+    _scopeMarkerRevision++;
+    _notifyMapNow();
+  }
+
   final ScopeLogStore _scopeLog = ScopeLogStore(maxEntries: _maxLogEntries);
   final List<PingEventMarker> _deferredPingMarkers = [];
   final List<PingEventMarker> _startingDeferredHistory = [];
@@ -11130,6 +11152,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       ..addAll(_discLogEntries.map((p) => p.timestamp))
       ..addAll(_traceLogEntries.map((p) => p.timestamp))
       ..addAll(_deferredPingMarkers.map((p) => p.timestamp));
+    _scopeMarkers.clear();
     _markerClearRevision++;
     _notifyMapNow();
   }
@@ -11141,6 +11164,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _discLogEntries.clear();
     _traceLogEntries.clear();
     _scopeLog.clear();
+    _scopeMarkers.clear();
+    _scopeMarkerRevision++;
     _deferredPingMarkers.clear();
     _lastDeferredMarkerLat = null;
     _lastDeferredMarkerLon = null;
@@ -11157,6 +11182,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _discLogEntries.clear();
     _traceLogEntries.clear();
     _scopeLog.clear();
+    _scopeMarkers.clear();
+    _scopeMarkerRevision++;
     _deferredPingMarkers.clear();
     _lastDeferredMarkerLat = null;
     _lastDeferredMarkerLon = null;
@@ -11205,8 +11232,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Add a scope request log entry (from a Discovery/Hybrid Mode sweep).
-  /// Nothing here is on the map (Critical Rule 9), so this stays a plain
-  /// notify, never `_notifyMapNow`.
+  /// Scope markers update the map separately at send and completion.
   void _addScopeLogEntry(ScopeLogEntry entry) {
     _scopeLog.add(entry);
     debugLog('[SCOPES] Log entry added: outcome=${entry.outcome.name}');
@@ -13452,6 +13478,14 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _savePreferences();
   }
 
+  // A display change must not refresh the radio gates or the drive settings.
+  void setShowScopeDiscoveryMarkers(bool value) {
+    if (_preferences.showScopeDiscoveryMarkers == value) return;
+    _preferences = _preferences.copyWith(showScopeDiscoveryMarkers: value);
+    _notifyMapNow();
+    _savePreferences();
+  }
+
   /// Show or hide the dashed lines from a selected repeater to the coverage
   /// squares that heard it, and persist. Like the opacity above this must NOT
   /// bump mapRevision: nothing in MapWidget.build() reads it. MapWidget redraws
@@ -15305,6 +15339,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         stillWanted: _scopeStillWanted,
         onActiveChanged: _scopeLifecycle.setRequestActive,
         onLogged: _addScopeLogEntry,
+        onMarker: ServerConfig.isAlpha ? _addScopeMarker : null,
         pendingRestores: pendingRestores,
         knownNonContacts: knownNonContacts,
         cannotAskNonContacts: () => connection.scopeCannotAskNonContacts,
