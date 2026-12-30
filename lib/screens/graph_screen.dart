@@ -5,7 +5,31 @@ import 'package:provider/provider.dart';
 
 import '../models/noise_floor_session.dart';
 import '../providers/app_state_provider.dart';
+import '../services/server_config.dart';
+import '../utils/ping_symbol.dart';
 import '../widgets/noise_floor_chart.dart';
+
+Widget _modeIcon(BuildContext context, String mode, Color legacyColor) {
+  if (!ServerConfig.isAlpha) {
+    return Icon(switch (mode) {
+      'active' => Icons.send,
+      'hybrid' => Icons.swap_horiz,
+      'targeted' => Icons.track_changes,
+      _ => Icons.radar,
+    }, size: 20, color: legacyColor);
+  }
+  Widget icon(PingSymbol symbol) =>
+      Icon(symbol.icon, size: 20, color: symbol.accent(context));
+  return switch (mode) {
+    'active' => icon(PingSymbol.flood),
+    'hybrid' => Row(mainAxisSize: MainAxisSize.min, children: [
+      icon(PingSymbol.discovery),
+      icon(PingSymbol.flood),
+    ]),
+    'targeted' => icon(PingSymbol.trace),
+    _ => icon(PingSymbol.discovery),
+  };
+}
 
 /// Screen showing session history with options to view on map or noise floor graph
 class GraphScreen extends StatelessWidget {
@@ -153,6 +177,10 @@ class _SessionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final timestamp = Text(
+      _formatDateTime(session.startTime),
+      style: TextStyle(fontSize: 12, color: colorScheme.onSurfaceVariant),
+    );
 
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
@@ -164,11 +192,8 @@ class _SessionCard extends StatelessWidget {
             // Header row: mode icon, mode name, live badge, time
             Row(
               children: [
-                Icon(
-                  _modeIcon,
-                  size: 20,
-                  color: isActive ? Colors.green : colorScheme.onSurfaceVariant,
-                ),
+                _modeIcon(context, session.mode,
+                    isActive ? Colors.green : colorScheme.onSurfaceVariant),
                 const SizedBox(width: 8),
                 Text(
                   session.modeDisplay,
@@ -197,14 +222,16 @@ class _SessionCard extends StatelessWidget {
                     ),
                   ),
                 ],
-                const Spacer(),
-                Text(
-                  _formatDateTime(session.startTime),
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                ),
+                if (ServerConfig.isAlpha)
+                  Expanded(child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: timestamp,
+                  ))
+                else ...[
+                  const Spacer(),
+                  timestamp,
+                ],
               ],
             ),
             const SizedBox(height: 6),
@@ -244,13 +271,6 @@ class _SessionCard extends StatelessWidget {
       ),
     );
   }
-
-  IconData get _modeIcon => switch (session.mode) {
-        'active' => Icons.send,
-        'hybrid' => Icons.swap_horiz,
-        'targeted' => Icons.track_changes,
-        _ => Icons.radar,
-      };
 
   String _formatDateTime(DateTime dt) {
     return '${dt.month}/${dt.day} ${dt.hour}:${dt.minute.toString().padLeft(2, '0')}';
@@ -390,16 +410,8 @@ class _FullScreenGraphPageState extends State<_FullScreenGraphPage> {
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               child: Row(
                 children: [
-                  Icon(
-                    switch (_session.mode) {
-                      'active' => Icons.send,
-                      'hybrid' => Icons.swap_horiz,
-                      'targeted' => Icons.track_changes,
-                      _ => Icons.radar,
-                    },
-                    size: 20,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
+                  _modeIcon(context, _session.mode,
+                      Theme.of(context).colorScheme.onSurfaceVariant),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(

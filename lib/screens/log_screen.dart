@@ -6,7 +6,9 @@ import '../models/log_entry.dart';
 import '../models/repeater.dart';
 import '../models/scope_log_entry.dart';
 import '../providers/app_state_provider.dart';
+import '../services/server_config.dart';
 import '../utils/ping_colors.dart';
+import '../utils/ping_symbol.dart';
 import '../widgets/log_table_cell_fit.dart';
 import '../widgets/repeater_id_chip.dart';
 import '../widgets/rx_path_chain.dart';
@@ -501,17 +503,18 @@ class _AllPingsTabState extends State<AllPingsTab> {
               child: Row(
                 children: [
                   _buildFilterSegment(PingLogType.tx, 'TX', widget.txCount,
-                      PingColors.txSuccess,
+                      PingSymbol.flood.accent(context),
                       isFirst: true),
                   _segmentDivider(context),
                   _buildFilterSegment(
-                      PingLogType.rx, 'RX', widget.rxCount, PingColors.rx),
+                      PingLogType.rx, 'RX', widget.rxCount,
+                      PingSymbol.received.accent(context)),
                   _segmentDivider(context),
                   _buildFilterSegment(PingLogType.disc, 'DISC',
-                      widget.discCount, PingColors.discSuccess),
+                      widget.discCount, PingSymbol.discovery.accent(context)),
                   _segmentDivider(context),
                   _buildFilterSegment(PingLogType.trace, 'TRC',
-                      widget.traceCount, PingColors.traceSuccess),
+                      widget.traceCount, PingSymbol.trace.accent(context)),
                   _segmentDivider(context),
                   _buildFilterSegment(
                       PingLogType.scopes,
@@ -609,13 +612,13 @@ class _AllPingsTabState extends State<AllPingsTab> {
   // Type badge
   // ---------------------------------------------------------------------------
 
-  static Widget _buildTypeBadge(PingLogType type, Brightness brightness) {
-    final (label, color) = switch (type) {
-      PingLogType.tx => ('TX', PingColors.txSuccess),
-      PingLogType.rx => ('RX', PingColors.rx),
-      PingLogType.disc => ('DISC', PingColors.discSuccess),
-      PingLogType.trace => ('TRC', PingColors.traceSuccess),
-      PingLogType.scopes => ('SCP', PingColors.scopesFor(brightness)),
+  static Widget _buildTypeBadge(BuildContext context, PingLogType type) {
+    final (label, icon, color) = switch (type) {
+      PingLogType.tx => ('TX', PingSymbol.flood.icon, PingSymbol.flood.accent(context)),
+      PingLogType.rx => ('RX', PingSymbol.received.icon, PingSymbol.received.accent(context)),
+      PingLogType.disc => ('DISC', PingSymbol.discovery.icon, PingSymbol.discovery.accent(context)),
+      PingLogType.trace => ('TRC', PingSymbol.trace.icon, PingSymbol.trace.accent(context)),
+      PingLogType.scopes => ('SCP', Icons.travel_explore, PingColors.scopesFor(Theme.of(context).brightness)),
     };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -624,14 +627,15 @@ class _AllPingsTabState extends State<AllPingsTab> {
         borderRadius: BorderRadius.circular(4),
         border: Border.all(color: color.withValues(alpha: 0.4)),
       ),
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.bold,
-          color: color,
-        ),
-      ),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        if (ServerConfig.isAlpha) ...[
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 3),
+        ],
+        Text(label, style: TextStyle(
+          fontSize: 12, fontWeight: FontWeight.bold, color: color,
+        )),
+      ]),
     );
   }
 
@@ -681,6 +685,24 @@ class _AllPingsTabState extends State<AllPingsTab> {
     return 92;
   }
 
+  Widget _noReply(BuildContext context, String message) {
+    final text = Text(
+      message,
+      style: TextStyle(
+        fontSize: 12,
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
+        fontStyle: FontStyle.italic,
+      ),
+    );
+    if (!ServerConfig.isAlpha) return text;
+    return Row(children: [
+      Icon(PingSymbol.noReply.icon,
+          size: 15, color: PingSymbol.noReply.accent(context)),
+      const SizedBox(width: 4),
+      Flexible(child: text),
+    ]);
+  }
+
   Widget _buildTxCard(BuildContext context, TxLogEntry entry,
       {bool showAmbiguity = false}) {
     final appState = context.read<AppStateProvider>();
@@ -722,14 +744,7 @@ class _AllPingsTabState extends State<AllPingsTab> {
               // No echoes at all
               if (entry.events.isEmpty && entry.multiHopEvents.isEmpty) ...[
                 const SizedBox(height: 8),
-                Text(
-                  'No repeaters heard',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    fontStyle: FontStyle.italic,
-                  ),
-                ),
+                _noReply(context, 'No repeaters heard'),
               ],
             ],
           ),
@@ -1127,14 +1142,7 @@ class _AllPingsTabState extends State<AllPingsTab> {
                 ),
               ] else ...[
                 const SizedBox(height: 8),
-                Text(
-                  'No nodes discovered',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    fontStyle: FontStyle.italic,
-                  ),
-                ),
+                _noReply(context, 'No nodes discovered'),
               ],
             ],
           ),
@@ -1173,7 +1181,7 @@ class _AllPingsTabState extends State<AllPingsTab> {
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w500,
-                        color: PingColors.discSuccess,
+                        color: PingSymbol.discovery.accent(context),
                       ),
                     ),
                   ],
@@ -1259,14 +1267,7 @@ class _AllPingsTabState extends State<AllPingsTab> {
                 ),
               ] else ...[
                 const SizedBox(height: 8),
-                Text(
-                  'No response',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: colorScheme.onSurfaceVariant,
-                    fontStyle: FontStyle.italic,
-                  ),
-                ),
+                _noReply(context, 'No response'),
               ],
             ],
           ),
@@ -1336,9 +1337,17 @@ class _AllPingsTabState extends State<AllPingsTab> {
   static Widget _buildCardHeader(BuildContext context, PingLogType type,
       String timeString, String locationString,
       {bool showAmbiguity = false}) {
+    final ink = Theme.of(context).colorScheme.onSurfaceVariant;
+    final location = <Widget>[
+      Icon(Icons.location_on, size: 14, color: ink),
+      const SizedBox(width: 2),
+      Text(locationString, style: TextStyle(
+        fontSize: 12, color: ink, fontFamily: 'monospace',
+      )),
+    ];
     return Row(
       children: [
-        _buildTypeBadge(type, Theme.of(context).brightness),
+        _buildTypeBadge(context, type),
         if (showAmbiguity) ...[
           const SizedBox(width: 2),
           Tooltip(
@@ -1357,18 +1366,16 @@ class _AllPingsTabState extends State<AllPingsTab> {
             color: Theme.of(context).colorScheme.onSurface,
           ),
         ),
-        const Spacer(),
-        Icon(Icons.location_on,
-            size: 14, color: Theme.of(context).colorScheme.onSurfaceVariant),
-        const SizedBox(width: 2),
-        Text(
-          locationString,
-          style: TextStyle(
-            fontSize: 12,
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-            fontFamily: 'monospace',
-          ),
-        ),
+        if (ServerConfig.isAlpha)
+          Expanded(child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerRight,
+            child: Row(mainAxisSize: MainAxisSize.min, children: location),
+          ))
+        else ...[
+          const Spacer(),
+          ...location,
+        ],
       ],
     );
   }
@@ -1570,10 +1577,13 @@ class LogFilterSegment extends StatelessWidget {
                   alignment: Alignment.center,
                   child: Text(
                     count > 99 ? '99+' : count.toString(),
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.bold,
-                      color: Colors.white,
+                      color: ServerConfig.isAlpha && active &&
+                              color.computeLuminance() > 0.18
+                          ? Colors.black
+                          : Colors.white,
                       height: 1.0,
                     ),
                   ),

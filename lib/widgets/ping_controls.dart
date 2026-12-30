@@ -15,6 +15,7 @@ import '../services/status/ping_control_labels.dart';
 import '../services/status/session_status.dart';
 import '../utils/debug_logger_io.dart';
 import '../utils/ping_colors.dart';
+import '../utils/ping_symbol.dart';
 import 'repeater_admin_sheet.dart';
 import 'repeater_picker_sheet.dart';
 
@@ -2403,17 +2404,17 @@ class WardrivingPanel extends StatelessWidget {
               if (target) const Icon(Icons.expand_more, size: 14),
             ]),
           ])));
-    Widget status(IconData? icon, String title, String detail) => Center(
+    Widget status(IconData? icon, String title, String detail, {Color? accent}) => Center(
       child: FittedBox(fit: BoxFit.scaleDown, child: Column(mainAxisSize: MainAxisSize.min, children: [
-        if (icon != null) Icon(icon, color: colors.green, size: 17),
+        if (icon != null) Icon(icon, color: accent ?? colors.green, size: 17),
         Text(title, style: TextStyle(fontSize: icon == null ? 16 : 12,
-            color: colors.green, fontWeight: FontWeight.w600)),
+            color: accent ?? colors.green, fontWeight: FontWeight.w600)),
         Text(detail, style: TextStyle(fontSize: 11, color: colors.secondary)),
       ])));
     final Widget left;
     final Widget right;
     if (!running) {
-      left = side(Icons.route, 'Trace', !app.isRepeaterAdminActive && app.isConnected &&
+      left = side(PingSymbol.trace.icon, 'Trace', !app.isRepeaterAdminActive && app.isConnected &&
           app.sessionStartAvailability(AutoMode.targeted).allowed
               ? () => showDrivePicker(context) : null);
       final reason = app.repeaterAdminBlockReason;
@@ -2421,18 +2422,21 @@ class WardrivingPanel extends StatelessWidget {
           child: side(Icons.admin_panel_settings_outlined, 'Admin',
               reason == null ? () => showDrivePicker(context, admin: true) : null));
     } else if (trace) {
-      left = status(Icons.route, 'Trace', stopping ? 'Stopping' : 'Running');
-      right = Tooltip(message: 'Change trace target', child: side(Icons.route,
+      left = status(PingSymbol.trace.icon, 'Trace', stopping ? 'Stopping' : 'Running',
+          accent: PingSymbol.trace.accent(context));
+      right = Tooltip(message: 'Change trace target', child: side(PingSymbol.trace.icon,
           app.targetRepeaterId ?? 'Target', stopping ? null : () => showDrivePicker(context), target: true));
     } else {
       final lane = app.sessionStatus.discovery;
       final deferred = app.sessionStatus.activity == SessionActivity.deferred;
       final listening = app.discoveryWindowTimer.isRunning;
       final seconds = lane.deadline?.remainingSec;
-      left = scope != null ? status(Icons.cell_tower, 'Floods', '#$scope')
+      left = scope != null ? _ScopeStatus(scope)
           : paused ? status(Icons.pause_circle_outline, 'Floods', 'Paused')
-          : deferred ? status(Icons.pause_circle_outline, 'Auto Skip', 'Listening')
-          : status(Icons.radar, 'Discovery', 'Every 30s');
+          : deferred ? status(PingSymbol.skipped.icon, 'Auto Skip', 'Listening',
+              accent: PingSymbol.skipped.accent(context))
+          : status(PingSymbol.discovery.icon, 'Discovery', 'Every 30s',
+              accent: PingSymbol.discovery.accent(context));
       right = scope != null ? _ManualFloodButton(app)
           : listening ? status(null, '${app.discoveryWindowTimer.remainingSec}s', 'Listening')
           : seconds != null && !lane.isBlocked ? status(null, '${seconds}s', 'Next check')
@@ -2446,6 +2450,30 @@ class WardrivingPanel extends StatelessWidget {
       Expanded(flex: 10, child: right),
     ]));
   }
+}
+
+class _ScopeStatus extends StatelessWidget {
+  const _ScopeStatus(this.scope);
+  final String scope;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: 'Discovery and scoped floods, #$scope',
+    excludeSemantics: true,
+    child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+      FittedBox(fit: BoxFit.scaleDown, child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(PingSymbol.discovery.icon, size: 16,
+            color: PingSymbol.discovery.accent(context)),
+        const Padding(padding: EdgeInsets.symmetric(horizontal: 3),
+            child: Icon(Icons.add, size: 12)),
+        Icon(PingSymbol.flood.icon, size: 16,
+            color: PingSymbol.flood.accent(context)),
+      ])),
+      const SizedBox(height: 2),
+      FittedBox(fit: BoxFit.scaleDown, child: Text('#$scope',
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600))),
+    ]),
+  );
 }
 
 class _AntennaSetup extends StatelessWidget {

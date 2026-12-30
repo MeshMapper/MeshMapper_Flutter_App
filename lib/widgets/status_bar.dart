@@ -7,6 +7,7 @@ import '../services/server_config.dart';
 import '../utils/compact_count.dart';
 import '../utils/distance_formatter.dart';
 import '../utils/ping_colors.dart';
+import '../utils/ping_symbol.dart';
 
 /// Direct drives do not request a slot. The badge still shows regional
 /// availability, while the TX counter requires an actual current grant.
@@ -243,32 +244,32 @@ class _StatusBarState extends State<StatusBar> {
         return (
           'TX Packets',
           'Mapping pings sent as data packets. They use no radio channel slots and do not appear in chat.',
-          Icons.arrow_upward,
-          PingColors.txSuccess
+          PingSymbol.flood.icon,
+          PingSymbol.flood.accent(context)
         );
 
       case 'rx':
         return (
           'RX Packets',
           'RX packets that we have heard from the mesh. These were not initiated by us.',
-          Icons.arrow_downward,
-          PingColors.rx
+          PingSymbol.received.icon,
+          PingSymbol.received.accent(context)
         );
 
       case 'disc':
         return (
           'Discovery Requests',
           'Discovery requests we have heard a response for.',
-          Icons.radar,
-          PingColors.discSuccess
+          PingSymbol.discovery.icon,
+          PingSymbol.discovery.accent(context)
         );
 
       case 'trace':
         return (
           'Trace Responses',
           'Trace path requests that received a response from the target repeater.',
-          Icons.route,
-          PingColors.traceSuccess
+          PingSymbol.trace.icon,
+          PingSymbol.trace.accent(context)
         );
 
       case 'scope':
@@ -385,9 +386,9 @@ class _StatusBarState extends State<StatusBar> {
         if (showTxCounter(appState)) ...[
           // TX count chip (animated)
           _AnimatedStatChip(
-            icon: Icons.arrow_upward,
+            icon: PingSymbol.flood.icon,
             value: stats.txCount,
-            color: PingColors.txSuccess,
+            color: PingSymbol.flood.accent(context),
             onTap: () => _showInfoPopup(context, 'tx'),
           ),
 
@@ -395,9 +396,9 @@ class _StatusBarState extends State<StatusBar> {
         ],
         // RX count chip (animated)
         _AnimatedStatChip(
-          icon: Icons.arrow_downward,
+          icon: PingSymbol.received.icon,
           value: stats.rxCount,
-          color: PingColors.rx,
+          color: PingSymbol.received.accent(context),
           onTap: () => _showInfoPopup(context, 'rx'),
         ),
 
@@ -405,9 +406,9 @@ class _StatusBarState extends State<StatusBar> {
 
         // DISC count chip (animated)
         _AnimatedStatChip(
-          icon: Icons.radar,
+          icon: PingSymbol.discovery.icon,
           value: stats.discCount,
-          color: PingColors.discSuccess,
+          color: PingSymbol.discovery.accent(context),
           onTap: () => _showInfoPopup(context, 'disc'),
         ),
 
@@ -417,9 +418,9 @@ class _StatusBarState extends State<StatusBar> {
           const SizedBox(width: _chipGap),
           _AnimatedStatChip(
             key: const ValueKey('status-bar-trace'),
-            icon: Icons.route,
+            icon: PingSymbol.trace.icon,
             value: stats.traceCount,
-            color: PingColors.traceSuccess,
+            color: PingSymbol.trace.accent(context),
             onTap: () => _showInfoPopup(context, 'trace'),
           ),
         ] else if (slot == StatusBarSlot.scope) ...[

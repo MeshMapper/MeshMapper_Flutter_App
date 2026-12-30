@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../providers/app_state_provider.dart';
 import '../../services/server_config.dart';
 import '../../utils/ping_colors.dart';
+import '../../utils/ping_symbol.dart';
 import '../../widgets/background_location_setup.dart';
 import '../../widgets/carpeater_setup_dialog.dart';
 
@@ -532,34 +533,37 @@ Widget buildAntennaPage(BuildContext context) {
 Widget buildModesPage(BuildContext context) {
   const accent = Color(0xFF00A7A7);
   if (ServerConfig.isAlpha) {
-    return const OnboardingGuidePage(
+    return OnboardingGuidePage(
       title: 'Start Wardriving',
       accent: accent,
       children: [
-        GuideParagraph(
+        const GuideParagraph(
             'Tap Start Wardriving on the map. MeshMapper listens for traffic and sends direct requests to nearby repeaters, including scope checks. These use local airtime without flooding the mesh.'),
         GuideIconRow(
-          icon: Icons.radar,
+          icon: PingSymbol.discovery.icon,
+          color: PingSymbol.discovery.accent(context),
           title: 'Discovery',
           text: 'Every 30 seconds, MeshMapper checks whether to send a direct request. Automatic checks require at least 25 metres of movement.',
         ),
         GuideIconRow(
-          icon: Icons.tune,
+          icon: PingSymbol.flood.icon,
+          color: PingSymbol.flood.accent(context),
           title: 'Include Scoped Floods',
           text: 'Off by default. Open Settings > Wardriving > Advanced to opt in. Floods need regional permission, a named scope, an available slot and radio confirmation.',
         ),
-        GuideIconRow(
+        const GuideIconRow(
           icon: Icons.send,
           title: 'Send Ping',
           text: 'During a drive, check the scope shown beside the controls. Send Ping is available only while scoped floods are authorized and the radio is ready. Allow at least 15 seconds between floods.',
         ),
-        GuideIconRow(
+        const GuideIconRow(
           icon: Icons.stop_circle,
           title: 'Stop Wardriving',
           text: 'When parked, tap Stop Wardriving. Wait for the drive to finish before disconnecting.',
         ),
         GuideIconRow(
-          icon: Icons.route,
+          icon: PingSymbol.trace.icon,
+          color: PingSymbol.trace.accent(context),
           title: 'Trace Mode',
           text: 'Stop wardriving, tap Trace, choose a repeater and tap Start Trace. Tap the ID to switch targets or Stop Trace to finish.',
         ),
@@ -685,23 +689,25 @@ Widget buildMapControlsPage(BuildContext context) {
 Widget buildSmartPingingPage(BuildContext context) {
   const accent = Color(0xFF00897B);
   if (ServerConfig.isAlpha) {
-    return const OnboardingGuidePage(
+    return OnboardingGuidePage(
       title: 'Auto Skip',
       accent: accent,
       children: [
-        GuideParagraph(
+        const GuideParagraph(
             'Auto Skip saves airtime by skipping automatic Discovery requests and scoped floods in squares with qualifying coverage from the last 7 days.'),
         GuideIconRow(
-          icon: Icons.hearing,
+          icon: PingSymbol.received.icon,
+          color: PingSymbol.received.accent(context),
           title: 'Listening continues',
           text: 'MeshMapper still records what your radio hears. Keep moving and the app checks again automatically.',
         ),
         GuideIconRow(
-          icon: Icons.pause_circle_outline,
+          icon: PingSymbol.skipped.icon,
+          color: PingSymbol.skipped.accent(context),
           title: 'Recently mapped',
           text: 'A skipped check is not a failed request. Auto Skip does not delay Trace Mode or Send Ping.',
         ),
-        GuideCallout(
+        const GuideCallout(
           icon: Icons.tune,
           text: 'Auto Skip uses your map grid. A flood echo alone doesn’t count. See Settings > Wardriving > Auto Skip.',
         ),

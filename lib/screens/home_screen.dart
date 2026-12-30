@@ -9,6 +9,7 @@ import '../providers/app_state_provider.dart';
 import '../services/server_config.dart';
 import '../utils/distance_formatter.dart';
 import '../utils/ping_colors.dart';
+import '../utils/ping_symbol.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/connection_panel.dart';
 import '../widgets/map_widget.dart';
@@ -299,37 +300,37 @@ class _HomeScreenState extends State<HomeScreen> {
         if (showTxCounter(appState)) ...[
           // TX count
           _buildAppBarStatChip(
-            Icons.arrow_upward,
+            PingSymbol.flood.icon,
             appState.pingStats.txCount,
-            PingColors.txSuccess,
+            PingSymbol.flood.accent(context),
             onTap: withTapHandlers ? () => _showInfoPopup('tx', appState) : null,
           ),
           const SizedBox(width: 8),
         ],
         // RX count
         _buildAppBarStatChip(
-          Icons.arrow_downward,
+          PingSymbol.received.icon,
           appState.pingStats.rxCount,
-          PingColors.rx,
+          PingSymbol.received.accent(context),
           onTap: withTapHandlers ? () => _showInfoPopup('rx', appState) : null,
         ),
         const SizedBox(width: 8),
         // DISC count
         _buildAppBarStatChip(
-          Icons.radar,
+          PingSymbol.discovery.icon,
           appState.pingStats.discCount,
-          PingColors.discSuccess,
+          PingSymbol.discovery.accent(context),
           onTap:
               withTapHandlers ? () => _showInfoPopup('disc', appState) : null,
         ),
         const SizedBox(width: 8),
         if (slot != StatusBarSlot.hidden) ...[
           _buildAppBarStatChip(
-            slot == StatusBarSlot.trace ? Icons.route : Icons.travel_explore,
+            slot == StatusBarSlot.trace ? PingSymbol.trace.icon : Icons.travel_explore,
             slot == StatusBarSlot.trace
                 ? appState.pingStats.traceCount : appState.pingStats.scopeCount,
             slot == StatusBarSlot.trace
-                ? PingColors.traceSuccess : PingColors.scopesFor(Theme.of(context).brightness),
+                ? PingSymbol.trace.accent(context) : PingColors.scopesFor(Theme.of(context).brightness),
             onTap: withTapHandlers
                 ? () => _showInfoPopup(slot.name, appState) : null,
           ),
@@ -528,16 +529,16 @@ class _HomeScreenState extends State<HomeScreen> {
         return (
           'TX Packets',
           'Mapping pings sent as data packets. They use no radio channel slots and do not appear in chat.',
-          Icons.arrow_upward,
-          PingColors.txSuccess
+          PingSymbol.flood.icon,
+          PingSymbol.flood.accent(context)
         );
 
       case 'rx':
         return (
           'RX Packets',
           'RX packets that we have heard from the mesh. These were not initiated by us.',
-          Icons.arrow_downward,
-          PingColors.rx
+          PingSymbol.received.icon,
+          PingSymbol.received.accent(context)
         );
 
       case 'disc':
@@ -546,8 +547,8 @@ class _HomeScreenState extends State<HomeScreen> {
           ServerConfig.isAlpha
               ? 'Discovery requests that received a reply this drive.'
               : 'Discovery request packets we have sent out.',
-          Icons.radar,
-          PingColors.discSuccess
+          PingSymbol.discovery.icon,
+          PingSymbol.discovery.accent(context)
         );
 
       case 'scope':
@@ -562,8 +563,8 @@ class _HomeScreenState extends State<HomeScreen> {
         return (
           'Trace Responses',
           'Trace path requests that received a response from the target repeater.',
-          Icons.route,
-          PingColors.traceSuccess
+          PingSymbol.trace.icon,
+          PingSymbol.trace.accent(context)
         );
 
       case 'upload':
@@ -1485,7 +1486,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
               // Discovery Mode button
               _buildHelpItem(
-                icon: Icons.radar,
+                icon: PingSymbol.discovery.icon,
                 color: const Color(0xFF6366F1),
                 title: 'Discovery Mode',
                 description:

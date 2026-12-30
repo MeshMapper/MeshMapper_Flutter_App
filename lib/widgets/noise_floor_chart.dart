@@ -5,7 +5,9 @@ import 'package:provider/provider.dart';
 import '../models/log_entry.dart' show DiscoveredNodeEntry;
 import '../models/noise_floor_session.dart';
 import '../providers/app_state_provider.dart';
+import '../services/server_config.dart';
 import '../utils/ping_colors.dart';
+import '../utils/ping_symbol.dart';
 import 'repeater_id_chip.dart';
 import 'rx_path_chain.dart';
 
@@ -264,6 +266,8 @@ class InteractiveNoiseFloorChartState
         'Ping held because this square already has recent coverage',
     };
 
+    final event = PingSymbol.historyMarker(marker.type);
+    final symbol = PingSymbol.forMarker(event.type, event.success);
     final hasLocation = marker.latitude != null && marker.longitude != null;
 
     showModalBottomSheet(
@@ -301,14 +305,17 @@ class InteractiveNoiseFloorChartState
                 // Header with event type
                 Row(
                   children: [
-                    Container(
-                      width: 12,
-                      height: 12,
-                      decoration: BoxDecoration(
-                        color: marker.color,
-                        shape: BoxShape.circle,
+                    if (ServerConfig.isAlpha)
+                      Icon(symbol.icon, color: symbol.accent(context), size: 18)
+                    else
+                      Container(
+                        width: 12,
+                        height: 12,
+                        decoration: BoxDecoration(
+                          color: marker.color,
+                          shape: BoxShape.circle,
+                        ),
                       ),
-                    ),
                     const SizedBox(width: 10),
                     Text(
                       eventTypeLabel,

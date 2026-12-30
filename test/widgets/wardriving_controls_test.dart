@@ -599,6 +599,10 @@ void main() {
             value: drive, child: MaterialApp(home: Scaffold(
               body: SizedBox(width: width, child: const WardrivingPanel())))));
           await tester.pumpAndSettle();
+          expect(find.text('#yow'), findsOneWidget);
+          expect(find.byIcon(Icons.radar), findsOneWidget);
+          expect(find.byIcon(Icons.arrow_upward), findsOneWidget);
+          expect(find.byIcon(Icons.cell_tower), findsNothing);
           final stop = tester.getRect(find.widgetWithText(OutlinedButton, 'Stop Wardriving'));
           final send = tester.getRect(find.widgetWithIcon(OutlinedButton, Icons.send));
           expect(stop.center.dx, closeTo(width / 2, .01));

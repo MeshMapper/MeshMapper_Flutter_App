@@ -6,6 +6,7 @@ import '../../models/flood_scope.dart';
 import '../../services/server_config.dart';
 import '../../models/user_preferences.dart';
 import '../../providers/app_state_provider.dart';
+import '../../utils/ping_symbol.dart';
 import '../../widgets/carpeater_report_tile.dart';
 import '../../widgets/carpeater_setup_dialog.dart';
 import '../../widgets/scope_discovery_firmware_note.dart';
@@ -41,14 +42,16 @@ class WardrivingSettingsPage extends StatelessWidget {
     return Column(children: [
       SettingsSectionCard(title: 'Mapping', children: [
         ListTile(
-          leading: const Icon(Icons.radar),
+          leading: Icon(PingSymbol.discovery.icon,
+              color: PingSymbol.discovery.accent(context)),
           title: const Text('How mapping works'),
           subtitle: const Text('Listen and check repeaters and scopes automatically.'),
           trailing: const Icon(Icons.info_outline),
           onTap: () => _open(context, _Page.help),
         ),
         ListTile(
-          leading: const Icon(Icons.pause_circle_outline),
+          leading: Icon(PingSymbol.skipped.icon,
+              color: PingSymbol.skipped.accent(context)),
           title: const Text('Auto Skip'),
           subtitle: const Text('Skip automatic requests in squares mapped in the last 7 days.'),
           trailing: const Icon(Icons.info_outline),
@@ -57,7 +60,8 @@ class WardrivingSettingsPage extends StatelessWidget {
       ]),
       SettingsSectionCard(children: [
         ListTile(
-          leading: const Icon(Icons.route_outlined),
+          leading: Icon(PingSymbol.trace.icon,
+              color: PingSymbol.trace.accent(context)),
           title: const Text('Trace Mode'),
           subtitle: Text('Every ${app.preferences.autoPingIntervalDisplay}'),
           trailing: const Icon(Icons.chevron_right),
@@ -88,21 +92,24 @@ class WardrivingSettingsPage extends StatelessWidget {
   Widget _help(BuildContext context, AppStateProvider app) {
     return Column(children: [
       SettingsSectionCard(title: 'During a drive', children: [
-        const ListTile(
-          leading: Icon(Icons.hearing),
-          title: Text('Listen for traffic'),
-          subtitle: Text('Record packets your radio hears as you move.'),
+        ListTile(
+          leading: Icon(PingSymbol.received.icon,
+              color: PingSymbol.received.accent(context)),
+          title: const Text('Listen for traffic'),
+          subtitle: const Text('Record packets your radio hears as you move.'),
         ),
-        const ListTile(
-          leading: Icon(Icons.radar),
-          title: Text('Check nearby repeaters'),
-          subtitle: Text('Every 30 seconds, Discovery checks whether you have '
+        ListTile(
+          leading: Icon(PingSymbol.discovery.icon,
+              color: PingSymbol.discovery.accent(context)),
+          title: const Text('Check nearby repeaters'),
+          subtitle: const Text('Every 30 seconds, Discovery checks whether you have '
               'moved far enough to send a direct request.'),
         ),
-        const ListTile(
-          leading: Icon(Icons.sensors),
-          title: Text('Scoped floods'),
-          subtitle: Text('Optional floods use their own timer and need a named '
+        ListTile(
+          leading: Icon(PingSymbol.flood.icon,
+              color: PingSymbol.flood.accent(context)),
+          title: const Text('Scoped floods'),
+          subtitle: const Text('Optional floods use their own timer and need a named '
               'scope, a free slot and radio confirmation. Discovery works without them.'),
         ),
         const ListTile(
@@ -112,10 +119,11 @@ class WardrivingSettingsPage extends StatelessWidget {
               'Discovery if there’s time. Recheck known scopes after 14 days.'),
         ),
         ScopeDiscoveryFirmwareNote(show: app.scopeDiscoveryNeedsNewerFirmware),
-        const ListTile(
-          leading: Icon(Icons.signal_wifi_off),
-          title: Text('No reply'),
-          subtitle: Text('A completed Discovery check with no eligible replies '
+        ListTile(
+          leading: Icon(PingSymbol.noReply.icon,
+              color: PingSymbol.noReply.accent(context)),
+          title: const Text('No reply'),
+          subtitle: const Text('A completed Discovery check with no eligible replies '
               'counts once. Skipped checks and unanswered scope requests don’t count.'),
         ),
         const ListTile(
@@ -140,7 +148,7 @@ class WardrivingSettingsPage extends StatelessWidget {
   Widget _autoSkip() {
     return const SettingsSectionCard(title: 'How Auto Skip works', children: [
       ListTile(
-        leading: Icon(Icons.pause_circle_outline),
+        leading: Icon(Icons.circle_outlined),
         title: Text('Recently mapped'),
         subtitle: Text('MeshMapper skips automatic Discovery requests and scoped floods '
             'in squares with qualifying coverage from the last 7 days. '
@@ -201,7 +209,7 @@ class WardrivingSettingsPage extends StatelessWidget {
           subtitle: Text('Choose a repeater or enter its ID.'),
         ),
         ListTile(
-          leading: Icon(Icons.route_outlined),
+          leading: Icon(Icons.route),
           title: Text('Start Trace'),
           subtitle: Text('Tap the repeater ID to switch targets while tracing.'),
         ),
@@ -1770,7 +1778,8 @@ class _ScopedFloodSettingsState extends State<ScopedFloodSettings> {
 
     return SettingsSectionCard(title: 'Scoped Floods', children: [
       SwitchListTile(
-        secondary: const Icon(Icons.sensors),
+        secondary: Icon(PingSymbol.flood.icon,
+              color: PingSymbol.flood.accent(context)),
         title: const Text('Include Scoped Floods'),
         subtitle: Text(requested
             ? 'Send floods between direct checks.'

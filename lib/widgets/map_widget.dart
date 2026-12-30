@@ -5647,7 +5647,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
         if (marker.latitude == null || marker.longitude == null) continue;
         final isDeferred = marker.type == PingEventType.deferred;
         if (isDeferred && !showDeferred) continue;
-        final mapping = _historyMarkerType(marker.type);
+        final mapping = PingSymbol.historyMarker(marker.type);
         await syncOne(
           type: 'history_${mapping.type}',
           keyOverride: isDeferred
@@ -6939,20 +6939,6 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       maxLon: maxLon,
     );
   }
-
-  /// Map PingEventType to coverage marker type and success state
-  static ({String type, bool success}) _historyMarkerType(PingEventType t) =>
-      switch (t) {
-        PingEventType.txSuccess => (type: 'tx', success: true),
-        PingEventType.txFail => (type: 'tx', success: false),
-        PingEventType.rx => (type: 'rx', success: true),
-        PingEventType.discSuccess => (type: 'disc', success: true),
-        PingEventType.discFail => (type: 'disc', success: false),
-        PingEventType.traceSuccess => (type: 'trace', success: true),
-        PingEventType.traceFail => (type: 'trace', success: false),
-        PingEventType.txMultiHopOnly => (type: 'rx', success: true),
-        PingEventType.deferred => (type: 'deferred', success: true),
-      };
 
   /// Compute a version hash of all data that affects the marker list.
   /// When this changes, the cached marker list is rebuilt; otherwise it's reused
@@ -8359,17 +8345,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                 // Header with icon badge
                 Row(
                   children: [
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: Colors.cyan.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                            color: Colors.cyan.withValues(alpha: 0.4)),
-                      ),
-                      child: const Icon(Icons.gps_fixed,
-                          color: Colors.cyan, size: 24),
-                    ),
+                    _activityBadge(context, PingSymbol.trace),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
@@ -8642,9 +8618,6 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       }
     });
   }
-
-  /// DISC marker color (delegates to active palette)
-  static Color get _discMarkerColor => PingColors.discSuccess;
 
   /// Repeater marker color - Active (delegates to active palette)
   static Color get _repeaterMarkerColor => PingColors.repeaterActive;
@@ -9205,30 +9178,40 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     ));
   }
 
+  Widget _activityBadge(BuildContext context, PingSymbol symbol) {
+    final legacyTrace = !ServerConfig.isAlpha && symbol == PingSymbol.trace;
+    final color = legacyTrace ? Colors.cyan : symbol.accent(context);
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.15),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: 0.4)),
+      ),
+      child: Icon(legacyTrace ? Icons.gps_fixed : symbol.icon,
+          color: color, size: 24),
+    );
+  }
+
   Widget _buildMinimizedFocusPanel() {
     final source = _focusedPingSource;
-    String title;
-    IconData icon;
-    Color color;
-    if (source is TxPing) {
-      title = 'TX Ping';
-      icon = Icons.arrow_upward;
-      color = PingColors.txSuccess;
-    } else if (source is RxPing) {
-      title = 'RX Ping';
-      icon = Icons.arrow_downward;
-      color = PingColors.rx;
-    } else if (source is DiscLogEntry) {
-      title = 'Disc Request';
-      icon = Icons.radar;
-      color = PingColors.discSuccess;
-    } else if (source is TraceLogEntry) {
-      title = 'Trace';
-      icon = Icons.gps_fixed;
-      color = Colors.cyan;
-    } else {
-      return const SizedBox.shrink();
-    }
+    final symbol = switch (source) {
+      TxPing() => PingSymbol.flood,
+      RxPing() => PingSymbol.received,
+      DiscLogEntry() => PingSymbol.discovery,
+      TraceLogEntry() => PingSymbol.trace,
+      _ => null,
+    };
+    if (symbol == null) return const SizedBox.shrink();
+    final title = ServerConfig.isAlpha ? symbol.label : switch (symbol) {
+      PingSymbol.flood => 'TX Ping',
+      PingSymbol.received => 'RX Ping',
+      PingSymbol.discovery => 'Disc Request',
+      _ => symbol.label,
+    };
+    final legacyTrace = !ServerConfig.isAlpha && symbol == PingSymbol.trace;
+    final icon = legacyTrace ? Icons.gps_fixed : symbol.icon;
+    final color = legacyTrace ? Colors.cyan : symbol.accent(context);
 
     final theme = Theme.of(context);
     final timeStr = _focusedPingTimestamp != null
@@ -9301,7 +9284,9 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   /// Best-of (max) SNR/RSSI across all heard repeaters for multi-repeater TX/DISC;
   /// the single value for RX/TRACE. "Missed" pings show a short miss label.
   Widget _buildFocusPingStats(Object source) {
-    final missColor = Theme.of(context).colorScheme.onSurfaceVariant;
+    final missColor = ServerConfig.isAlpha
+        ? PingSymbol.noReply.accent(context)
+        : Theme.of(context).colorScheme.onSurfaceVariant;
     final chips = <Widget>[];
 
     Widget snrChip(double snr) => _pillStat(
@@ -9320,7 +9305,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     if (source is TxPing) {
       final reps = source.heardRepeaters;
       if (reps.isEmpty) {
-        chips.add(_pillStat(Icons.close, 'Not heard', iconColor: missColor));
+        chips.add(_pillStat(PingSymbol.noReply.icon, 'Not heard', iconColor: missColor));
       } else {
         final direct = reps.where((r) => r.pathHops == null).length;
         final multi = reps.length - direct;
@@ -9344,16 +9329,16 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     } else if (source is DiscLogEntry) {
       final nodes = source.discoveredNodes;
       if (nodes.isEmpty) {
-        chips.add(_pillStat(Icons.close, 'No response', iconColor: missColor));
+        chips.add(_pillStat(PingSymbol.noReply.icon, 'No response', iconColor: missColor));
       } else {
-        chips.add(_pillStat(Icons.radar,
+        chips.add(_pillStat(PingSymbol.discovery.icon,
             '${nodes.length} node${nodes.length != 1 ? 's' : ''}'));
         chips.add(snrChip(nodes.map((n) => n.localSnr).reduce(math.max)));
         chips.add(rssiChip(nodes.map((n) => n.localRssi).reduce(math.max)));
       }
     } else if (source is TraceLogEntry) {
       if (!source.success) {
-        chips.add(_pillStat(Icons.close, 'No response', iconColor: missColor));
+        chips.add(_pillStat(PingSymbol.noReply.icon, 'No response', iconColor: missColor));
       } else {
         chips.add(_pillStat(Icons.check_circle, 'Success',
             iconColor: PingColors.txSuccess));
@@ -9397,24 +9382,14 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
             // Header with icon badge
             Row(
               children: [
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: PingColors.deferred.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                        color: PingColors.deferred.withValues(alpha: 0.4)),
-                  ),
-                  child: Icon(Icons.circle_outlined,
-                      color: PingColors.deferred, size: 24),
-                ),
+                _activityBadge(context, PingSymbol.skipped),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Deferred',
+                        ServerConfig.isAlpha ? PingSymbol.skipped.label : 'Deferred',
                         style: Theme.of(context).textTheme.titleLarge?.copyWith(
                               fontWeight: FontWeight.w600,
                             ),
@@ -9500,8 +9475,8 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(Icons.pause_circle_outline,
-                      size: 16, color: PingColors.deferred),
+                  Icon(ServerConfig.isAlpha ? PingSymbol.skipped.icon : Icons.pause_circle_outline,
+                      size: 16, color: PingSymbol.skipped.accent(context)),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
@@ -9751,24 +9726,14 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                 Row(
                   children: [
                     // Icon badge
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: PingColors.txSuccess.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                            color: PingColors.txSuccess.withValues(alpha: 0.4)),
-                      ),
-                      child: Icon(Icons.arrow_upward,
-                          color: PingColors.txSuccess, size: 24),
-                    ),
+                    _activityBadge(context, PingSymbol.flood),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'TX Ping',
+                            ServerConfig.isAlpha ? PingSymbol.flood.label : 'TX Ping',
                             style: Theme.of(context)
                                 .textTheme
                                 .titleLarge
@@ -10261,24 +10226,14 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
             Row(
               children: [
                 // Icon badge
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: PingColors.rx.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(12),
-                    border:
-                        Border.all(color: PingColors.rx.withValues(alpha: 0.4)),
-                  ),
-                  child: Icon(Icons.arrow_downward,
-                      color: PingColors.rx, size: 24),
-                ),
+                _activityBadge(context, PingSymbol.received),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'RX Ping',
+                        ServerConfig.isAlpha ? PingSymbol.received.label : 'RX Ping',
                         style: Theme.of(context).textTheme.titleLarge?.copyWith(
                               fontWeight: FontWeight.w600,
                             ),
@@ -10579,24 +10534,14 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                 Row(
                   children: [
                     // Icon badge
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: _discMarkerColor.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                            color: _discMarkerColor.withValues(alpha: 0.4)),
-                      ),
-                      child:
-                          Icon(Icons.radar, color: _discMarkerColor, size: 24),
-                    ),
+                    _activityBadge(context, PingSymbol.discovery),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Disc Request',
+                            ServerConfig.isAlpha ? PingSymbol.discovery.label : 'Disc Request',
                             style: Theme.of(context)
                                 .textTheme
                                 .titleLarge
@@ -10809,7 +10754,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                                             style: TextStyle(
                                               fontSize: 10,
                                               fontWeight: FontWeight.w500,
-                                              color: _discMarkerColor,
+                                              color: PingSymbol.discovery.accent(context),
                                             ),
                                           ),
                                           if (lacksLocation)

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../utils/ping_symbol.dart';
 import 'settings_section_card.dart';
 
 /// Returns true only when the mapper requests the Advanced page.
@@ -23,10 +24,11 @@ class WardrivingUpgradePage extends StatelessWidget {
                       .textTheme
                       .titleLarge
                       ?.copyWith(fontWeight: FontWeight.bold))),
-          const ListTile(
-            leading: Icon(Icons.radar),
-            title: Text('Start Wardriving'),
-            subtitle: Text(
+          ListTile(
+            leading: Icon(PingSymbol.discovery.icon,
+                color: PingSymbol.discovery.accent(context)),
+            title: const Text('Start Wardriving'),
+            subtitle: const Text(
                 'Listen for traffic and send direct checks to nearby repeaters. Your drives and points are still here.'),
           ),
           const ListTile(
@@ -43,10 +45,11 @@ class WardrivingUpgradePage extends StatelessWidget {
             subtitle: const Text(
                 'Include Scoped Floods replaces Hybrid in Advanced. Flood-only Active has been retired.'),
           ),
-          const ListTile(
-            leading: Icon(Icons.route_outlined),
-            title: Text('Trace Mode'),
-            subtitle: Text('Still on the map, beside Admin.'),
+          ListTile(
+            leading: Icon(PingSymbol.trace.icon,
+                color: PingSymbol.trace.accent(context)),
+            title: const Text('Trace Mode'),
+            subtitle: const Text('Still on the map, beside Admin.'),
           ),
           Padding(
               padding: const EdgeInsets.all(14),
