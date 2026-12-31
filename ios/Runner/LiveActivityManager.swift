@@ -136,6 +136,15 @@ final class LiveActivityManager {
 
     let attributes = MeshMapperActivityAttributes(sessionID: sessionID)
     let state = MeshMapperActivityAttributes.ContentState(
+      carPlay: (payload["carPlay"] as? [String: Any]).map { item in
+        .init(
+          floodScope: boundedString(item["floodScope"], maxLength: 32),
+          scopeTarget: boundedString(item["scopeTarget"], maxLength: 16)?.uppercased(),
+          scopeResult: boundedString(item["scopeResult"], maxLength: 16),
+          awaiting: item["awaiting"] as? Bool ?? false,
+          tint: resolvedColor(item["tint"])
+        )
+      },
       activityIcons: payload["activityIcons"] as? Bool,
       mode: mode,
       phase: phase,
@@ -237,6 +246,7 @@ final class LiveActivityManager {
   ) async {
     var finalState = activity.content.state
     finalState.phase = "stopped"
+    finalState.carPlay = nil
     finalState.phaseTitle = "Session ended"
     finalState.phaseDetail = summary(for: finalState)
     finalState.phaseEndsAt = nil

@@ -3692,6 +3692,13 @@ minimal probe struct *before* attempting the full decode, so a payload that a
 future breaking change makes undecodable still reaches the "update the iPhone
 app" prompt instead of going silently stale.
 
+**CarPlay during Alpha drives.** The wide dashboard uses optional
+`carPlay` context alongside the shared heard list. A send captures the
+confirmed regional scope until the next operation. Direct scope checks
+show the target and result count only. A timeout differs from an empty reply.
+The pending window hides previous rows on this surface only. No extra radio
+requests, location fields, or scope lists are needed.
+
 **One heard list.** The map's Top Heard box (`_topRepeatersOverlay`, the
 latest ping's rows by SNR, plus the passive RX slot) is the single source
 for the watch's heard rows (`ExternalSurfaceGeoBuilder.buildHeard`) and the

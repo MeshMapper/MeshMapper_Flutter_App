@@ -199,12 +199,32 @@ private struct MeshMapperSmallActivityContent: View {
   /// of everything else it carries.
   private static let modeWordThreshold: CGFloat = 280
 
+  private var dashboard: MeshMapperActivityAttributes.DashboardStatus? {
+    guard state.activityIcons == true, !isStale, state.isConnected else { return nil }
+    return state.carPlay
+  }
+
+  private var dashboardTint: Color {
+    dashboard?.tint.map(Color.init) ?? state.activityTint
+  }
+
+  private var dashboardTitle: String {
+    if dashboard?.scopeTarget != nil { return "Scope Discovery" }
+    if let scope = dashboard?.floodScope { return "Flood #\(scope)" }
+    return state.dashboardTitle
+  }
+
+  private var promotesOutcome: Bool {
+    guard !isStale, state.activityIcons == true, state.isConnected else { return false }
+    return dashboard != nil || state.currentActivity != nil
+  }
+
   var body: some View {
     GeometryReader { geo in
       let isWide = geo.size.width >= Self.wideThreshold
       let showsModeWord = geo.size.width >= Self.modeWordThreshold
       VStack(alignment: .leading, spacing: 0) {
-        headerBand(isWide: isWide, showsModeWord: showsModeWord)
+        headerBand(isWide: isWide, showsModeWord: showsModeWord, width: geo.size.width)
         // The rows solve their font from this measured box: CarPlay varies
         // the canvas it renders the card into between drives, and fixed row
         // sizes clipped the last row whenever the canvas came up short.
@@ -212,7 +232,7 @@ private struct MeshMapperSmallActivityContent: View {
           heardRows(isWide: isWide, size: rowsBox.size)
             // Rows from a finished cycle are still worth showing, but they are
             // not a claim about now; the dimming is that statement.
-            .opacity(state.repeatersAreCurrent ? 1 : 0.55)
+            .opacity(state.repeatersAreCurrent || (isWide && promotesOutcome) ? 1 : 0.55)
         }
         .padding(.horizontal, isWide ? 12 : 7)
         .padding(.vertical, isWide ? 6 : 4)
@@ -259,7 +279,7 @@ private struct MeshMapperSmallActivityContent: View {
 
   // MARK: Header band
 
-  private func headerBand(isWide: Bool, showsModeWord: Bool) -> some View {
+  private func headerBand(isWide: Bool, showsModeWord: Bool, width: CGFloat) -> some View {
     HStack(spacing: isWide ? 5 : 2) {
       if isStale {
         Label("Update delayed", systemImage: "exclamationmark.triangle.fill")
@@ -268,15 +288,28 @@ private struct MeshMapperSmallActivityContent: View {
           .lineLimit(1)
           .minimumScaleFactor(0.85)
       } else if isWide {
-        if let activity = state.currentActivity {
+        if dashboard?.scopeTarget != nil {
+          Image(systemName: "globe.americas.fill")
+            .font(.system(size: 13, weight: .medium))
+            .overlay(alignment: .bottomTrailing) {
+              Image(systemName: "magnifyingglass")
+                .font(.system(size: 8, weight: .heavy))
+                .padding(0.5)
+                .background(MeshMapperPalette.surface, in: Circle())
+                .offset(x: 3, y: 1)
+            }
+            .foregroundStyle(dashboardTint)
+            .padding(.trailing, 2)
+            .accessibilityHidden(true)
+        } else if let activity = dashboard?.floodScope != nil ? DriveActivity.flood : state.currentActivity {
           ActivityGlyph(activity: activity, size: 14)
-            .foregroundStyle(state.activityTint)
+            .foregroundStyle(dashboardTint)
             .accessibilityHidden(true)
         }
-        Text(state.dashboardTitle)
+        Text(dashboardTitle)
           .font(.system(size: 13, weight: .semibold))
           .foregroundStyle(
-            state.activityTint.opacity(state.phaseDeadlineHasLapsed ? 0.45 : 1)
+            dashboardTint.opacity(state.phaseDeadlineHasLapsed ? 0.45 : 1)
           )
           .lineLimit(1)
           // Shrink before truncating: a title clipped to "Liste…" reads as a
@@ -304,8 +337,11 @@ private struct MeshMapperSmallActivityContent: View {
           .layoutPriority(1)
       }
       Spacer(minLength: 4)
-      middleIdentity(isWide: isWide, showsModeWord: showsModeWord)
-      Spacer(minLength: 4)
+      // Protect the action and radio health on compact dashboards.
+      if !isWide || dashboard == nil || (width >= 235 && dashboardTitle.count <= 16) {
+        middleIdentity(isWide: isWide, showsModeWord: showsModeWord)
+        Spacer(minLength: 4)
+      }
       trailingHealth(isWide: isWide, showsModeWord: showsModeWord)
     }
     .padding(.horizontal, isWide ? 12 : 7)
@@ -412,26 +448,41 @@ private struct MeshMapperSmallActivityContent: View {
 
   @ViewBuilder
   private func heardRows(isWide: Bool, size: CGSize) -> some View {
-    if state.repeaters.isEmpty {
+    let lookup = isWide ? dashboard?.scopeTarget : nil
+    let awaiting = isWide && dashboard?.awaiting == true
+    if lookup == nil && (state.repeaters.isEmpty || awaiting) {
+      let promoted = isWide && promotesOutcome
+      let flood = isWide && dashboard?.floodScope != nil
+      let waiting = flood ? "Awaiting echoes" : "Awaiting replies"
+      let empty = flood ? "No echoes" : state.repeaterEmptyLabel
       HStack(spacing: 6) {
-        // A failed ping produces no rows, so its colour needs its own mark;
-        // absence alone cannot distinguish failure from no attempt yet.
-        MeshMapperOutcomeDot(state: state, diameter: 6)
-        Text(state.repeaterEmptyLabel)
-          .font(.system(size: isWide ? 12 : 11))
-          .foregroundStyle(.secondary)
+        if awaiting {
+          Circle().fill(dashboardTint).frame(width: 6, height: 6)
+        } else {
+          MeshMapperOutcomeDot(state: state, diameter: 6)
+        }
+        Text(awaiting ? waiting : empty)
+          .font(.system(size: promoted ? 14 : (isWide ? 12 : 11), weight: promoted ? .medium : .regular))
+          .foregroundStyle(promoted ? Color.white.opacity(0.90) : Color.secondary)
           .lineLimit(1)
           .minimumScaleFactor(0.75)
       }
-    } else if state.showRepeaterNames ?? true {
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: promoted ? .leading : .topLeading)
+    } else if lookup != nil || (state.showRepeaterNames ?? true) {
       let gap: CGFloat = isWide ? 3 : 2
       let count = Self.rowsThatFit(
         target: Self.targetRows, height: size.height, gap: gap)
       let font = Self.rowFont(
         count: count, height: size.height, gap: gap, cap: isWide ? 13 : 10)
+      let rows = state.repeaters.prefix(count)
+      let missing = lookup != nil && !rows.contains { $0.id.uppercased() == lookup }
       VStack(alignment: .leading, spacing: gap) {
-        ForEach(state.repeaters.prefix(count)) { repeater in
-          namedRow(repeater, isWide: isWide, fontSize: font)
+        ForEach(rows.prefix(missing ? count - 1 : count)) { repeater in
+          namedRow(repeater.id.uppercased(), repeater: repeater, isWide: isWide, fontSize: font)
+        }
+        // A query can target a node outside the three visible rows.
+        if missing, let lookup {
+          namedRow(lookup, repeater: nil, isWide: isWide, fontSize: font)
         }
       }
     } else {
@@ -508,18 +559,26 @@ private struct MeshMapperSmallActivityContent: View {
   /// `[type dot] [hex] [name] … [SNR]`. The font arrives height-solved so the
   /// row column always lands whole.
   private func namedRow(
-    _ repeater: MeshMapperActivityAttributes.HeardRepeater,
+    _ id: String,
+    repeater: MeshMapperActivityAttributes.HeardRepeater?,
     isWide: Bool,
     fontSize: CGFloat
   ) -> some View {
-    HStack(spacing: isWide ? 6 : 4) {
-      Circle()
-        .fill(repeater.typeColor.map(Color.init) ?? state.outcomeColor)
-        .frame(width: isWide ? 6 : 5, height: isWide ? 6 : 5)
-      Text(repeater.id.uppercased())
+    let result = isWide && id == dashboard?.scopeTarget ? dashboard?.scopeResult : nil
+    let tint = result != nil ? dashboardTint : (repeater?.typeColor.map(Color.init) ?? state.outcomeColor)
+    return HStack(spacing: isWide ? 6 : 4) {
+      Group {
+        if result == "No reply" {
+          Circle().strokeBorder(tint, lineWidth: 1.1)
+        } else {
+          Circle().fill(tint)
+        }
+      }
+      .frame(width: isWide ? 6 : 5, height: isWide ? 6 : 5)
+      Text(id)
         .font(.system(size: fontSize, weight: .semibold, design: .monospaced))
         .fixedSize()
-      if let name = repeater.resolvedName {
+      if state.showRepeaterNames != false, let name = repeater?.resolvedName {
         Text(name)
           .font(.system(size: max(fontSize - 1, 7)))
           .foregroundStyle(.secondary)
@@ -529,14 +588,21 @@ private struct MeshMapperSmallActivityContent: View {
           .layoutPriority(-1)
       }
       Spacer(minLength: 4)
-      Text(Self.formattedRowSnr(repeater.snr, signed: isWide))
-        .font(.system(size: fontSize, weight: .semibold, design: .monospaced))
-        .foregroundStyle(repeater.snrColor.map(Color.init) ?? .secondary)
-        .fixedSize()
+      if let result {
+        Text(result)
+          .font(.system(size: fontSize, weight: .semibold))
+          .foregroundStyle(dashboardTint)
+          .fixedSize()
+      } else if let repeater {
+        Text(Self.formattedRowSnr(repeater.snr, signed: isWide))
+          .font(.system(size: fontSize, weight: .semibold, design: .monospaced))
+          .foregroundStyle(repeater.snrColor.map(Color.init) ?? .secondary)
+          .fixedSize()
+      }
     }
     .lineLimit(1)
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(repeater.accessibilitySummary)
+    .accessibilityLabel(result.map { "\(id), \($0)" } ?? repeater?.accessibilitySummary ?? id)
   }
 
   /// No unit, as on the map panel: the column is all SNR, and "dB" on every

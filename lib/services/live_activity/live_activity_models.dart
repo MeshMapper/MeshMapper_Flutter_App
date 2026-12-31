@@ -1,3 +1,4 @@
+import '../../models/scope_marker.dart';
 import '../server_config.dart';
 import '../watch/watch_color.dart';
 
@@ -81,6 +82,46 @@ class LiveActivityRepeater {
       };
 }
 
+/// Transient dashboard context. Never send the names returned by a lookup.
+class CarPlayStatus {
+  const CarPlayStatus(
+      {this.floodScope,
+      this.target,
+      this.result,
+      this.awaiting = false,
+      this.tint});
+
+  static CarPlayStatus? lookup(
+      ScopeMarker marker, String id, WatchColor color) {
+    if (!marker.visible) return null;
+    final count = marker.result?.scopes?.length ?? 0;
+    final label = marker.pending
+        ? 'Checking…'
+        : marker.timedOut
+            ? 'No reply'
+            : switch (count) {
+                0 => 'No scopes',
+                1 => '1 scope',
+                _ => '$count scopes',
+              };
+    return CarPlayStatus(target: id, result: label, tint: color);
+  }
+
+  final String? floodScope;
+  final String? target;
+  final String? result;
+  final bool awaiting;
+  final WatchColor? tint;
+
+  Map<String, Object?> toMap() => {
+        if (floodScope != null) 'floodScope': floodScope,
+        if (target != null) 'scopeTarget': target,
+        if (result != null) 'scopeResult': result,
+        if (awaiting) 'awaiting': true,
+        if (tint != null) 'tint': tint!.toMap(),
+      };
+}
+
 /// Complete, serializable snapshot rendered by ActivityKit.
 class LiveActivitySnapshot {
   const LiveActivitySnapshot({
@@ -103,6 +144,7 @@ class LiveActivitySnapshot {
     this.phaseDurationMs,
     this.pingColor,
     this.modeColor,
+    this.carPlay,
     this.zoneCode,
     this.noiseFloorDbm,
     this.companionBatteryPct,
@@ -121,6 +163,7 @@ class LiveActivitySnapshot {
   /// The running mode's identity color from the active ping palette, tinting
   /// the lock screen's progress bar the way the app colors that ping type.
   final WatchColor? modeColor;
+  final CarPlayStatus? carPlay;
 
   final bool isConnected;
   final String? zoneCode;
@@ -149,6 +192,8 @@ class LiveActivitySnapshot {
   Map<String, Object?> toMap() => {
         'sessionId': sessionId,
         if (ServerConfig.isAlpha) 'activityIcons': true,
+        if (ServerConfig.isAlpha && carPlay != null)
+          'carPlay': carPlay!.toMap(),
         'mode': mode,
         'phase': phase.wireValue,
         'phaseTitle': phaseTitle,
@@ -187,6 +232,7 @@ class LiveActivitySnapshot {
           isConnected: isConnected,
           zoneCode: zoneCode,
           showRepeaterNames: showRepeaterNames,
+          carPlay: carPlay,
         ),
         pingColor?.r ?? '',
         pingColor?.g ?? '',
@@ -215,6 +261,7 @@ class LiveActivitySnapshot {
     required int? phaseDurationMs,
     required bool isConnected,
     required String? zoneCode,
+    CarPlayStatus? carPlay,
     // Urgent because it is a user gesture: the wearer just flipped a display
     // switch and is looking at the card to see it change.
     bool showRepeaterNames = true,
@@ -222,6 +269,12 @@ class LiveActivitySnapshot {
       [
         sessionId,
         mode,
+        if (ServerConfig.isAlpha && carPlay != null) ...[
+          carPlay.floodScope,
+          carPlay.target,
+          carPlay.result,
+          carPlay.awaiting,
+        ],
         phase.wireValue,
         phaseTitle,
         phaseDetail ?? '',

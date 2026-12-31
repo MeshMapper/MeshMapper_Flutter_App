@@ -634,6 +634,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   DateTime? _liveActivitySessionStartedAt;
   DateTime? _liveActivityCycleStartedAt;
   DateTime? _pendingLiveActivityCycleStart;
+  ScopeMarker? _dashboardLookup;
+  String? _sentFloodScope;
+  String? _sentFloodMember;
   SessionOperation? _liveActivityOperation;
   MeshCoreConnection? _meshCoreConnection;
   PingService? _pingService;
@@ -772,6 +775,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (_isDisposed) return;
     if (_scopeMarkers.length >= _maxLogEntries) _scopeMarkers.removeAt(0);
     _scopeMarkers.add(marker);
+    if (_liveActivitySessionActive) _dashboardLookup = marker;
     // Keep the request with the drive that sent it, even if live pins are
     // cleared while waiting. An interrupted request is never a timeout.
     final drive = _currentNoiseFloorSession;
@@ -3235,6 +3239,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   void _finishLiveActivitySession() {
     if (!_liveActivitySessionActive) return;
     _liveActivitySessionActive = false;
+    _dashboardLookup = null;
+    _sentFloodScope = _sentFloodMember = null;
     _liveActivityManualSession = false;
     _liveActivityOperation = null;
     _liveActivityCycleStartedAt = null;
@@ -3251,6 +3257,14 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // were dead there.
     if (!_liveActivitySessionActive) return;
     _liveActivityOperation = operation;
+    _dashboardLookup = null;
+    // A scoped flood shares the Discovery timer. Remember the actual send,
+    // never infer a transmission from the user's switch or next timer.
+    _sentFloodScope =
+        ServerConfig.isAlpha && operation == SessionOperation.sending
+            ? currentFloodScope
+            : null;
+    _sentFloodMember = _sentFloodScope == null ? null : floodMember;
     // Stash the send time but don't advance the cycle boundary yet. The
     // previous heard list stays "current" during the echo/discovery window so
     // the Live Activity never flashes "Nothing heard" before results arrive.
@@ -3270,6 +3284,33 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _liveActivityCycleStartedAt = pending;
     _pendingLiveActivityCycleStart = null;
     _scheduleLiveActivitySync(immediate: true);
+  }
+
+  CarPlayStatus? _dashboardStatus(LiveActivityPhase phase) {
+    if (!ServerConfig.isAlpha || !isConnected ||
+        !const {
+          LiveActivityPhase.sending, LiveActivityPhase.listening,
+          LiveActivityPhase.cooldown, LiveActivityPhase.waiting,
+          LiveActivityPhase.discovering, LiveActivityPhase.listeningDiscovery,
+          LiveActivityPhase.waitingDiscovery,
+        }.contains(phase)) {
+      return null;
+    }
+
+    final marker = _dashboardLookup;
+    if (marker != null && marker.visible) {
+      return CarPlayStatus.lookup(marker, _topHeardId(marker.repeaterId),
+          WatchColor.fromColor(PingColors.scopesFor(Brightness.dark)));
+    }
+    final sent = _pendingLiveActivityCycleStart;
+    final heard = _topRepeatersOverlayUpdatedAt;
+    final awaiting = sent != null && (heard == null || heard.isBefore(sent));
+    if (_sentFloodScope != null && _sentFloodMember == floodMember &&
+        _sentFloodScope == currentFloodScope) {
+      return CarPlayStatus(floodScope: _sentFloodScope, awaiting: awaiting,
+          tint: _resolveLiveActivityModeColor(LiveActivityPhase.sending));
+    }
+    return awaiting ? const CarPlayStatus(awaiting: true) : null;
   }
 
   void _scheduleLiveActivitySync({bool immediate = false}) {
@@ -3308,6 +3349,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     return LiveActivitySnapshot.buildPreflightUrgencyKey(
       sessionId: sessionId,
       mode: _liveActivityModeTitle,
+      carPlay: _dashboardStatus(phase.phase),
       phase: phase.phase,
       phaseTitle: phase.title,
       phaseDetail: phase.detail,
@@ -4509,6 +4551,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     return LiveActivitySnapshot(
       sessionId: sessionId,
       mode: _liveActivityModeTitle,
+      carPlay: _dashboardStatus(phase.phase),
       phase: phase.phase,
       phaseTitle: phase.title,
       phaseDetail: phase.detail,
@@ -11161,6 +11204,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       ..addAll(_discLogEntries.map((p) => p.timestamp))
       ..addAll(_traceLogEntries.map((p) => p.timestamp))
       ..addAll(_deferredPingMarkers.map((p) => p.timestamp));
+    _dashboardLookup = null;
     _scopeMarkers.clear();
     _markerClearRevision++;
     _notifyMapNow();
@@ -11173,6 +11217,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _discLogEntries.clear();
     _traceLogEntries.clear();
     _scopeLog.clear();
+    _dashboardLookup = null;
     _scopeMarkers.clear();
     _scopeMarkerRevision++;
     _deferredPingMarkers.clear();
@@ -11191,6 +11236,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _discLogEntries.clear();
     _traceLogEntries.clear();
     _scopeLog.clear();
+    _dashboardLookup = null;
     _scopeMarkers.clear();
     _scopeMarkerRevision++;
     _deferredPingMarkers.clear();

@@ -21,7 +21,16 @@ struct MeshMapperActivityAttributes: ActivityAttributes {
     let snrColor: ResolvedColor?
   }
 
+  struct DashboardStatus: Codable, Hashable {
+    var floodScope: String?
+    var scopeTarget: String?
+    var scopeResult: String?
+    var awaiting: Bool
+    var tint: ResolvedColor?
+  }
+
   struct ContentState: Codable, Hashable {
+    var carPlay: DashboardStatus? = nil
     var activityIcons: Bool? = nil
     var mode: String
     var phase: String
