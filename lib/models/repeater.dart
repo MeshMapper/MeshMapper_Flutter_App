@@ -465,8 +465,9 @@ class Repeater {
   /// `910.525 MHz · 62.5 kHz · SF7`. A tag that is not exactly three numeric
   /// slots is shown as stored, so a server that changes the shape degrades to
   /// the raw string instead of rendering a half-parsed line.
-  String? get displayPreset {
-    final raw = presetCurrent;
+  String? get displayPreset => formatPreset(presetCurrent);
+
+  static String? formatPreset(String? raw) {
     if (raw == null) return null;
     final slots = raw.split(',').map((s) => s.trim()).toList();
     if (slots.length != 3) return raw;

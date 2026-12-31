@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
 import 'package:hive/src/hive_impl.dart';
 import 'package:mesh_mapper/models/api_queue_item.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 
 /// The generated adapter as it existed before fields 21 to 23 (`scopes`,
 /// `altitudeRef`, `altitudeAccuracy`) were added: writes only fields 0-20.
@@ -111,6 +112,49 @@ void main() {
   tearDown(() async {
     await Hive.close();
     await dir.delete(recursive: true);
+  });
+
+  test('DISC preserves the selected SNR contract through storage and retry',
+      () async {
+    final box = await Hive.openBox<ApiQueueItem>('disc');
+    final cases = {
+      '01:R:0:-80:-7:key': {'local_snr': 0.0, 'remote_snr': -7.0},
+      '01:R::-80:0:key': {'remote_snr': 0.0},
+      '01:R:2.5:-80::key': {'local_snr': 2.5},
+      '01:R:bad:-80::key': <String, double>{},
+      if (ServerConfig.dynamicCoverage) ...{
+        '01:R:bad:-80:NaN:key': <String, double>{},
+        '01:R:Infinity:-80': <String, double>{},
+      },
+      '01:R': <String, double>{},
+    };
+    for (final raw in cases.keys) {
+      final item = ApiQueueItem(
+        type: 'DISC',
+        latitude: 45,
+        longitude: -75,
+        timestamp: DateTime.utc(2026, 1, 1),
+        heardRepeats: raw,
+        canUploadAfter: 0,
+        externalAntenna: false,
+      );
+      await box.add(item);
+      item.markRetried();
+    }
+    await box.close();
+    final reopened = await Hive.openBox<ApiQueueItem>('disc');
+    for (final item in reopened.values) {
+      expect(item.retryCount, 1);
+      final json = item.toApiJson();
+      expect(item.copy().recordingRow(), json);
+      expect({
+        for (final key in ['local_snr', 'remote_snr'])
+          if (json.containsKey(key)) key: json[key],
+      }, {
+        if (!ServerConfig.dynamicCoverage) ...{'local_snr': 0.0, 'remote_snr': 0.0},
+        ...cases[item.heardRepeats]!,
+      });
+    }
   });
 
   test('the mode stamp survives the adapter', () async {

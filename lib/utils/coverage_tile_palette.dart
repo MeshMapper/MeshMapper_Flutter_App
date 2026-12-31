@@ -73,7 +73,8 @@ class CoverageTilePalette {
   /// Builds `['match', ['get','st'], 1, c1, ..., 5, c5, c6]` — st 6 doubles
   /// as the match default so unknown future codes render as red, the same
   /// fallthrough the server-side mapping uses.
-  static List<Object> _matchExpression(String cvdMode, int hexIndex) {
+  static List<Object> _matchExpression(
+      String cvdMode, int hexIndex, bool dynamicCoverage) {
     final pal = _paletteFor(cvdMode);
     final expr = <Object>[
       'match',
@@ -81,17 +82,28 @@ class CoverageTilePalette {
     ];
     for (var st = 1; st <= 5; st++) {
       expr.add(st);
-      expr.add(pal[st - 1][hexIndex]);
+      if (dynamicCoverage && (st == 2 || st == 5)) {
+        expr.add([
+          'case',
+          ['==', ['get', 'dc'], 1],
+          pal[0][hexIndex],
+          pal[1][hexIndex],
+        ]);
+      } else {
+        expr.add(pal[st - 1][hexIndex]);
+      }
     }
     expr.add(pal[5][hexIndex]); // default (st 6 / unknown)
     return expr;
   }
 
   /// MapLibre `fill-color` expression for the user's colour-vision mode.
-  static List<Object> fillColorExpression(String cvdMode) =>
-      _matchExpression(cvdMode, 0);
+  static List<Object> fillColorExpression(String cvdMode,
+          {bool dynamicCoverage = false}) =>
+      _matchExpression(cvdMode, 0, dynamicCoverage);
 
   /// MapLibre `fill-outline-color` expression (the raster's 1px cell border).
-  static List<Object> borderColorExpression(String cvdMode) =>
-      _matchExpression(cvdMode, 1);
+  static List<Object> borderColorExpression(String cvdMode,
+          {bool dynamicCoverage = false}) =>
+      _matchExpression(cvdMode, 1, dynamicCoverage);
 }

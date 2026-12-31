@@ -22,6 +22,7 @@ import '../models/noise_floor_session.dart';
 import '../models/ping_data.dart';
 import '../models/repeater.dart';
 import '../providers/app_state_provider.dart';
+import '../services/coverage_tile_refresh.dart' show CoverageRefreshContext;
 import '../services/gps_service.dart';
 import '../services/repeater_admin/repeater_admin_models.dart';
 import '../services/server_config.dart';
@@ -35,6 +36,7 @@ import '../utils/debug_logger_io.dart';
 import '../utils/geo_validation.dart';
 import '../utils/gps_marker_colors.dart';
 import '../utils/mvt_cells.dart';
+import '../utils/dynamic_coverage.dart';
 import '../utils/distance_formatter.dart';
 import '../utils/ping_colors.dart';
 import '../utils/ping_symbol.dart';
@@ -47,6 +49,7 @@ import '../utils/map_style_errors.dart';
 import '../utils/marker_data_version.dart';
 import '../utils/serial_task_gate.dart';
 import 'cell_summary_sheet.dart';
+import 'dynamic_coverage_panel.dart';
 import 'repeater_admin_sheet.dart';
 import 'repeater_picker_sheet.dart' show showDrivePicker;
 import 'repeater_id_chip.dart';
@@ -789,6 +792,95 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   // drawing the footprint highlight so it isn't drawn after a dismiss. Cleared
   // in _clearCellHighlight (the teardown for both the pill and the sheet).
   bool _cellPopupActive = false;
+  int _cellGeneration = 0;
+  bool _respondersExpanded = false;
+  final _squareDetails = ValueNotifier<Future<CoverageJson?>?>(null);
+  final _coverageView =
+      ValueNotifier<({CoverageGraph graph, CoverageRefreshContext view})?>(null);
+  void Function()? _refreshOpenSquare;
+  Timer? _graphPoll;
+  Timer? _graphExpiry;
+  String? _squareRevision;
+  String? _graphHost;
+  int _graphGeneration = 0;
+
+  // Only the active overlay probes server support. The revision covers
+  // evidence as well as colour changes, including a roll to the prior graph.
+  void _watchGraph(AppStateProvider app, {bool force = false}) {
+    if (!ServerConfig.dynamicCoverage || !mounted ||
+        _appLifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    final host = app.coverageHostCode;
+    if (host != _graphHost || force) {
+      if (host != _graphHost && _graphHost != null) {
+        app.setOverlayGraph(null);
+        _squareRevision = null;
+      }
+      _graphExpiry?.cancel();
+      _enforceGraphDeadline(app);
+      _graphHost = host;
+      _graphPoll?.cancel();
+      final generation = ++_graphGeneration;
+      if (host != null && host.isNotEmpty) {
+        _checkGraph(app, host, generation);
+      }
+    }
+    _updateCoverageView(app);
+  }
+
+  void _enforceGraphDeadline(AppStateProvider app) {
+    final remaining = coverageGraphRemaining(app.overlayGraph, DateTime.now());
+    if (remaining == null) return;
+    if (remaining > Duration.zero) {
+      _graphExpiry = Timer(remaining, () {
+        if (mounted) _watchGraph(app, force: true);
+      });
+      return;
+    }
+    app.setOverlayGraph(null);
+    _updateCoverageView(app);
+    if (_activeCoverageLayerId != null) _refreshCoverageOverlay(app);
+  }
+
+  void _updateCoverageView(AppStateProvider app) {
+    final view = app.coverageOverlayContext;
+    final graph = app.overlayGraph;
+    final next = view == null || graph == null ? null : (graph:graph, view:view);
+    if (next == _coverageView.value) return;
+    _coverageView.value = next;
+    _refreshOpenSquare?.call();
+  }
+
+  Future<void> _checkGraph(AppStateProvider app, String host, int generation) async {
+    final fetched = await app.fetchOverlayGraph(host);
+    final remaining = coverageGraphRemaining(fetched, DateTime.now());
+    final graph = remaining != null && remaining <= Duration.zero ? null : fetched;
+    if (!mounted || generation != _graphGeneration ||
+        app.coverageHostCode != host) {
+      return;
+    }
+    _graphPoll = Timer(const Duration(minutes: 5), () {
+      if (mounted && _activeCoverageLayerId != null) {
+        _watchGraph(app, force: true);
+      } else {
+        _graphHost = null;
+      }
+    });
+    if (app.overlayGraph == graph) {
+      if (graph != null) _refreshOpenSquare?.call();
+      return;
+    }
+    _graphExpiry?.cancel();
+    _squareRevision = null;
+    app.setOverlayGraph(graph);
+    _enforceGraphDeadline(app);
+    _updateCoverageView(app);
+    // Rebuild the overlay on any graph change including capability loss.
+    if (_activeCoverageLayerId != null) await _refreshCoverageOverlay(app);
+
+  }
+
   // Grid size is baked into the tile URL and the CVD palette into the layer
   // paint; a change to either rebuilds the overlay via the build watcher.
   int? _lastAppliedGridSize;
@@ -1171,6 +1263,12 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   void _onCoverageFilterNotify() {
     final appState = _patchProviderRef;
     if (appState == null || !mounted || !_isMapReady || !_styleLoaded) return;
+    if (ServerConfig.dynamicCoverage && _activeCoverageLayerId != null &&
+        (_graphHost != appState.coverageHostCode ||
+         (_coverageView.value != null &&
+          _coverageView.value?.view != appState.coverageOverlayContext))) {
+      scheduleMicrotask(() => _watchGraph(appState));
+    }
     if (_lastAppliedRecentDays == appState.coverageOverlayDays) return;
     _lastAppliedRecentDays = appState.coverageOverlayDays;
     appState.clearCoveragePatch();
@@ -1246,9 +1344,16 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     _appLifecycleState = state;
 
     if (state != AppLifecycleState.resumed) {
+      _graphPoll?.cancel();
+      _graphExpiry?.cancel();
+      _graphGeneration++;
+      _graphHost = null;
       // Going to background — block camera animations immediately.
       _cameraAnimationReady = false;
     } else if (wasBackground && _isMapReady) {
+      if (ServerConfig.dynamicCoverage && _activeCoverageLayerId != null) {
+        _watchGraph(context.read<AppStateProvider>(), force: true);
+      }
       // Resuming from background — GL surface needs a frame to restore
       // before constrainCameraAndZoomToBounds can project without NaN.
       _cameraAnimationReady = false;
@@ -1286,6 +1391,10 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   @override
   void dispose() {
     _scopePulse?.cancel();
+    _graphPoll?.cancel();
+    _graphExpiry?.cancel();
+    _coverageView.dispose();
+    _squareDetails.dispose();
     final controller = _mapController;
     // Invalidate the field before any async restore helper can resume. Those
     // helpers dereference the field after awaits, so they fail closed here;
@@ -2877,6 +2986,8 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     // Mark the cell view active BEFORE the teardowns so the shared focus camera
     // isn't restored mid-switch (it stays engaged and re-fits below).
     _cellPopupActive = true;
+    final generation = ++_cellGeneration;
+    _respondersExpanded = false;
     _clearMinimizedInfoPopup();
     _clearRepeaterIsolation();
     // Switching from a minimized ping focus: tear it down so its pill doesn't
@@ -2900,13 +3011,61 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     // Footprint highlight + backdrop dim appear with the data (web parity with
     // highlightSpotCoverage(points)): the block fills in the dominant colour of
     // the in-blob pings. No pings → no footprint, no dim (web early-return).
-    blobPointsFuture.then((pts) {
-      if (!mounted || !_cellPopupActive) return;
-      final st = dominantCoverageStatus(pts);
-      if (st != null) _showCellFootprint(cell, blob, st);
-    }).catchError((Object e) {
-      debugWarn('[COVERAGE] cell highlight failed: $e');
-    });
+    String? lastRevision;
+    CoverageGraph? lastGraph;
+    final tappedContext = appState.coverageOverlayContext;
+    void refreshSquare() {
+      if (!mounted || generation != _cellGeneration) return;
+      final view = _coverageView.value;
+      final current = view?.view.host == zone && view?.view.gridSize == gridSize;
+      final details = current ? appState.fetchOverlayDetails({
+        'request': 'dynamic_square', 'i': cell.i, 'j': cell.j, 'gsize': gridSize,
+      }) : null;
+      _squareDetails.value = details;
+      blobPointsFuture.then((pts) async {
+        final square = (await details)?['square'];
+        if (!mounted || !_cellPopupActive || generation != _cellGeneration ||
+            details != _squareDetails.value) {
+          return;
+        }
+        if (ServerConfig.dynamicCoverage &&
+            ((view != null && (!current || square is! CoverageJson ||
+                square['st'] is! int)) ||
+             (view == null && (lastGraph != null ||
+                 tappedContext != appState.coverageOverlayContext)))) {
+          // An unfiltered map_data response cannot explain a filtered tile.
+          // Keep the sheet open for recovery but remove the stale highlight.
+          await _clearCellFootprint();
+          return;
+        }
+        if (square is CoverageJson && square['revision'] is String) {
+          final revision = square['revision'] as String;
+          final changed = lastGraph == view?.graph &&
+              lastRevision != null && revision != lastRevision;
+          lastGraph = view?.graph;
+          lastRevision = revision;
+          if (changed && _activeCoverageLayerId != null) {
+            _squareRevision = revision;
+            appState.clearCoveragePatch();
+            await _refreshCoverageOverlay(appState);
+            if (!mounted || generation != _cellGeneration ||
+                details != _squareDetails.value) {
+              return;
+            }
+          }
+        }
+        final raw = square is CoverageJson && square['st'] is int
+            ? square['st'] as int : dominantCoverageStatus(pts);
+        if (raw == null) return;
+        final status = current ? dynamicDisplayStatus(raw,
+            square is CoverageJson && square['dc'] == true) : raw;
+        await _showCellFootprint(cell, blob, status);
+      }).catchError((Object e) {
+        debugWarn('[COVERAGE] cell highlight failed: $e');
+      });
+    }
+    if (ServerConfig.dynamicCoverage) _refreshOpenSquare = refreshSquare;
+    refreshSquare();
 
     // Feature A: fan out a dashed line from the cell centre to every UNIQUE
     // repeater that heard the cell's pings (web `updateAllActiveLines` parity),
@@ -2916,7 +3075,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     final fanColor =
         Theme.of(context).brightness == Brightness.dark ? '#4da6ff' : '#00008b';
     blobPointsFuture.then((pts) {
-      if (!mounted || !_cellPopupActive) return;
+      if (!mounted || !_cellPopupActive || generation != _cellGeneration) return;
       final eps = _capByFarthest(
         heardEndpointsForCell(pts, lookup,
             startLat: cell.centerLat, startLon: cell.centerLon),
@@ -2973,7 +3132,11 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     required bool isImperial,
   }) {
     _cellSummaryShowing = true;
+    final app = context.read<AppStateProvider>();
+    final generation = _cellGeneration;
+    ({String id, String preset})? responder;
     showModalBottomSheet<String>(
+      isScrollControlled: ServerConfig.dynamicCoverage,
       context: context,
       useSafeArea: true,
       // Transparent barrier so the map stays bright (footprint dim still pops).
@@ -2983,14 +3146,43 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
       builder: (ctx) => CellSummarySheet(
+        connectivity: !ServerConfig.dynamicCoverage ? null :
+            ValueListenableBuilder(
+          valueListenable: _squareDetails,
+          builder: (_, future, child) => FutureBuilder<CoverageJson?>(
+            future: future,
+            builder: (_, snapshot) {
+              final square = snapshot.data?['square'];
+              if (snapshot.connectionState != ConnectionState.done ||
+                  square is! CoverageJson || !mounted ||
+                  generation != _cellGeneration) {
+                return const SizedBox.shrink();
+              }
+              final lookup = RepeaterLookup.fromRepeaters(app.repeaters);
+              return SquareCoveragePanel(
+                square: square,
+                nameFor: (id) => lookup.resolveByHex(id)?.name,
+                expanded: _respondersExpanded,
+                onExpanded: (value) => _respondersExpanded = value,
+                open: (id, preset) {
+                  responder = (id: id, preset: preset);
+                  Navigator.pop(ctx, 'responder');
+                },
+              );
+            },
+          ),
+        ),
         summaryFuture: summaryFuture,
         isImperial: isImperial,
         onMinimize: () => Navigator.pop(ctx, 'minimized'),
       ),
     ).then((result) {
       _cellSummaryShowing = false;
-      if (!mounted) return;
-      if (result == 'minimized') {
+      if (!mounted || generation != _cellGeneration) return;
+      final contact = responder;
+      if (result == 'responder' && contact != null) {
+        _showRepeaterDetailsById(contact.id, contactPreset: contact.preset);
+      } else if (result == 'minimized') {
         // Collapse back to the stats pill (keep the footprint).
         _minimizeCellSummary(
           cell: cell,
@@ -3394,7 +3586,8 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   /// Open the repeater detail sheet for a given [repeaterId]. Looks up the
   /// Repeater object from app state and recomputes its conflict status.
   /// Used by both direct tap dispatch and the GPS fall-through path.
-  void _showRepeaterDetailsById(String repeaterId, {bool isolate = true}) {
+  void _showRepeaterDetailsById(String repeaterId,
+      {bool isolate = true, String? contactPreset}) {
     if (!mounted) return;
     final appState = context.read<AppStateProvider>();
     final repeater = RepeaterLookup.fromRepeaters(appState.repeaters)
@@ -3408,6 +3601,8 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       repeater,
       isDuplicate: isDuplicate,
       isolate: isolate,
+      expand: contactPreset != null,
+      contactPreset: contactPreset,
     );
   }
 
@@ -4008,13 +4203,15 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       // cf declares the tile format this build understands (blocks carrying
       // `k`); only send it while the decoder, the patch filter and the paint
       // all handle blocks.
+      final graph = appState.overlayGraph;
+      final suffix = coverageGraphSuffix(graph, zone,
+          squareRevision: _squareRevision);
       final url =
-          '${ServerConfig.regionUrl(zone)}/vector_tile.php?z={z}&x={x}&y={y}&gsize=$gridSize&cf=$kCoverageTileFormat$radioSuffix$recentSuffix';
+          '${ServerConfig.regionUrl(zone)}/vector_tile.php?z={z}&x={x}&y={y}&gsize=$gridSize&cf=$kCoverageTileFormat$radioSuffix$recentSuffix$suffix';
       debugLog(
           '[MAP] Coverage overlay source: gsize=$gridSize preset=${appState.radioFilterKey ?? 'any'}');
       // minzoom 2: the server answers z2 and up, zoomed-out tiles as blocks
-      // of 300 m cells (each carrying `k`). The fill paints from `st` alone,
-      // so a block colours exactly like a cell.
+      // of 300 m cells (each carrying `k`). Blocks and cells share paint.
       await _mapController!.addSource(
         sourceId,
         VectorSourceProperties(tiles: [url], minzoom: 2, maxzoom: 14),
@@ -4024,9 +4221,11 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
         layerId,
         FillLayerProperties(
           fillColor:
-              CoverageTilePalette.fillColorExpression(prefs.colorVisionType),
+              CoverageTilePalette.fillColorExpression(prefs.colorVisionType,
+                  dynamicCoverage: appState.overlayGraph != null),
           fillOutlineColor:
-              CoverageTilePalette.borderColorExpression(prefs.colorVisionType),
+              CoverageTilePalette.borderColorExpression(prefs.colorVisionType,
+                  dynamicCoverage: appState.overlayGraph != null),
           fillOpacity: opacity,
         ),
         sourceLayer: 'coverage',
@@ -4057,6 +4256,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       _lastAppliedRadioKey = appState.radioFilterKey;
       _lastAppliedRecentDays = recentDays;
       appState.reportVectorOverlayActive(true);
+      _watchGraph(appState);
       debugLog(
           '[MAP] Coverage overlay added as $layerId (grid $gridSize, below ${belowLayer ?? "top"}, opacity ${opacity.toStringAsFixed(2)})');
     } catch (e) {
@@ -4085,9 +4285,12 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     if (layerId == null) return;
     try {
       final cvd = context.read<AppStateProvider>().preferences.colorVisionType;
+      final dynamicCoverage = _patchProviderRef?.overlayGraph != null;
       final props = FillLayerProperties(
-        fillColor: CoverageTilePalette.fillColorExpression(cvd),
-        fillOutlineColor: CoverageTilePalette.borderColorExpression(cvd),
+        fillColor: CoverageTilePalette.fillColorExpression(cvd,
+            dynamicCoverage: dynamicCoverage),
+        fillOutlineColor: CoverageTilePalette.borderColorExpression(cvd,
+            dynamicCoverage: dynamicCoverage),
         fillOpacity: opacity,
       );
       if (_patchLayerReady) {
@@ -4177,7 +4380,10 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     // Read the palette before any await so context isn't used across an async gap.
     final cvd = context.read<AppStateProvider>().preferences.colorVisionType;
     final colors = CoverageTilePalette.colorsForStatus(cvd, st);
+    final generation = _cellGeneration;
     if (!await _coverageGate.run(_ensureCellHighlightLayer)) return;
+    bool stale() => !mounted || !_cellPopupActive || generation != _cellGeneration;
+    if (stale()) return;
     try {
       // setLayerProperties serializes with skipNulls:false (resets omitted
       // fields to spec defaults), so resend all three fill props together.
@@ -4189,8 +4395,10 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
           fillOpacity: 1.0,
         ),
       );
+      if (stale()) return;
       await _mapController!.setGeoJsonSource(
           _cellHighlightSourceId, _buildCellFootprintGeoJson(cell, blob));
+      if (stale()) return;
       // Dim the coverage backdrop (base + patch) beneath the bright footprint.
       _coverageDimmedForCell = true;
       await _applyCoverageOverlayOpacity(_kCellHighlightFadeOpacity);
@@ -4204,6 +4412,8 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   /// stays installed (cheap, no churn).
   Future<void> _clearCellHighlight() async {
     _cellPopupActive = false;
+    _cellGeneration++;
+    _refreshOpenSquare = null;
     // Tear down the Feature A fan-out (lines + distance labels) and restore any
     // repeaters faded to the heard set whenever the cell summary closes. Also
     // drop any Feature B cells defensively (cheap no-op when none).
@@ -4211,6 +4421,11 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     _clearCoverageLines();
     _clearCoverageCells();
     _clearCoverageDistanceLabels();
+    _exitFocusCameraIfDone();
+    await _clearCellFootprint();
+  }
+
+  Future<void> _clearCellFootprint() async {
     if (_coverageDimmedForCell) {
       _coverageDimmedForCell = false;
       // Restore the backdrop, honouring ping-focus mode (which keeps it hidden).
@@ -4224,10 +4439,6 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
         await _applyCoverageOverlayOpacity(restore);
       }
     }
-    // Restore the shared focus camera if no focus view remains (a no-op during a
-    // switch, where the incoming view is already marked active). Runs before the
-    // early-return below so it always fires.
-    _exitFocusCameraIfDone();
     if (_mapController == null || !_cellHighlightReady) return;
     try {
       await _mapController!
@@ -4325,7 +4536,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       // _applyBasePatchFilter).
       features.add({
         'type': 'Feature',
-        'properties': {'st': cell.st},
+        'properties': {'st': cell.st, if (cell.dc) 'dc': 1},
         'geometry': {
           'type': 'Polygon',
           'coordinates': [
@@ -4391,9 +4602,11 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
         _patchLayerId,
         FillLayerProperties(
           fillColor:
-              CoverageTilePalette.fillColorExpression(prefs.colorVisionType),
+              CoverageTilePalette.fillColorExpression(prefs.colorVisionType,
+                  dynamicCoverage: appState.overlayGraph != null),
           fillOutlineColor:
-              CoverageTilePalette.borderColorExpression(prefs.colorVisionType),
+              CoverageTilePalette.borderColorExpression(prefs.colorVisionType,
+                  dynamicCoverage: appState.overlayGraph != null),
           fillOpacity: opacity,
         ),
         belowLayerId: belowLayer,
@@ -7517,6 +7730,16 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     appState.setMapRotationLocked(_rotationLocked);
   }
 
+  Widget _coverageLegend({required Widget child}) {
+    if (!ServerConfig.dynamicCoverage) return child;
+    return ValueListenableBuilder(
+      valueListenable: _coverageView,
+      child: child,
+      builder: (_, view, legacy) =>
+          view == null ? legacy! : const DynamicCoverageLegend(),
+    );
+  }
+
   /// Show map legend popup explaining marker colors and types
   void _showLegendPopup() {
     final recentDays = context.read<AppStateProvider>().coverageOverlayDays;
@@ -7740,7 +7963,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                             ),
                           ),
                         const SizedBox(height: 8),
-                        Container(
+                        DecoratedBox(
                           decoration: BoxDecoration(
                             color: Theme.of(context).colorScheme.surface,
                             borderRadius: BorderRadius.circular(8),
@@ -7750,7 +7973,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                                     .outline
                                     .withValues(alpha: 0.3)),
                           ),
-                          child: Column(
+                          child: _coverageLegend(child: Column(
                             children: [
                               _buildLayerItem(
                                 context: context,
@@ -7825,7 +8048,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                                     'No repeats heard AND no successful route',
                               ),
                             ],
-                          ),
+                          )),
                         ),
                         const SizedBox(height: 20),
 
@@ -10995,6 +11218,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       {bool isDuplicate = false,
       bool isolate = true,
       bool expand = false,
+      String? contactPreset,
       Future<RepeaterStats?>? cachedStats}) {
     // Focus this repeater: hide every OTHER repeater while its detail sheet/pill
     // is open (web setSoloCircle parity) and track it as the active selection
@@ -11141,6 +11365,10 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       return;
     }
 
+    bool? connectivityExpanded;
+    CoverageRefreshContext? evaluated;
+    CoverageGraph? evaluatedGraph;
+    Future<CoverageJson?>? evaluation;
     showModalBottomSheet<String>(
       context: context,
       useSafeArea: true,
@@ -11318,6 +11546,38 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                             ),
                             color: statusColor,
                           ),
+                          if (ServerConfig.dynamicCoverage &&
+                              isRepeaterKey(repeaterIdentity))
+                            ValueListenableBuilder(
+                              valueListenable: _coverageView,
+                              builder: (_, current, child) {
+                                if (current == null) return const SizedBox.shrink();
+                                if (current.view != evaluated ||
+                                    current.graph != evaluatedGraph) {
+                                  evaluated = current.view;
+                                  evaluatedGraph = current.graph;
+                                  evaluation = appState.fetchOverlayDetails({
+                                    'request': 'dynamic_repeater',
+                                    'hex_id': repeaterIdentity,
+                                  });
+                                }
+                                return FutureBuilder<CoverageJson?>(
+                                  future: evaluation,
+                                  builder: (_, snap) {
+                                    if (snap.connectionState != ConnectionState.done ||
+                                        !snap.hasData) {
+                                      return const SizedBox.shrink();
+                                    }
+                                    return RepeaterCoveragePanel(
+                                      data: snap.data!,
+                                      contactPreset: contactPreset,
+                                      expanded: connectivityExpanded,
+                                      onExpanded: (open) => connectivityExpanded = open,
+                                    );
+                                  },
+                                );
+                              },
+                            ),
                           // Location
                           _repRow(
                             context,

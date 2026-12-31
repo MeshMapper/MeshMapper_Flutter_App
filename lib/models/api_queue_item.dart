@@ -1,5 +1,6 @@
 import 'package:hive/hive.dart';
 
+import '../services/server_config.dart';
 import '../utils/reporting_watts.dart';
 import '../utils/public_key.dart';
 
@@ -533,6 +534,15 @@ class ApiQueueItem extends HiveObject {
 
       // Format: "repeaterId:nodeType:localSnr:localRssi:remoteSnr:pubkeyFull"
       final parts = heardRepeats.split(':');
+      // Some old queue rows lack one direction. A measured 0 dB is valid.
+      double? reading(int index) {
+        final value = index < parts.length ? double.tryParse(parts[index]) : null;
+        if (!ServerConfig.dynamicCoverage) return value ?? 0.0;
+        return value != null && value.isFinite ? value : null;
+      }
+
+      final local = reading(2);
+      final remote = reading(4);
       return {
         'type': type,
         'lat': latitude,
@@ -540,9 +550,9 @@ class ApiQueueItem extends HiveObject {
         'noisefloor': noiseFloor,
         'repeater_id': parts.isNotEmpty ? parts[0] : '',
         'node_type': parts.length > 1 ? parts[1] : '',
-        'local_snr': parts.length > 2 ? double.tryParse(parts[2]) ?? 0.0 : 0.0,
+        if (local != null) 'local_snr': local,
         'local_rssi': parts.length > 3 ? int.tryParse(parts[3]) ?? 0 : 0,
-        'remote_snr': parts.length > 4 ? double.tryParse(parts[4]) ?? 0.0 : 0.0,
+        if (remote != null) 'remote_snr': remote,
         'public_key': parts.length > 5 ? parts[5] : '',
         'timestamp': timestamp.millisecondsSinceEpoch ~/
             1000, // Unix timestamp in seconds

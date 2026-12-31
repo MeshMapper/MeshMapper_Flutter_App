@@ -34,6 +34,23 @@ void main() {
 
   setUp(() => seen = null);
 
+  test('graph revision follows the Alpha overlay only, never Auto Skip', () async {
+    final client = api(answer: filter);
+    client.overlayGraph = (host: 'YOW', revision: 'r2', asOf: 1200, previous: false);
+    for (final zone in ['yow', 'yyz']) {
+      await client.freshenVectorTile(zone: zone, z: 14, x: 1, y: 2);
+      final q = seen!.url.queryParameters;
+      final enabled = ServerConfig.dynamicCoverage && zone == 'yow';
+      expect(q['dc'], enabled ? '1' : null);
+      expect(q['dcr'], enabled ? 'r2' : null);
+      expect(q['f_bw'], '62.5');
+    }
+    await client.fetchRecentCoverageTile(zone: 'yow', x: 1, y: 2, gsize: 300, days: 14);
+    expect(seen!.url.queryParameters.keys, isNot(contains('dc')));
+    expect(seen!.url.queryParameters.keys, isNot(contains('dcr')));
+    client.dispose();
+  });
+
   group('overlay fresh refetch', () {
     test('recent overlay refresh includes every status within the window',
         () async {

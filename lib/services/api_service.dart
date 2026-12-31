@@ -16,6 +16,7 @@ import '../models/flood_scope.dart';
 import '../models/device_catalog.dart';
 import '../models/repeater.dart';
 import '../utils/debug_logger_io.dart';
+import '../utils/dynamic_coverage.dart';
 import '../utils/mvt_cells.dart';
 import 'app_auth/enrollment_client.dart';
 import 'app_auth/drive_deadline.dart';
@@ -2916,7 +2917,8 @@ class ApiService {
     final filter = '${_radioFilterSuffix()}'
         '${recentDays == null ? '' : '&f_days=$recentDays'}';
     final url = Uri.parse('${ServerConfig.regionUrl(zone)}/vector_tile.php'
-        '?z=$z&x=$x&y=$y&gsize=$gsize&cf=$kCoverageTileFormat&fresh=1$filter');
+        '?z=$z&x=$x&y=$y&gsize=$gsize&cf=$kCoverageTileFormat&fresh=1$filter'
+        '${ServerConfig.dynamicCoverage ? coverageGraphSuffix(overlayGraph, zone) : ''}');
     final verdictOnly = z >= 11 && z <= 13;
     final sw = Stopwatch()..start();
     // No GET line here: the response and failure lines below both name the
@@ -3388,6 +3390,26 @@ class ApiService {
             rawQuery: rawQuery))
         .timeout(const Duration(seconds: 15));
     return reply.toHttp();
+  }
+
+  // Only overlay and post-upload patch URLs opt in. Auto Skip reads raw tiles.
+  CoverageGraph? overlayGraph;
+
+  Future<CoverageJson?> readDynamicCoverage(
+      String zone, CoverageJson fields) async {
+    if (!ServerConfig.dynamicCoverage || installation == null) return null;
+    try {
+      final reply = await _regionalRead(zone.toLowerCase(), '/app_coverage.php',
+          fields: {...fields, ..._radioFilterParams()});
+      if (reply.statusCode != 200) return null;
+      final payload = json.decode(utf8.decode(reply.bodyBytes));
+      if (payload is CoverageJson && coverageGraph(zone, payload) != null) {
+        return payload;
+      }
+    } catch (_) {
+      // Keep legacy tiles and raw stats available on older or offline servers.
+    }
+    return null;
   }
 
   /// Shared POST to `app_coverage.php` on the zone's own host. A browser

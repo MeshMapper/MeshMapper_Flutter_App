@@ -44,6 +44,8 @@ class ServerConfig {
       defaultValue: kReleaseMode && !kIsWeb ? 'prod' : 'dev');
   static const buildTargetMarker = 'MM-BUILD-TARGET:$buildType';
   static const bool isAlpha = buildType == 'alpha';
+  static const bool dynamicCoverage =
+      isAlpha && bool.fromEnvironment('DYNAMIC_COVERAGE');
   static const bool serverLocked = buildType != 'dev';
   static const _initial =
       isAlpha ? ServerEnvironment.dev : ServerEnvironment.live;

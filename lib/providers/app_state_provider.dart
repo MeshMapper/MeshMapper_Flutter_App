@@ -47,6 +47,7 @@ import '../services/app_auth/signed_transport.dart';
 import '../services/airborne_release.dart';
 import '../services/api_queue_service.dart';
 import '../utils/debouncer.dart';
+import '../utils/dynamic_coverage.dart';
 import '../utils/mvt_cells.dart';
 import '../utils/connection_messages.dart';
 import '../utils/store_links.dart';
@@ -2682,6 +2683,41 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// `repeaters` wraps in `List.unmodifiable`, which allocates a copy, and the
   /// ping controls read this on every notify (Critical Rule 9 territory).
   int get repeaterCount => _repeaters.length;
+
+  CoverageGraph? get overlayGraph {
+    if (!ServerConfig.dynamicCoverage) return null;
+    final graph = _apiService.overlayGraph;
+    return graph?.host == coverageHostCode ? graph : null;
+  }
+
+  /// Invalidate in-flight patch reads before switching tile generations.
+  void setOverlayGraph(CoverageGraph? graph) {
+    if (!ServerConfig.dynamicCoverage || graph == _apiService.overlayGraph) return;
+    _tileRefresh.cancel();
+    clearCoveragePatch();
+    _apiService.overlayGraph = graph;
+  }
+
+  Future<CoverageGraph?> fetchOverlayGraph(String host) async {
+    final payload = await _apiService.readDynamicCoverage(
+        host, {'request': 'dynamic_status'});
+    return coverageGraph(host, payload);
+  }
+
+  Future<CoverageJson?> fetchOverlayDetails(CoverageJson fields) async {
+    final graph = overlayGraph;
+    final view = coverageOverlayContext;
+    if (view == null || graph == null) return null;
+    final data = await _apiService.readDynamicCoverage(view.host, {
+      ...fields,
+      if (view.recentDays != null) 'f_days': view.recentDays,
+    });
+    if (view != coverageOverlayContext || graph != overlayGraph ||
+        graph != coverageGraph(view.host, data)) {
+      return null;
+    }
+    return data;
+  }
 
   /// Lazy tap-to-inspect: fetch raw coverage points for a clicked map cell from
   /// the coverage host's app endpoint (the region's, or the group's when the

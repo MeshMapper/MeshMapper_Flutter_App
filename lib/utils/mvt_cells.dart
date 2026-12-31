@@ -40,7 +40,8 @@ class CoverageCell {
   final int j;
   final int st;
   final int? k;
-  const CoverageCell(this.id, this.i, this.j, this.st, [this.k]);
+  final bool dc;
+  const CoverageCell(this.id, this.i, this.j, this.st, [this.k, this.dc = false]);
 
   /// True when this feature is a zoomed-out block rather than a grid cell.
   bool get isBlock => k != null;
@@ -184,6 +185,7 @@ List<CoverageCell> _decodeLayer(_Reader layer) {
       }
     }
     int? i, j, st, k;
+    var dc = false;
     for (var t = 0; t + 1 < tags.length; t += 2) {
       final key = tags[t] < keys.length ? keys[tags[t]] : '';
       final value = tags[t + 1] < values.length ? values[tags[t + 1]] : 0;
@@ -191,12 +193,13 @@ List<CoverageCell> _decodeLayer(_Reader layer) {
       if (key == 'j') j = value;
       if (key == 'st') st = value;
       if (key == 'k') k = value;
+      if (key == 'dc') dc = value == 1;
     }
     // A block size that is not a positive int cannot be drawn or keyed, so
     // the feature is dropped like any other unreadable one.
     if (k != null && k < 1) continue;
     if (i != null && j != null && st != null) {
-      cells.add(CoverageCell(id, i, j, st, k));
+      cells.add(CoverageCell(id, i, j, st, k, dc));
     }
   }
   return cells;

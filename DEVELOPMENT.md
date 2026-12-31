@@ -2972,14 +2972,24 @@ vector-only — every region server must serve `vector_tile.php` (the legacy ras
 - **Styling is client-side**: each cell carries an integer status category `st`; colours
   come from `match` expressions built by `lib/utils/coverage_tile_palette.dart` (kept in
   sync with the server's `dev/cvd_palettes.php`, including all colour-vision palettes).
+- **Dynamic Coverage** requires both `MESH_MAPPER_BUILD=alpha` and
+  `DYNAMIC_COVERAGE=true`. The signed regional `app_coverage.php` read grant carries
+  `dynamic_status`, `dynamic_square` and `dynamic_repeater`. While the overlay is active,
+  it checks status at startup, on host change, on resume and every five minutes in the
+  foreground. A new hourly revision invalidates both the overlay and post-upload patches.
+  Their URLs include `dc=1&dcr=<revision>`. Server-disabled or unavailable status restores
+  legacy styling. With the capability enabled, raw `st=2` and `st=5` show Direct contact
+  unless the server sends `dc=1` for Connected. An unavailable graph leaves those cells
+  direct. The signed details supply explanations and per-preset measurements. The phone
+  never infers connectivity locally. Auto Skip, recorded results and points use raw data.
 - **Tile format 2 (`cf=2`)**: every tile request (overlay, fresh refetch, Smart Pinging)
   sends `cf=2` (`kCoverageTileFormat` in `lib/utils/mvt_cells.dart`), a promise that the app
   handles a feature carrying `k` at any zoom. Such a feature is a BLOCK of k by k 300 m cells,
   whatever gsize was asked for: its rectangle is the 300 m steps times k, and its i/j are block
   indices (`CoverageCell.bounds`, never the raw grid steps). The server serves blocks at z2 to
   z6 to every client and, to a `cf=2` client, at z7 to z9 too (Detailed's 100 m cells start at
-  z10). The app never assumes the zoom-to-k table; it reads `k` off each feature. The fill
-  paints from `st` alone, so blocks colour like cells. The session patch filter is
+  z10). The app never assumes the zoom-to-k table; it reads `k` off each feature. Blocks
+  and cells use the same fill expression. The session patch filter is
   `coveragePatchBaseFilter`, "show if it has `k` OR its `i_j` is not patched", so a block whose
   index happens to equal a patched cell's is never hidden. The patch extraction and Smart
   Pinging skip blocks (their i/j are not cells of the fine grid; Smart Pinging fails open).

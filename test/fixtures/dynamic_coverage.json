@@ -1,0 +1,61 @@
+{
+    "status": {
+        "enabled": true,
+        "graph_as_of": 1798729199,
+        "graph_previous": false,
+        "revision": "21d0cee84ba93f3c4548253ce9a43234"
+    },
+    "square": {
+        "enabled": true,
+        "graph_as_of": 1798729199,
+        "graph_previous": false,
+        "revision": "21d0cee84ba93f3c4548253ce9a43234",
+        "square": {
+            "st": 2,
+            "sm": 2,
+            "dc": true,
+            "source": "discovery",
+            "reason": "connected",
+            "connected_repeaters": 1,
+            "explanation": "Connected through a mesh of 5+ repeaters.",
+            "contact_at": 1798644755,
+            "witness_at": 1798729109,
+            "revision": "03d34f405671191e8c6197bba9805449",
+            "graph_as_of": 1798729199,
+            "graph_previous": false,
+            "responders": [
+                {
+                    "id": "5FECEB66FFC86F38D952786C6D696C79C2DBC239DD4E91B46729D73A27FB57E9",
+                    "connected": true,
+                    "presets": [
+                        {
+                            "preset": "910.525,62.5,7",
+                            "connected": true,
+                            "rx_snr": null,
+                            "tx_snr": null,
+                            "count": 0,
+                            "last_heard": 1798644755
+                        }
+                    ],
+                    "name": "Test 5FECEB"
+                }
+            ],
+            "total_repeaters": 1
+        }
+    },
+    "repeater": {
+        "enabled": true,
+        "graph_as_of": 1798729199,
+        "graph_previous": false,
+        "revision": "21d0cee84ba93f3c4548253ce9a43234",
+        "presets": [
+            {
+                "preset": "910.525,62.5,7",
+                "connected": true,
+                "members": 5,
+                "spaced": true,
+                "witness_at": 1798729109
+            }
+        ]
+    }
+}

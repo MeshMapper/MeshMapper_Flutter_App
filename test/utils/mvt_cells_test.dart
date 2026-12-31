@@ -47,6 +47,17 @@ void main() {
     expect(decodeCoverageCells(base64Decode('aGVsbG8gd29ybGQ=')), isEmpty);
   });
 
+  test('optional dc survives fine and coarse patches without rewriting st', () {
+    for (final k in [null, 4]) {
+      for (final flag in [null, 0, 1]) {
+        final cells = decodeCoverageCells(_tile([(7, -2, 5, k)], dc: flag));
+        expect(cells.single.dc, flag == 1);
+        expect(cells.single.st, 5);
+        expect(cells.single.k, k);
+      }
+    }
+  });
+
   group('coverage format 2 blocks', () {
     // Real sea.meshmapper.net tiles captured 2026-10-11 (server v1.5.130),
     // each trimmed to its first 300 features with every byte of those kept.
@@ -180,11 +191,11 @@ void _bytesField(List<int> b, int field, List<int> payload) {
 }
 
 /// Single-layer MVT with features `(i, j, st, k)`; `k` null leaves it out.
-Uint8List _tile(List<(int, int, int, int?)> features) {
+Uint8List _tile(List<(int, int, int, int?)> features, {int? dc}) {
   int zigzag(int n) => n >= 0 ? n * 2 : -n * 2 - 1;
   final layer = <int>[];
   _bytesField(layer, 1, 'coverage'.codeUnits);
-  for (final key in ['i', 'j', 'st', 'k']) {
+  for (final key in ['i', 'j', 'st', 'k', if (dc != null) 'dc']) {
     _bytesField(layer, 3, key.codeUnits);
   }
   final valueIndex = <int, int>{};
@@ -200,6 +211,7 @@ Uint8List _tile(List<(int, int, int, int?)> features) {
   for (final f in features) {
     final tags = <int>[0, valueOf(f.$1), 1, valueOf(f.$2), 2, valueOf(f.$3)];
     if (f.$4 != null) tags.addAll([3, valueOf(f.$4!)]);
+    if (dc != null) tags.addAll([4, valueOf(dc)]);
     final feat = <int>[];
     _varint(feat, 1 * 8);
     _varint(feat, id++);

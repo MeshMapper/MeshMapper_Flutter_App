@@ -1138,6 +1138,8 @@ void main() {
   test('repeater lists and coverage use a read grant and no key', () async {
     const region = 'https://yow.dev.meshmapper.net';
     final requests = <http.Request>[];
+    final coverage = jsonDecode(
+        File('test/fixtures/dynamic_coverage.json').readAsStringSync());
     Future<http.Response> serve(http.Request request) async {
       requests.add(request);
       if (request.url.toString() == '$main/app-auth/read') {
@@ -1151,6 +1153,17 @@ void main() {
             200);
       }
       expect(peer.check(request, origin: region), isNull);
+      if (request.method == 'POST') {
+        final fields = jsonDecode(request.body);
+        final operation = fields['request'] as String;
+        if (operation.startsWith('dynamic_')) {
+          expect(fields['f_freq'], '910.525');
+          expect(fields['f_bw'], '62.5');
+          expect(fields['f_sf'], '7');
+          return http.Response(
+              jsonEncode(coverage[operation.substring(8)]), 200);
+        }
+      }
       return http.Response('[]', 200);
     }
 
@@ -1176,6 +1189,18 @@ void main() {
       'POST /app_coverage.php',
       'POST /app_coverage.php'
     ]);
+    api.radioFilterGetter = () =>
+        {'f_freq': '910.525', 'f_bw': '62.5', 'f_sf': '7'};
+    for (final operation in ['status', 'square', 'repeater']) {
+      final result = await api.readDynamicCoverage('YOW', {
+        'request': 'dynamic_$operation',
+        if (operation == 'square') ...{'i': 50000, 'j': -59021, 'gsize': 100},
+        if (operation == 'repeater')
+          'hex_id': coverage['square']['square']['responders'][0]['id'],
+      });
+      expect(result, ServerConfig.dynamicCoverage ? coverage[operation] : null);
+    }
+    expect(requests.length, ServerConfig.dynamicCoverage ? 7 : 4);
     for (final request in requests) {
       expect(request.body, isNot(contains('"key"')));
       expect(request.headers.keys.map((name) => name.toLowerCase()),
