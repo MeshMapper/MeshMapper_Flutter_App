@@ -35,7 +35,7 @@ String _recordedAt(BuildContext context, NoiseFloorSession session) {
 
 String _driveStats(NoiseFloorSession session) {
   final samples = session.samples.length;
-  final events = session.markers.length;
+  final events = session.markers.length + session.scopeRecords.length;
   return [
     if (session.mode == 'passive') 'Discovery',
     session.durationDisplay,
@@ -183,7 +183,10 @@ class GraphScreen extends StatelessWidget {
               session: session,
               isActive: false,
               onViewGraph: () => _openFullScreenGraph(context, session),
-              onViewMap: _sessionHasGpsMarkers(session)
+              onViewMap: _sessionHasGpsMarkers(session) ||
+                      (ServerConfig.isAlpha &&
+                          session.scopeRecords.isNotEmpty &&
+                          appState.preferences.showScopeDiscoveryMarkers)
                   ? () => appState.viewHistorySessionOnMap(session)
                   : null,
             )),

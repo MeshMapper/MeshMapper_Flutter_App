@@ -772,9 +772,14 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (_isDisposed) return;
     if (_scopeMarkers.length >= _maxLogEntries) _scopeMarkers.removeAt(0);
     _scopeMarkers.add(marker);
+    // Keep the request with the drive that sent it, even if live pins are
+    // cleared while waiting. An interrupted request is never a timeout.
+    final drive = _currentNoiseFloorSession;
     void finish() {
       marker.removeListener(finish);
-      if (_isDisposed || !_scopeMarkers.contains(marker)) return;
+      if (_isDisposed) return;
+      drive?.recordScope(marker);
+      if (!_scopeMarkers.contains(marker)) return;
       if (!marker.visible) _scopeMarkers.remove(marker);
       _scopeMarkerRevision++;
       _notifyMapNow();
@@ -1699,6 +1704,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   // History session map view
   List<PingEventMarker>? _historySessionMarkers;
+  List<ScopeMarker> _historyScopeMarkers = const [];
   bool _viewingHistorySession = false;
 
   // Flag to track if preferences have been loaded from storage
@@ -2738,6 +2744,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   // History session map view getters
   List<PingEventMarker>? get historySessionMarkers => _historySessionMarkers;
   bool get viewingHistorySession => _viewingHistorySession;
+  List<ScopeMarker> get historyScopeMarkers =>
+      _preferences.showScopeDiscoveryMarkers ? _historyScopeMarkers : const [];
 
   // Audio service getters
   bool get isSoundEnabled => _audioService.isEnabled;
@@ -17424,22 +17432,30 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     final markers = session.markers
         .where((m) => m.latitude != null && m.longitude != null)
         .toList();
-    if (markers.isEmpty) return;
+    final scopes = ServerConfig.isAlpha
+        ? session.scopeRecords.map(ScopeMarker.fromHistory).toList()
+        : const <ScopeMarker>[];
+    if (markers.isEmpty &&
+        (scopes.isEmpty || !_preferences.showScopeDiscoveryMarkers)) {
+      return;
+    }
 
+    _historyScopeMarkers = scopes;
     _historySessionMarkers = markers;
     _viewingHistorySession = true;
     _requestMapTabSwitch = true;
     debugLog('[GRAPH] Viewing session on map: ${markers.length} markers');
-    notifyListeners();
+    _notifyMapNow();
   }
 
   /// Dismiss the history session map view
   void clearHistorySession() {
     if (!_viewingHistorySession) return;
     _historySessionMarkers = null;
+    _historyScopeMarkers = const [];
     _viewingHistorySession = false;
     debugLog('[GRAPH] Cleared history session map view');
-    notifyListeners();
+    _notifyMapNow();
   }
 
   // ============================================

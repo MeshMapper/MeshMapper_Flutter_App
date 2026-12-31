@@ -715,7 +715,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   int _lastNavigationTrigger = 0;
 
   // History session map view tracking
-  bool _wasViewingHistory = false;
+  List<PingEventMarker>? _fittedHistory;
 
   // Ping focus mode — highlight connected repeaters when a marker is tapped
   LatLng? _focusedPingLocation;
@@ -2093,19 +2093,20 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     }
 
     // Handle history session view — fit camera to session bounds on transition
-    if (_isMapReady && appState.viewingHistorySession && !_wasViewingHistory) {
-      _wasViewingHistory = true;
-      final markers = appState.historySessionMarkers;
-      if (markers != null && markers.isNotEmpty) {
-        _autoFollow = false;
-        _alwaysNorth = true;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted || _mapController == null) return;
-          _fitCameraToHistoryMarkers(markers);
-        });
-      }
-    } else if (!appState.viewingHistorySession && _wasViewingHistory) {
-      _wasViewingHistory = false;
+    final history = appState.historySessionMarkers;
+    if (_isMapReady && history != null && history != _fittedHistory) {
+      _fittedHistory = history;
+      _autoFollow = false;
+      _alwaysNorth = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _mapController == null ||
+            history != appState.historySessionMarkers) {
+          return;
+        }
+        _fitCameraToHistoryMarkers(history, appState.historyScopeMarkers);
+      });
+    } else if (history == null && _fittedHistory != null) {
+      _fittedHistory = null;
       // The camera is left at the session fit: not a zoom to remember.
       _transientZoomHeld = _mapController?.cameraPosition?.zoom;
     }
@@ -2298,7 +2299,8 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
 
   /// Pill shown at the bottom of the map when viewing a history session
   Widget _buildHistoryBanner(AppStateProvider appState) {
-    final count = appState.historySessionMarkers?.length ?? 0;
+    final count = (appState.historySessionMarkers?.length ?? 0) +
+        appState.historyScopeMarkers.length;
     return GestureDetector(
       onTap: () => appState.clearHistorySession(),
       child: Container(
@@ -2734,11 +2736,16 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
         if (entry != null) _showTraceDetails(entry);
         break;
       case 'scope':
+      case 'history_scope':
         if (!ServerConfig.isAlpha ||
+            (kind == 'history_scope') != appState.viewingHistorySession ||
             !appState.preferences.showScopeDiscoveryMarkers) {
           return;
         }
-        final marker = appState.scopeMarkers.where((m) =>
+        final scopes = kind == 'history_scope'
+            ? appState.historyScopeMarkers
+            : appState.scopeMarkers;
+        final marker = scopes.where((m) =>
             m.visible && m.sentAt.microsecondsSinceEpoch == id).firstOrNull;
         if (marker != null) _minimizeScope(marker);
         break;
@@ -5785,27 +5792,31 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
           idForMetadata: entry.timestamp.millisecondsSinceEpoch,
         );
       }
+    }
 
-      if (ServerConfig.isAlpha && appState.preferences.showScopeDiscoveryMarkers) {
-        for (final marker in appState.scopeMarkers) {
-          if (!marker.visible) continue;
-          final id = marker.sentAt.microsecondsSinceEpoch;
-          final key = 'scope_$id';
-          await syncOne(
-            type: 'scope',
-            keyOverride: key,
-            lat: marker.latitude,
-            lon: marker.longitude,
-            ts: marker.sentAt,
-            success: !marker.timedOut,
-            pending: marker.pending,
-            idForMetadata: id,
-          );
-          final symbol = _coverageSymbols[key];
-          if (mounted && marker.pending && wantedKeys.contains(key) &&
-              symbol != null && !MediaQuery.disableAnimationsOf(context)) {
-            _pulseScopeMarker(marker, key, symbol);
-          }
+    if (ServerConfig.isAlpha && appState.preferences.showScopeDiscoveryMarkers) {
+      final history = appState.viewingHistorySession;
+      final type = history ? 'history_scope' : 'scope';
+      final scopes = history ? appState.historyScopeMarkers : appState.scopeMarkers;
+      for (final marker in scopes) {
+        if (!marker.visible) continue;
+        final id = marker.sentAt.microsecondsSinceEpoch;
+        final key = '${type}_$id';
+        await syncOne(
+          type: type,
+          iconImageOverride: _MapImages.coverage('scope', !marker.timedOut),
+          keyOverride: key,
+          lat: marker.latitude,
+          lon: marker.longitude,
+          ts: marker.sentAt,
+          success: !marker.timedOut,
+          pending: marker.pending,
+          idForMetadata: id,
+        );
+        final symbol = _coverageSymbols[key];
+        if (mounted && marker.pending && wantedKeys.contains(key) &&
+            symbol != null && !MediaQuery.disableAnimationsOf(context)) {
+          _pulseScopeMarker(marker, key, symbol);
         }
       }
     }
@@ -6986,32 +6997,36 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   }
 
   /// Fit camera to show all history session markers
-  void _fitCameraToHistoryMarkers(List<PingEventMarker> markers) {
-    final pts = markers
-        .where((m) =>
-            m.latitude != null &&
-            m.longitude != null &&
+  void _fitCameraToHistoryMarkers(
+      List<PingEventMarker> markers, List<ScopeMarker> scopes) {
+    final pts = <LatLng>[
+      for (final m in markers)
+        if (m.latitude != null && m.longitude != null &&
             isValidLatLng(m.latitude!, m.longitude!))
-        .toList();
+          LatLng(m.latitude!, m.longitude!),
+      for (final m in scopes)
+        if (isValidLatLng(m.latitude, m.longitude))
+          LatLng(m.latitude, m.longitude),
+    ];
     if (pts.isEmpty) return;
 
     if (pts.length == 1) {
       _animateToPositionWithZoom(
-        LatLng(pts.first.latitude!, pts.first.longitude!),
+        pts.first,
         16.0 - _zoomEpsilon,
       );
       return;
     }
 
-    double minLat = pts.first.latitude!;
-    double maxLat = pts.first.latitude!;
-    double minLon = pts.first.longitude!;
-    double maxLon = pts.first.longitude!;
+    double minLat = pts.first.latitude;
+    double maxLat = pts.first.latitude;
+    double minLon = pts.first.longitude;
+    double maxLon = pts.first.longitude;
     for (final p in pts) {
-      if (p.latitude! < minLat) minLat = p.latitude!;
-      if (p.latitude! > maxLat) maxLat = p.latitude!;
-      if (p.longitude! < minLon) minLon = p.longitude!;
-      if (p.longitude! > maxLon) maxLon = p.longitude!;
+      if (p.latitude < minLat) minLat = p.latitude;
+      if (p.latitude > maxLat) maxLat = p.latitude;
+      if (p.longitude < minLon) minLon = p.longitude;
+      if (p.longitude > maxLon) maxLon = p.longitude;
     }
 
     _animateFitBounds(

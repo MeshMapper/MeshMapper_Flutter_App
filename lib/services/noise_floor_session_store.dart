@@ -28,6 +28,10 @@ DateTime interruptedNoiseFloorSessionEnd(NoiseFloorSession session) {
   for (final marker in session.markers) {
     if (marker.timestamp.isAfter(end)) end = marker.timestamp;
   }
+  for (final row in session.scopeRecords) {
+    final resolved = DateTime.fromMicrosecondsSinceEpoch(row['resolved'] as int);
+    if (resolved.isAfter(end)) end = resolved;
+  }
   return end;
 }
 
@@ -91,14 +95,14 @@ class NoiseFloorCheckpoint {
   Future<bool> write(
       Box<NoiseFloorSession>? box, NoiseFloorSession session) async {
     if (box == null || !session.isActive) return false;
+    final markers = session.markers.length + session.scopeRecords.length;
     if (_id == session.id &&
         _samples == session.samples.length &&
-        _markers == session.markers.length) {
+        _markers == markers) {
       return false;
     }
     final id = session.id;
     final samples = session.samples.length;
-    final markers = session.markers.length;
     await box.put(id, session);
     // Noted only once written, so a failed write is tried again.
     _id = id;

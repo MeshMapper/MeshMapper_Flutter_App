@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
 import 'package:mesh_mapper/models/noise_floor_session.dart';
+import 'package:mesh_mapper/models/scope_log_entry.dart';
+import 'package:mesh_mapper/models/scope_marker.dart';
 import 'package:mesh_mapper/services/noise_floor_session_store.dart';
 
 /// The History tab's recording session lived only in memory until the mode
@@ -58,6 +60,91 @@ void main() {
     await Hive.close();
     return open();
   }
+
+  ScopeMarker request(int seconds) => ScopeMarker(
+      sentAt: t0.add(Duration(seconds: seconds, microseconds: 123)),
+      latitude: 45.1,
+      longitude: -75.2,
+      repeaterId: 'AABBCC',
+      discoveryRssi: -91,
+      discoverySnr: 3.5);
+
+  ScopeLogEntry outcome(ScopeMarker marker, ScopeLogOutcome result) =>
+      ScopeLogEntry(
+        timestamp: marker.sentAt.add(const Duration(seconds: 2)),
+        latitude: 45,
+        longitude: -75,
+        repeaterId: marker.repeaterId,
+        pubkeyHex: 'AB' * 32,
+        outcome: result,
+        scopes: result == ScopeLogOutcome.noResponse ? null : ['yow', 'onqc'],
+      );
+
+  test(
+      'scope-only changes checkpoint independently and reopen on the right drive',
+      () async {
+    var box = await open();
+    final live = session('drive', t0);
+    final checkpoint = NoiseFloorCheckpoint();
+    expect(await checkpoint.write(box, live), isTrue);
+    final reply = request(2);
+    reply.finish(outcome(reply, ScopeLogOutcome.answered),
+        signal: (snr: 8.25, rssi: -82));
+    live.recordScope(reply);
+    expect(await checkpoint.write(box, live), isTrue);
+    final timeout = request(10);
+    timeout.finish(outcome(timeout, ScopeLogOutcome.noResponse));
+    live.recordScope(timeout);
+    expect(await checkpoint.write(box, live), isTrue);
+    expect(await checkpoint.write(box, live), isFalse);
+    box = await killAndRelaunch();
+    final drive = (await loadStoredNoiseFloorSessions(box)).single;
+    expect(drive.markers, isEmpty);
+    final pins = drive.scopeRecords.map(ScopeMarker.fromHistory).toList();
+    expect(pins, hasLength(2));
+    expect(pins.first.pending, isFalse);
+    expect(pins.first.sentAt, reply.sentAt);
+    expect(pins.first.latitude, 45.1);
+    expect(pins.first.longitude, -75.2);
+    expect(pins.first.result!.latitude, 45);
+    expect(pins.first.result!.scopes, ['yow', 'onqc']);
+    expect(pins.first.result!.pubkeyHex, reply.result!.pubkeyHex);
+    expect(pins.first.replySignal, reply.replySignal);
+    expect(pins.last.timedOut, isTrue);
+    expect(pins.last.replySignal, isNull);
+    expect(pins.last.discoverySnr, 3.5);
+    expect(pins.last.discoveryRssi, -91);
+    expect(drive.endTime, timeout.result!.timestamp);
+  });
+
+  test('only finalized map results belong to the drive that sent them',
+      () async {
+    var box = await open();
+    final live = session('a', t0);
+    final pending = request(1);
+    live.recordScope(pending);
+    pending.finish(null);
+    live.recordScope(pending);
+    final error = request(3);
+    error.finish(outcome(error, ScopeLogOutcome.radioError));
+    live.recordScope(error);
+    final withheld = request(6);
+    withheld.finish(outcome(withheld, ScopeLogOutcome.withheldHourlyCap));
+    live.recordScope(withheld);
+    live.endTime = t0.add(const Duration(seconds: 10));
+    final late = request(9);
+    late.finish(outcome(late, ScopeLogOutcome.noResponse));
+    live.recordScope(late);
+    await saveEndedNoiseFloorSession(box, [], live);
+    await saveEndedNoiseFloorSession(
+        box, [], session('b', live.endTime!, end: live.endTime));
+    box = await killAndRelaunch();
+    expect(box.get('b')!.scopeRecords, isEmpty);
+    final pin = ScopeMarker.fromHistory(box.get('a')!.scopeRecords.single);
+    expect(pin.result!.outcome, ScopeLogOutcome.withheldHourlyCap);
+    expect(pin.result!.scopes, ['yow', 'onqc']);
+    expect(pin.replySignal, isNull);
+  });
 
   group('checkpoint, kill, relaunch', () {
     test('the session comes back closed at its last sample', () async {

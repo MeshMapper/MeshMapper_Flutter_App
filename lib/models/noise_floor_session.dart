@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:hive/hive.dart';
 import '../utils/ping_colors.dart';
+import 'scope_marker.dart';
 
 part 'noise_floor_session.g.dart';
 
@@ -160,6 +161,16 @@ class NoiseFloorSession extends HiveObject {
   @HiveField(5)
   final List<PingEventMarker> markers;
 
+  // Keep scope lookups separate from pings and chart statistics. Primitive
+  // fields let earlier app versions skip these records without a new adapter.
+  @HiveField(6, defaultValue: [])
+  final List<Map<String, dynamic>> scopeRecords;
+
+  void recordScope(ScopeMarker request) {
+    if (!isActive || request.pending || !request.visible) return;
+    scopeRecords.add(request.toHistory());
+  }
+
   NoiseFloorSession({
     required this.id,
     required this.startTime,
@@ -167,8 +178,10 @@ class NoiseFloorSession extends HiveObject {
     required this.mode,
     List<NoiseFloorSample>? samples,
     List<PingEventMarker>? markers,
+    List<Map<String, dynamic>> scopeRecords = const [],
   })  : samples = samples ?? [],
-        markers = markers ?? [];
+        markers = markers ?? [],
+        scopeRecords = List.of(scopeRecords);
 
   /// Duration of the session
   Duration get duration => (endTime ?? DateTime.now()).difference(startTime);

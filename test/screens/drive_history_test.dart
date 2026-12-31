@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/models/noise_floor_session.dart';
+import 'package:mesh_mapper/models/scope_log_entry.dart';
+import 'package:mesh_mapper/models/scope_marker.dart';
+import 'package:mesh_mapper/models/user_preferences.dart';
 import 'package:mesh_mapper/providers/app_state_provider.dart';
 import 'package:mesh_mapper/screens/graph_screen.dart';
 import 'package:mesh_mapper/services/server_config.dart';
@@ -13,6 +16,16 @@ class _History extends ChangeNotifier implements AppStateProvider {
   final List<NoiseFloorSession> storedNoiseFloorSessions;
   @override
   NoiseFloorSession? get currentNoiseFloorSession => null;
+  @override
+  UserPreferences preferences = const UserPreferences();
+  void hideScopes() {
+    preferences = const UserPreferences(showScopeDiscoveryMarkers: false);
+    notifyListeners();
+  }
+
+  NoiseFloorSession? opened;
+  @override
+  void viewHistorySessionOnMap(NoiseFloorSession session) => opened = session;
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -30,6 +43,41 @@ void main() {
       child: const MaterialApp(home: GraphScreen()),
     ));
   }
+
+  testWidgets('scope-only drive opens the map only when pins are visible',
+      (tester) async {
+    final now = DateTime(2026, 12, 30);
+    final drive = NoiseFloorSession(id: 'a', startTime: now, mode: 'passive');
+    final pin = ScopeMarker(
+        sentAt: now,
+        latitude: 45,
+        longitude: -75,
+        repeaterId: 'ABCD',
+        discoveryRssi: -85,
+        discoverySnr: 3.0);
+    pin.finish(ScopeLogEntry(
+        timestamp: now,
+        latitude: 45,
+        longitude: -75,
+        repeaterId: 'ABCD',
+        pubkeyHex: 'ABCD' * 16,
+        outcome: ScopeLogOutcome.noResponse));
+    drive.recordScope(pin);
+    drive.endTime = now.add(const Duration(seconds: 30));
+    await showHistory(tester, [drive]);
+    final app = tester
+        .element(find.byType(GraphScreen))
+        .read<AppStateProvider>() as _History;
+    await tester.tap(find.text('View on Map'));
+    expect(app.opened, alpha ? same(drive) : isNull);
+    if (!alpha) return;
+    expect(find.textContaining('1 event'), findsOneWidget);
+    app.opened = null;
+    app.hideScopes();
+    await tester.pump();
+    await tester.tap(find.text('View on Map'));
+    expect(app.opened, isNull);
+  });
 
   testWidgets('empty History points to the available drive controls',
       (tester) async {
