@@ -11,6 +11,7 @@ import '../../utils/debug_logger_io.dart';
 import '../../utils/public_key.dart';
 import '../meshcore/connection.dart';
 import '../meshcore/scope_lease.dart';
+import '../meshcore/scope_reply_signal.dart';
 import '../server_config.dart';
 import 'scope_discovery_rules.dart';
 import 'scope_regions_codec.dart';
@@ -453,7 +454,7 @@ class ScopeRunner {
     switch (outcome) {
       case ScopeAnswered(:final body, :final receivedAt):
         if (_cancel.isCancelled) return false;
-        _handleAnswer(c, key, body, receivedAt);
+        _handleAnswer(c, key, body, receivedAt, outcome.signal);
         return !_cancel.isCancelled;
       case ScopeNoAnswer():
         if (_cancel.isCancelled) return false;
@@ -489,7 +490,8 @@ class ScopeRunner {
   }
 
   void _handleAnswer(
-      ScopeCandidate c, String key, Uint8List body, DateTime receivedAt) {
+      ScopeCandidate c, String key, Uint8List body, DateTime receivedAt,
+      ScopeReplySignal? signal) {
     final label = _prefix(key);
     final receivedSec = receivedAt.millisecondsSinceEpoch ~/ 1000;
     final names = parseRegionsReply(body);
@@ -508,11 +510,11 @@ class ScopeRunner {
       debugLog('[SCOPES] $label: answered [${names.join(', ')}], withheld '
           '(hourly cap)');
       _log(c, key, ScopeLogOutcome.withheldHourlyCap,
-          at: receivedAt, scopes: names);
+          at: receivedAt, scopes: names, signal: signal);
       return;
     }
     debugLog('[SCOPES] $label: answered [${names.join(', ')}]');
-    _log(c, key, ScopeLogOutcome.answered, at: receivedAt, scopes: names);
+    _log(c, key, ScopeLogOutcome.answered, at: receivedAt, scopes: names, signal: signal);
     final answer = ScopeAnswer(
         keyHex: key,
         scopes: List.unmodifiable(names),
@@ -635,14 +637,14 @@ class ScopeRunner {
     }
   }
 
-  void _finishMarker(ScopeLogEntry? entry) {
+  void _finishMarker(ScopeLogEntry? entry, {ScopeReplySignal? signal}) {
     final marker = _pendingMarker;
     _pendingMarker = null;
-    marker?.finish(entry);
+    marker?.finish(entry, signal: signal);
   }
 
   void _log(ScopeCandidate c, String key, ScopeLogOutcome outcome,
-      {DateTime? at, List<String>? scopes}) {
+      {DateTime? at, List<String>? scopes, ScopeReplySignal? signal}) {
     try {
       final entry = ScopeLogEntry(
           timestamp: at ?? clock.now(),
@@ -652,7 +654,7 @@ class ScopeRunner {
           pubkeyHex: key,
           outcome: outcome,
           scopes: scopes);
-      _finishMarker(entry);
+      _finishMarker(entry, signal: signal);
       _onLogged(entry);
     } catch (e) {
       debugError('[SCOPES] Log entry failed: $e');

@@ -7,6 +7,7 @@ import '../../utils/debug_logger_io.dart';
 import '../scope_discovery/scope_runner.dart' show ScopeLeaseHandle;
 import 'buffer_utils.dart';
 import 'connection.dart' show ContactRecord;
+import 'scope_reply_signal.dart';
 import 'protocol_constants.dart';
 
 /// How long a discovery lease may hold the radio, counted from the grant. Covers
@@ -62,8 +63,10 @@ final class ScopeAnswered extends ScopeRequestOutcome {
   final Uint8List body;
   final DateTime receivedAt;
 
+  final ScopeReplySignal? signal;
+
   const ScopeAnswered(this.body, this.receivedAt,
-      {super.restoreOwed, super.borrowedFrom});
+      {this.signal, super.restoreOwed, super.borrowedFrom});
 }
 
 /// The request went out and no matching answer arrived in time.
@@ -114,7 +117,7 @@ final class ScopeAborted extends ScopeRequestOutcome {
 }
 
 /// The tagged answer push: the body after the tag, and when it arrived.
-typedef ScopeAnswerPush = ({Uint8List body, DateTime receivedAt});
+typedef ScopeAnswerPush = ({Uint8List body, DateTime receivedAt, ScopeReplySignal? signal});
 
 /// The connection-side primitives a [ScopeLease] runs on. Implemented by
 /// `MeshCoreConnection` only; nothing else should call these.
@@ -136,7 +139,7 @@ abstract interface class ScopeLeaseHost {
   Future<ScopeAnswerPush> armScopeAnswer();
 
   /// Installs the tag the answer must carry (called inside the SENT dispatch).
-  void setScopeAnswerTag(Uint8List tag);
+  void setScopeAnswerTag(Uint8List tag, int sender);
 
   /// Drops the answer slot and its tag, so a late answer is ignored.
   void disarmScopeAnswer();
@@ -347,7 +350,7 @@ class ScopeLease implements ScopeLeaseHandle {
       estTimeoutMs = f[6] | (f[7] << 8) | (f[8] << 16) | (f[9] << 24);
       sentAt = clock.now();
       if (!flood) {
-        _host.setScopeAnswerTag(Uint8List.fromList(f.sublist(2, 6)));
+        _host.setScopeAnswerTag(Uint8List.fromList(f.sublist(2, 6)), pubkey.first);
         _tagArmed = true;
       }
     });
@@ -422,7 +425,7 @@ class ScopeLease implements ScopeLeaseHandle {
     switch (result) {
       case ScopeAnswerPush(:final body, :final receivedAt):
         debugLog('[SCOPES] Answer from $label (${body.length} bytes)');
-        return ScopeAnswered(body, receivedAt,
+        return ScopeAnswered(body, receivedAt, signal: result.signal,
             restoreOwed: _owes(borrowed), borrowedFrom: borrowed);
       case _LeaseEnd.cancelled || _LeaseEnd.disconnected:
         debugLog('[SCOPES] Answer wait for $label ended early');

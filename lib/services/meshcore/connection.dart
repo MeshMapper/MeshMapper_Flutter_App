@@ -16,6 +16,8 @@ import 'mapping_datagram.dart';
 import 'packet_parser.dart';
 import 'protocol_constants.dart';
 import 'scope_lease.dart';
+import 'scope_reply_signal.dart';
+import '../server_config.dart';
 
 /// How long a repeater-admin command waits for an in-flight noise floor or
 /// battery poll to settle before it writes anyway.
@@ -738,6 +740,8 @@ class MeshCoreConnection {
   _AdminCommandToken? _scopeListenToken;
   Completer<Uint8List>? _scopeAnswerCompleter;
   DateTime? _binaryResponseReceivedAt;
+  ScopeSignalMatch? _scopeMatch;
+  ScopeReplySignal? _matchedSignal;
 
   // Bumped by every teardown, so an admission in progress can tell.
   int _scopeEpoch = 0;
@@ -1036,6 +1040,7 @@ class MeshCoreConnection {
 
   /// Handle incoming frame from device
   void _onFrameReceived(Uint8List frame) {
+    final signal = _scopeMatch?.observe(frame, clock.now());
     if (frame.isEmpty) return;
 
     // A RESP_SIGNATURE payload is 64 bytes of Ed25519 signature over the
@@ -1273,7 +1278,7 @@ class MeshCoreConnection {
           _onLoginPush(responseCode, reader);
           break;
         case PushCodes.binaryResponse:
-          _onBinaryResponsePush(reader);
+          _onBinaryResponsePush(reader, signal);
           break;
         case PushCodes.pathUpdated:
           if (reader.remainingBytesCount >= 32 &&
@@ -1785,14 +1790,17 @@ class MeshCoreConnection {
 
   Future<ScopeAnswerPush> _armScopeAnswer() {
     final completer = Completer<Uint8List>();
+    _scopeMatch = null;
+    _matchedSignal = null;
     _scopeAnswerCompleter = completer;
     _binaryResponseCompleter = completer;
     _binaryResponseTag = null;
     return completer.future.then((body) =>
-        (body: body, receivedAt: _binaryResponseReceivedAt ?? clock.now()));
+        (body: body, receivedAt: _binaryResponseReceivedAt ?? clock.now(), signal: _matchedSignal));
   }
 
   void _disarmScopeAnswer() {
+    _scopeMatch = null;
     final completer = _scopeAnswerCompleter;
     if (completer == null) return;
     _scopeAnswerCompleter = null;
@@ -2160,7 +2168,7 @@ class MeshCoreConnection {
   }
 
   /// [0x8C][reserved:1][tag:4][data]. Only the pending tag completes.
-  void _onBinaryResponsePush(BufferReader reader) {
+  void _onBinaryResponsePush(BufferReader reader, ScopeReplySignal? signal) {
     final completer = _binaryResponseCompleter;
     final wanted = _binaryResponseTag;
     if (completer == null || wanted == null) {
@@ -2180,6 +2188,10 @@ class MeshCoreConnection {
     _binaryResponseCompleter = null;
     _binaryResponseTag = null;
     _binaryResponseReceivedAt = clock.now();
+    if (identical(completer, _scopeAnswerCompleter)) {
+      _matchedSignal = signal;
+      _scopeMatch = null;
+    }
     final data = reader.readRemainingBytes();
     debugLog('[CONN] BINARY_RESPONSE ${data.length} bytes');
     completer.complete(data);
@@ -3937,8 +3949,13 @@ class _ScopeLeaseHostAdapter implements ScopeLeaseHost {
   Future<ScopeAnswerPush> armScopeAnswer() => _c._armScopeAnswer();
 
   @override
-  void setScopeAnswerTag(Uint8List tag) {
-    if (_c._scopeAnswerCompleter != null) _c._binaryResponseTag = tag;
+  void setScopeAnswerTag(Uint8List tag, int sender) {
+    if (_c._scopeAnswerCompleter == null) return;
+    _c._binaryResponseTag = tag;
+    final key = _c._selfInfo?.publicKey;
+    if (ServerConfig.isAlpha && key != null && key.isNotEmpty) {
+      _c._scopeMatch = ScopeSignalMatch(key.first, sender);
+    }
   }
 
   @override

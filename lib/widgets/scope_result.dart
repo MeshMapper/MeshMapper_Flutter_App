@@ -22,21 +22,18 @@ class ScopeResult extends StatelessWidget {
       required this.repeaterId,
       required this.latitude,
       required this.longitude,
-      this.pending = false,
-      this.detail = false});
+      this.pending = false});
 
   final ScopeLogEntry? entry;
   final String repeaterId;
   final double latitude;
   final double longitude;
   final bool pending;
-  final bool detail;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final amber = PingColors.scopesFor(theme.brightness);
     final result = entry;
     final outcome = result?.outcome;
     final withheld = outcome == ScopeLogOutcome.withheldHourlyCap;
@@ -51,7 +48,7 @@ class ScopeResult extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: detail ? colors.surface : colors.surfaceContainerHighest,
+        color: colors.surfaceContainerHighest,
         borderRadius: BorderRadius.circular(10),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -87,26 +84,32 @@ class ScopeResult extends StatelessWidget {
               label: status,
               child: Padding(
                   padding: const EdgeInsets.only(top: 5),
-                  child: Wrap(spacing: 5, runSpacing: 5, children: [
-                    for (final name in names)
-                      Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 6, vertical: 3),
-                          decoration: BoxDecoration(
-                              color: amber.withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(5),
-                              border: Border.all(
-                                  color: amber.withValues(alpha: 0.4))),
-                          child: Text(scopeLabel(name),
-                              style: theme.textTheme.labelMedium
-                                  ?.copyWith(color: amber))),
-                  ]))),
+                  child: ScopeChips(names))),
         if (answered && (names == null || names.isEmpty))
           Semantics(liveRegion: true, child: const Text('Carries no scopes')),
         if (withheld) Text(ScopeLogOutcome.withheldHourlyCap.label),
-        if (detail && outcome == ScopeLogOutcome.noResponse)
-          const Text('This does not affect coverage.'),
       ]),
     );
+  }
+}
+
+class ScopeChips extends StatelessWidget {
+  const ScopeChips(this.names, {super.key});
+  final List<String> names;
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final amber = PingColors.scopesFor(theme.brightness);
+    return Wrap(spacing: 5, runSpacing: 5, children: [
+      for (final name in names)
+        Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+            decoration: BoxDecoration(
+                color: amber.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(5),
+                border: Border.all(color: amber.withValues(alpha: 0.4))),
+            child: Text(scopeLabel(name),
+                style: theme.textTheme.labelMedium?.copyWith(color: amber))),
+    ]);
   }
 }

@@ -10,6 +10,7 @@ import 'package:mesh_mapper/services/meshcore/protocol_constants.dart';
 import 'package:mesh_mapper/services/meshcore/scope_lease.dart';
 
 import 'scope_test_support.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 
 /// The radio lease for scope requests: the per-command reply ledger, the
 /// contact stream state, admission, the lease gate and deadline, and the
@@ -535,6 +536,33 @@ void main() {
         expect(radio.commands, [CommandCodes.setFloodScope]);
       });
     });
+
+    for (final variant in ['matched', 'foreign', 'relayed', 'wrong tag', 'interrupted', 'ambiguous', 'late', 'length', 'missing']) {
+      test('scope reply measurement: $variant', () {
+        onScopeClock(PollingScopeRadio.new, (async, radio, conn) {
+          conn.connect((_) async => null);
+          async.elapse(const Duration(seconds: 5));
+          final outcome = ask(async, grant(async, conn)!);
+          radio.emit([ResponseCodes.err, ErrorCodes.notFound]);
+          async.flushMicrotasks();
+          radio.emit(sentFrame());
+          async.flushMicrotasks();
+          final raw = [PushCodes.logRxData, 0xf6, 0xa6, 0x06,
+              variant == 'relayed' ? 1 : 0, 0x42,
+              variant == 'foreign' ? 0x55 : 0xab, ...List.filled(18, 0)];
+          if (variant != 'missing') radio.emit(raw);
+          if (variant == 'ambiguous') radio.emit(raw);
+          if (variant == 'wrong tag') radio.emit(answerPush(tag: [9,9,9,9]));
+          if (variant == 'interrupted') radio.emit([PushCodes.logRxData, 0, 0, 0]);
+          async.elapse(Duration(milliseconds:variant == 'late' ? 501 : 130));
+          radio.emit(answerPush(body: List.filled(variant == 'length' ? 28 : 12, 1)));
+          async.flushMicrotasks();
+          final answer = outcome() as ScopeAnswered;
+          expect(answer.signal, variant == 'matched' && ServerConfig.isAlpha
+              ? (snr:-2.5, rssi:-90) : null);
+        });
+      });
+    }
 
     test('pollers skip while the lease is held and run during the answer wait',
         () {

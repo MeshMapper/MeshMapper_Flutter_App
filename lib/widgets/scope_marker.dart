@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../models/scope_marker.dart';
+import '../models/scope_log_entry.dart';
+import 'repeater_id_chip.dart';
+import 'log_table_cell_fit.dart';
 import '../utils/ping_colors.dart';
 import 'scope_result.dart';
 import 'activity_signal_chip.dart';
@@ -59,103 +62,218 @@ class ScopeMarkerPainter extends CustomPainter {
       oldDelegate.hollow != hollow;
 }
 
+String scopeTime(ScopeMarker marker) {
+  final t = marker.sentAt.toLocal();
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${two(t.hour)}:${two(t.minute)}:${two(t.second)}';
+}
+
+String _status(ScopeMarker marker) {
+  if (marker.pending) return 'Waiting for a reply…';
+  if (marker.timedOut) return 'No reply';
+  if (!marker.visible) return 'Check interrupted.';
+  final count = marker.result?.scopes?.length ?? 0;
+  return count == 0
+      ? 'Carries no scopes'
+      : '$count scope${count == 1 ? '' : 's'}';
+}
+
+class ScopeMarkerSummary extends StatelessWidget {
+  const ScopeMarkerSummary(this.marker, {super.key});
+  final ScopeMarker marker;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+      listenable: marker,
+      builder: (context, _) {
+        final signal = marker.replySignal;
+        return DefaultTextStyle(
+            style: Theme.of(context).textTheme.bodySmall!.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant),
+            child: Wrap(spacing: 12, runSpacing: 6, children: [
+              Text(marker.repeaterId),
+              Text(_status(marker)),
+              if (signal != null) ...[
+                Text('${signal.snr.toStringAsFixed(1)} SNR',
+                    style: TextStyle(color: PingColors.snrColor(signal.snr))),
+                Text('${signal.rssi} dBm',
+                    style: TextStyle(color: PingColors.rssiColor(signal.rssi))),
+              ]
+            ]));
+      });
+}
+
 class ScopeMarkerDetails extends StatelessWidget {
   const ScopeMarkerDetails(this.marker, {super.key});
   final ScopeMarker marker;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-        listenable: marker,
-        builder: (context, _) {
-          final theme = Theme.of(context);
-          final amber = PingColors.scopesFor(theme.brightness);
-          final time = marker.sentAt.toLocal();
-          String two(int n) => n.toString().padLeft(2, '0');
-          return SafeArea(
-            top: false,
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-              child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(children: [
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: amber.withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(12),
-                          border:
-                              Border.all(color: amber.withValues(alpha: 0.4)),
-                        ),
-                        child: Icon(Icons.travel_explore, color: amber),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                          child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                            Text('Scope Discovery',
-                                style: theme.textTheme.titleLarge),
-                            Text(
-                                '${two(time.hour)}:${two(time.minute)}:${two(time.second)}',
-                                style: theme.textTheme.bodySmall),
-                          ])),
-                      const CloseButton(),
-                    ]),
-                    const SizedBox(height: 16),
-                    ScopeResult(
-                        entry: marker.result,
-                        repeaterId: marker.repeaterId,
-                        latitude: marker.latitude,
-                        longitude: marker.longitude,
-                        pending: marker.pending,
-                        detail: true),
-                    const SizedBox(height: 16),
-                    Text('Earlier Discovery signal',
-                        style: theme.textTheme.labelMedium),
-                    const SizedBox(height: 6),
+      listenable: marker,
+      builder: (context, _) {
+        final theme = Theme.of(context);
+        final colors = theme.colorScheme;
+        final amber = PingColors.scopesFor(theme.brightness);
+        final reply = marker.replySignal;
+        final snr = reply?.snr ?? marker.discoverySnr;
+        final rssi = reply?.rssi ?? marker.discoveryRssi;
+        final entry = marker.result;
+        final names = entry?.scopes ?? const <String>[];
+        final box = BoxDecoration(
+            color: colors.surface,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: colors.outline.withValues(alpha: 0.5)));
+        final label = TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+            color: colors.onSurfaceVariant);
+        final node =
+            RepeaterIdChip(repeaterId: marker.repeaterId, fontSize: 15);
+        return SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(
+                20, 24, 20, 32 + MediaQuery.viewPaddingOf(context).bottom),
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(children: [
                     Container(
-                        width: double.infinity,
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                            color: theme.colorScheme.surface,
-                            borderRadius: BorderRadius.circular(10)),
-                        child: Wrap(
-                            alignment: WrapAlignment.spaceBetween,
-                            spacing: 12,
-                            runSpacing: 8,
+                            color: amber.withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                                color: amber.withValues(alpha: 0.4))),
+                        child:
+                            Icon(Icons.travel_explore, color: amber, size: 24)),
+                    const SizedBox(width: 12),
+                    Expanded(
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              for (final (label, value, color) in [
-                                (
-                                  'SNR',
-                                  '${marker.discoverySnr.toStringAsFixed(1)} dB',
-                                  PingColors.snrColor(marker.discoverySnr)
-                                ),
-                                (
-                                  'RSSI',
-                                  '${marker.discoveryRssi} dBm',
-                                  PingColors.rssiColor(marker.discoveryRssi)
-                                ),
-                              ])
-                                Row(mainAxisSize: MainAxisSize.min, children: [
-                                  Text(label,
-                                      style: theme.textTheme.labelMedium),
-                                  const SizedBox(width: 8),
-                                  Flexible(
-                                      child: ActivitySignalChip(value, color)),
-                                ])
-                            ])),
-                    const SizedBox(height: 14),
-                    Wrap(spacing: 10, children: [
-                      Text('Request location',
-                          style: theme.textTheme.labelMedium),
-                      Text(
-                          '${marker.latitude.toStringAsFixed(5)}, ${marker.longitude.toStringAsFixed(5)}',
-                          style: theme.textTheme.bodySmall),
-                    ]),
+                          Text('Scope Discovery',
+                              style: theme.textTheme.titleLarge
+                                  ?.copyWith(fontWeight: FontWeight.w600)),
+                          Text(scopeTime(marker),
+                              style: TextStyle(
+                                  fontSize: 13,
+                                  color: colors.onSurfaceVariant)),
+                        ])),
+                    IconButton(
+                        tooltip: 'Minimize',
+                        icon: const Icon(Icons.keyboard_arrow_down, size: 20),
+                        onPressed: () => Navigator.pop(context, true)),
+                    IconButton(
+                        tooltip: 'Close',
+                        icon: const Icon(Icons.close, size: 20),
+                        onPressed: () => Navigator.pop(context, false)),
                   ]),
-            ),
-          );
-        },
-      );
+                  const SizedBox(height: 20),
+                  Container(
+                      decoration: box,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                      child: Row(children: [
+                        Icon(Icons.location_on,
+                            size: 16,
+                            color: colors.onSurfaceVariant,
+                            semanticLabel: 'Request location'),
+                        const SizedBox(width: 8),
+                        Expanded(
+                            child: Text(
+                                '${marker.latitude.toStringAsFixed(5)}, ${marker.longitude.toStringAsFixed(5)}',
+                                style: const TextStyle(
+                                    fontSize: 13, fontFamily: 'monospace'))),
+                      ])),
+                  if (names.isEmpty) ...[
+                    const SizedBox(height: 16),
+                    Semantics(
+                        liveRegion: true,
+                        child: Wrap(spacing: 7, runSpacing: 4, children: [
+                          Text(_status(marker),
+                              style: theme.textTheme.titleSmall),
+                          if (marker.timedOut)
+                            Text('This does not affect coverage.',
+                                style: TextStyle(
+                                    color: colors.onSurfaceVariant,
+                                    fontSize: 13)),
+                        ])),
+                  ],
+                  const SizedBox(height: 16),
+                  Text(
+                      reply == null
+                          ? 'Earlier Discovery signal'
+                          : 'Scope reply signal',
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          letterSpacing: 0.5,
+                          color: colors.onSurfaceVariant)),
+                  const SizedBox(height: 12),
+                  Container(
+                      decoration: box,
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Padding(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 12, vertical: 10),
+                                child: Row(children: [
+                                  SizedBox(
+                                      width: 88,
+                                      child: Text('Node', style: label)),
+                                  for (final column in ['SNR', 'RSSI'])
+                                    Expanded(
+                                        child: Center(
+                                            child: Text(column, style: label))),
+                                ])),
+                            const Divider(height: 1),
+                            InkWell(
+                                onTap: entry == null
+                                    ? null
+                                    : () => RepeaterIdChip.showRepeaterPopup(
+                                            context, marker.repeaterId,
+                                            fullHexId: entry.pubkeyHex,
+                                            fromLatLng: (
+                                              lat: marker.latitude,
+                                              lon: marker.longitude
+                                            )),
+                                child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 12, vertical: 12),
+                                    child: Row(children: [
+                                      SizedBox(
+                                          width: 88,
+                                          child: LogTableCellFit(
+                                              alignment: Alignment.centerLeft,
+                                              child: entry == null
+                                                  ? Text(marker.repeaterId)
+                                                  : node)),
+                                      Expanded(
+                                          child: Semantics(
+                                              label: 'SNR in dB',
+                                              child: ActivitySignalChip(
+                                                  snr.toStringAsFixed(1),
+                                                  PingColors.snrColor(snr)))),
+                                      Expanded(
+                                          child: Semantics(
+                                              label: 'RSSI in dBm',
+                                              child: ActivitySignalChip('$rssi',
+                                                  PingColors.rssiColor(rssi)))),
+                                    ]))),
+                            if (names.isNotEmpty) ...[
+                              const Divider(height: 1),
+                              Padding(
+                                  padding: const EdgeInsets.all(12),
+                                  child: Semantics(
+                                      liveRegion: true,
+                                      label: 'Replied',
+                                      child: ScopeChips(names))),
+                            ],
+                          ])),
+                  if (entry?.outcome == ScopeLogOutcome.withheldHourlyCap)
+                    Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(ScopeLogOutcome.withheldHourlyCap.label)),
+                ]));
+      });
 }

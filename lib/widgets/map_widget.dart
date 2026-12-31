@@ -2740,7 +2740,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
         }
         final marker = appState.scopeMarkers.where((m) =>
             m.visible && m.sentAt.microsecondsSinceEpoch == id).firstOrNull;
-        if (marker != null) _showScopeDetails(marker);
+        if (marker != null) _minimizeScope(marker);
         break;
       case 'deferred':
       case 'history_deferred':
@@ -8395,13 +8395,48 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
         _focusedPingLocation!.longitude == lon;
   }
 
-  void _showScopeDetails(ScopeMarker marker) {
-    showModalBottomSheet<void>(
+  void _minimizeScope(ScopeMarker marker) {
+    _minimizedInfoPopup?.onClose();
+    _dismissPingFocus();
+    _setMinimizedInfoPopup(_MinimizedInfoPopup(
+      title: Row(children: [
+        Icon(Icons.travel_explore, size: 18,
+            color: PingColors.scopesFor(Theme.of(context).brightness)),
+        const SizedBox(width: 8),
+        Expanded(child: Wrap(spacing: 8, children: [
+          const Text('Scope Discovery',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+          Text(scopeTime(marker), style: TextStyle(fontSize: 12,
+              color: Theme.of(context).colorScheme.onSurfaceVariant)),
+        ])),
+      ]),
+      statsBuilder: (_) => ScopeMarkerSummary(marker),
+      onReshow: () {
+        _clearMinimizedInfoPopup();
+        _showScopeDetails(marker);
+      },
+      onClose: _clearMinimizedInfoPopup,
+    ));
+  }
+
+  Future<void> _showScopeDetails(ScopeMarker marker) async {
+    _minimizedInfoPopup?.onClose();
+    _dismissPingFocus();
+    final minimize = await showModalBottomSheet<bool>(
       context: context,
+      useSafeArea: true,
       isScrollControlled: true,
+      barrierColor: Colors.transparent,
       backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
-      builder: (_) => ScopeMarkerDetails(marker),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (context) => ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.75),
+        child: ScopeMarkerDetails(marker),
+      ),
     );
+    if (mounted && minimize == true) _minimizeScope(marker);
   }
 
   void _showTraceDetails(TraceLogEntry entry, {bool fromMinimized = false}) {
