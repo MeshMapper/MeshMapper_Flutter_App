@@ -132,6 +132,65 @@ void main() {
               data: const MediaQueryData(textScaler: TextScaler.linear(1.7)),
               child: SizedBox(
                   width: 310, child: SingleChildScrollView(child: panel)))));
+  testWidgets('neighbour directions keep their own hours and signal clocks',
+      (tester) async {
+    final data = fixture()['repeater'] as CoverageJson;
+    final preset = data['presets'].first as CoverageJson;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final report = <String, dynamic>{
+      'heard_at': now - 3600,
+      'snr': -15,
+      'qualified_at': now - 86400,
+      'qualified_snr': -9
+    };
+    preset['neighbours'] = [
+      <String, dynamic>{
+        'name': 'Hill',
+        'id': 'ABC123',
+        'sent': <String, dynamic>{'hours': 18, 'reported': report},
+        'received': <String, dynamic>{
+          'hours': 3,
+          'uploaded': <String, dynamic>{'heard_at': now - 60, 'snr': 0}
+        }
+      }
+    ];
+    Widget panel() => surface(RepeaterCoveragePanel(
+        data: data,
+        expanded: true,
+        onExpanded: (_) => fail('Changed repeater disclosure')));
+    await tester.pumpWidget(panel());
+    Future<void> tap(String text) async {
+      final item = find.text(text);
+      await tester.ensureVisible(item);
+      await tester.pumpAndSettle();
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('Verified neighbours (1)');
+    expect(find.textContaining('distinct hours'), findsNothing);
+    await tap('Hill');
+    expect(find.text('Seen in 18 distinct hours over the last 7 days'),
+        findsOneWidget);
+    expect(find.text('Seen in 3 distinct hours over the last 7 days'),
+        findsOneWidget);
+    expect(find.text('Last heard · −15 dB · 1 hour ago'), findsOneWidget);
+    expect(find.text('Last qualified · −9 dB · 1 day ago'), findsOneWidget);
+    expect(find.text('Last heard · 0 dB · 1 minute ago'), findsOneWidget);
+    report
+      ..clear()
+      ..addAll({'heard_at': now - 30, 'snr': -5});
+    await tester.pumpWidget(panel());
+    expect(find.textContaining('Last qualified'), findsNothing);
+    expect(find.textContaining('Last heard · −5 dB'), findsOneWidget);
+    await tap('Hill');
+    expect(find.textContaining('distinct hours'), findsNothing);
+    preset.remove('neighbours');
+    await tester.pumpWidget(panel());
+    expect(find.textContaining('Verified neighbours'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
       'server square starts collapsed and preserves exact preset, zero and last heard',
       (tester) async {

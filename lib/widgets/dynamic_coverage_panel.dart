@@ -449,6 +449,10 @@ class RepeaterCoveragePanel extends StatelessWidget {
           _check(true, 'Observer heard this mesh $age')
         else if (p.containsKey('witness_at') && p['witness_at'] == null)
           _check(false, 'No observer evidence in the last 7 days'),
+        if (_rows(p['neighbours']).isNotEmpty)
+          _VerifiedNeighbours(
+              key: ValueKey(p['preset']),
+              peers: _rows(p['neighbours']).toList()),
       ]),
     );
     if (!used || expanded != null) return item;
@@ -471,13 +475,79 @@ class RepeaterCoveragePanel extends StatelessWidget {
       );
 }
 
+/// Shares the current repeater evaluation. Opening a row never queries the radio.
+class _VerifiedNeighbours extends StatelessWidget {
+  const _VerifiedNeighbours({super.key, required this.peers});
+  final List<CoverageJson> peers;
+
+  @override
+  Widget build(BuildContext context) => _Disclosure(
+        title: Text('Verified neighbours (${peers.length})', style: _strong),
+        initial: false,
+        changed: (_) {},
+        body: () => [
+          for (final (i, peer) in peers.indexed)
+            _Disclosure(
+              key: ValueKey((peer['id'], peer['name'], i)),
+              title: Text(switch (peer['name']) {
+                final String s when s.trim().isNotEmpty => s,
+                _ => peer['id']?.toString() ?? 'Repeater'
+              }),
+              initial: false,
+              changed: (_) {},
+              body: () => [
+                if (peer['sent'] case final CoverageJson sent)
+                  ..._direction(context, 'Sent to this neighbour', sent),
+                if (peer['received'] case final CoverageJson received)
+                  ..._direction(context, 'Heard from this neighbour', received),
+              ],
+            )
+        ],
+      );
+
+  List<Widget> _direction(
+      BuildContext context, String title, CoverageJson evidence) {
+    final hours = evidence['hours'];
+    final small = Theme.of(context).textTheme.bodySmall;
+    return [
+      Text(title, style: _strong),
+      if (hours is int && hours > 0)
+        Text('Seen in $hours distinct hours over the last 7 days',
+            style: small),
+      for (final (field, source) in const [
+        ('reported', 'Observer report'),
+        ('uploaded', 'App report')
+      ])
+        if (evidence[field] case final CoverageJson report) ...[
+          Text(source, style: Theme.of(context).textTheme.labelMedium),
+          for (final (prefix, label) in const [
+            ('heard', 'Last heard'),
+            ('qualified', 'Last qualified')
+          ])
+            if (_age(report['${prefix}_at']) case final String age)
+              Text(
+                  [
+                    label,
+                    if (report[prefix == 'heard' ? 'snr' : 'qualified_snr']
+                        case final num signal)
+                      _db(signal),
+                    age
+                  ].join(' · '),
+                  style: small),
+        ],
+      const SizedBox(height: 8)
+    ];
+  }
+}
+
 class _Disclosure extends StatefulWidget {
   final bool initial;
   final Widget title;
   final List<Widget> Function() body;
   final ValueChanged<bool> changed;
   const _Disclosure(
-      {required this.initial,
+      {super.key,
+      required this.initial,
       required this.title,
       required this.body,
       required this.changed});
