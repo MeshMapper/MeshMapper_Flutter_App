@@ -2987,6 +2987,13 @@ vector-only — every region server must serve `vector_tile.php` (the legacy ras
   unless the server sends `dc=1` for Connected. An unavailable graph leaves those cells
   direct. The signed details supply explanations and per-preset measurements. The phone
   never infers connectivity locally. Auto Skip, recorded results and points use raw data.
+  When that host advertises `no_location_pings: true` in `dynamic_status`,
+  signed `map_data` and `repeater_coverage` send `dc=1`
+  and the overlay time filter so sightings stay out of the chart and connection lines.
+  The server groups public sightings by ping in `square.no_location_pings`. A square
+  with only sightings has no `st` or fill. Press and hold to inspect it. The sheet
+  lists the server's display labels under No Repeater Location without looking up
+  current coordinates or inferring coverage from the catalogue.
 - **Tile format 2 (`cf=2`)**: every tile request (overlay, fresh refetch, Smart Pinging)
   sends `cf=2` (`kCoverageTileFormat` in `lib/utils/mvt_cells.dart`), a promise that the app
   handles a feature carrying `k` at any zoom. Such a feature is a BLOCK of k by k 300 m cells,

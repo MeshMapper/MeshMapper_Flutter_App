@@ -794,6 +794,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   bool _cellPopupActive = false;
   int _cellGeneration = 0;
   bool _respondersExpanded = false;
+  bool _sightingsExpanded = false;
   final _squareDetails = ValueNotifier<Future<CoverageJson?>?>(null);
   final _coverageView =
       ValueNotifier<({CoverageGraph graph, CoverageRefreshContext view})?>(null);
@@ -2781,6 +2782,14 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
             // Custom-layer feature taps still flow through
             // `controller.onFeatureTapped` (registered in _onMapCreated).
             onMapClick: _onMapEmptyTap,
+            // Sightings alone have no fill feature to hit. An intentional
+            // hold opens the sheet without changing empty taps or radio use.
+            onMapLongClick: !ServerConfig.dynamicCoverage ? null : (_, point) {
+              if (mounted && _activeCoverageLayerId != null &&
+                  _coverageView.value?.graph.supportsSightings == true) {
+                _showCellSummary(point, expand: true);
+              }
+            },
           ),
         // No widget marker overlay — markers are now native MapLibre
         // annotations rendered by the platform view itself.
@@ -2942,7 +2951,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   /// Open the GRID SUMMARY bottom sheet for the coverage cell at [coordinates].
   /// Lazily fetches the cell's coverage points and aggregates them client-side,
   /// mirroring the web cell-click popup (minus PING HISTORY).
-  void _showCellSummary(LatLng coordinates) {
+  void _showCellSummary(LatLng coordinates, {bool expand = false}) {
     if (!mounted || _cellSummaryShowing) return;
     // Don't open a cell summary when zoomed too far out — cells are barely
     // visible there, so taps are almost always accidental. Both tap paths
@@ -2988,6 +2997,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     _cellPopupActive = true;
     final generation = ++_cellGeneration;
     _respondersExpanded = false;
+    _sightingsExpanded = false;
     _clearMinimizedInfoPopup();
     _clearRepeaterIsolation();
     // Switching from a minimized ping focus: tear it down so its pill doesn't
@@ -3029,8 +3039,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
           return;
         }
         if (ServerConfig.dynamicCoverage &&
-            ((view != null && (!current || square is! CoverageJson ||
-                square['st'] is! int)) ||
+            ((view != null && (!current || square is! CoverageJson)) ||
              (view == null && (lastGraph != null ||
                  tappedContext != appState.coverageOverlayContext)))) {
           // An unfiltered map_data response cannot explain a filtered tile.
@@ -3054,7 +3063,12 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
             }
           }
         }
-        final raw = square is CoverageJson && square['st'] is int
+        // A sightings-only square has a revision but no coverage status.
+        if (square is CoverageJson && square['st'] is! int) {
+          await _clearCellFootprint();
+          return;
+        }
+        final raw = square is CoverageJson
             ? square['st'] as int : dominantCoverageStatus(pts);
         if (raw == null) return;
         final status = current ? dynamicDisplayStatus(raw,
@@ -3110,9 +3124,9 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       return null;
     });
 
-    // Open minimized by default — a compact stats pill; tap it to expand to the
-    // full GRID SUMMARY sheet.
-    _minimizeCellSummary(
+    // A hold opens the full sheet, even if there are no stats for a pill.
+    final show = expand ? _presentCellSummarySheet : _minimizeCellSummary;
+    show(
       cell: cell,
       blob: blob,
       summaryFuture: summaryFuture,
@@ -3135,6 +3149,40 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     final app = context.read<AppStateProvider>();
     final generation = _cellGeneration;
     ({String id, String preset})? responder;
+    Widget sheet(BuildContext ctx, CoverageJson? square) {
+      // Keep the scroll view mounted while an open sheet refreshes.
+      Widget? connectivity;
+      if (ServerConfig.dynamicCoverage) {
+        connectivity = const SizedBox.shrink();
+        if (square != null && square['st'] is int) {
+          final lookup = RepeaterLookup.fromRepeaters(app.repeaters);
+          connectivity = SquareCoveragePanel(
+            square: square,
+            nameFor: (id) => lookup.resolveByHex(id)?.name,
+            expanded: _respondersExpanded,
+            onExpanded: (value) => _respondersExpanded = value,
+            open: (id, preset) {
+              responder = (id: id, preset: preset);
+              Navigator.pop(ctx, 'responder');
+            },
+          );
+        }
+      }
+      return CellSummarySheet(
+        connectivity: connectivity,
+        sightings: square == null || app.overlayGraph?.supportsSightings != true
+            ? null
+            : NoLocationPings(
+                square: square,
+                expanded: _sightingsExpanded,
+                onExpanded: (value) => _sightingsExpanded = value,
+              ),
+        summaryFuture: summaryFuture,
+        isImperial: isImperial,
+        onMinimize: () => Navigator.pop(ctx, 'minimized'),
+      );
+    }
+
     showModalBottomSheet<String>(
       isScrollControlled: ServerConfig.dynamicCoverage,
       context: context,
@@ -3145,9 +3193,9 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
-      builder: (ctx) => CellSummarySheet(
-        connectivity: !ServerConfig.dynamicCoverage ? null :
-            ValueListenableBuilder(
+      builder: (ctx) {
+        if (!ServerConfig.dynamicCoverage) return sheet(ctx, null);
+        return ValueListenableBuilder(
           valueListenable: _squareDetails,
           builder: (_, future, child) => FutureBuilder<CoverageJson?>(
             future: future,
@@ -3156,26 +3204,13 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
               if (snapshot.connectionState != ConnectionState.done ||
                   square is! CoverageJson || !mounted ||
                   generation != _cellGeneration) {
-                return const SizedBox.shrink();
+                return sheet(ctx, null);
               }
-              final lookup = RepeaterLookup.fromRepeaters(app.repeaters);
-              return SquareCoveragePanel(
-                square: square,
-                nameFor: (id) => lookup.resolveByHex(id)?.name,
-                expanded: _respondersExpanded,
-                onExpanded: (value) => _respondersExpanded = value,
-                open: (id, preset) {
-                  responder = (id: id, preset: preset);
-                  Navigator.pop(ctx, 'responder');
-                },
-              );
+              return sheet(ctx, square);
             },
           ),
-        ),
-        summaryFuture: summaryFuture,
-        isImperial: isImperial,
-        onMinimize: () => Navigator.pop(ctx, 'minimized'),
-      ),
+        );
+      },
     ).then((result) {
       _cellSummaryShowing = false;
       if (!mounted || generation != _cellGeneration) return;
@@ -7735,8 +7770,10 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     return ValueListenableBuilder(
       valueListenable: _coverageView,
       child: child,
-      builder: (_, view, legacy) =>
-          view == null ? legacy! : const DynamicCoverageLegend(),
+      builder: (_, view, legacy) => view == null
+          ? legacy!
+          : DynamicCoverageLegend(
+              supportsSightings: view.graph.supportsSightings),
     );
   }
 

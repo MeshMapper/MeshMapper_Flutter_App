@@ -36,7 +36,7 @@ void main() {
 
   test('graph revision follows the Alpha overlay only, never Auto Skip', () async {
     final client = api(answer: filter);
-    client.overlayGraph = (host: 'YOW', revision: 'r2', asOf: 1200, previous: false);
+    client.overlayGraph = (host: 'YOW', revision: 'r2', asOf: 1200, previous: false, supportsSightings: false);
     for (final zone in ['yow', 'yyz']) {
       await client.freshenVectorTile(zone: zone, z: 14, x: 1, y: 2);
       final q = seen!.url.queryParameters;
@@ -103,6 +103,21 @@ void main() {
   });
 
   group('coverage taps', () {
+    test('unsigned coverage reads never send preview fields', () async {
+      final client = api(answer: filter);
+      addTearDown(client.dispose);
+      client.overlayGraph =
+          (host: 'YOW', revision: 'r2', asOf: null, previous: false, supportsSightings: true);
+      await client.fetchMapData(
+          zone: 'yow', lat: 0, lon: 0, radiusMeters: 50, recentDays: 7);
+      expect(jsonDecode(seen!.body), isNot(contains('dc')));
+      expect(jsonDecode(seen!.body), isNot(contains('f_days')));
+      await client.fetchRepeaterCoverage(
+          zone: 'yow', prefix: 'ab', recentDays: 7);
+      expect(jsonDecode(seen!.body), isNot(contains('dc')));
+      expect(jsonDecode(seen!.body), isNot(contains('f_days')));
+    });
+
     test('map_data carries the slots in the JSON body', () async {
       await api(answer: filter)
           .fetchMapData(zone: 'yow', lat: 45.0, lon: -75.0, radiusMeters: 50);

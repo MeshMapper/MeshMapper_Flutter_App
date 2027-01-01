@@ -18,6 +18,7 @@ import 'package:mesh_mapper/services/app_auth/models.dart';
 import 'package:mesh_mapper/services/app_auth/signed_transport.dart';
 import 'package:mesh_mapper/services/custom_api_service.dart';
 import 'package:mesh_mapper/services/server_config.dart';
+import 'package:mesh_mapper/utils/dynamic_coverage.dart';
 import 'package:pointycastle/export.dart';
 
 import 'server_revision_fixture.dart';
@@ -1201,6 +1202,33 @@ void main() {
       expect(result, ServerConfig.dynamicCoverage ? coverage[operation] : null);
     }
     expect(requests.length, ServerConfig.dynamicCoverage ? 7 : 4);
+    // No overlay capability, even on Alpha. Keep both reads unchanged.
+    for (final request in requests.skip(2).take(2)) {
+      expect(jsonDecode(request.body), isNot(contains('dc')));
+    }
+    for (final (host, flag) in [
+      ('YYZ', true),
+      ('yow', null),
+      ('yow', false),
+      ('yow', '1'),
+      ('yow', true),
+    ]) {
+      api.overlayGraph = coverageGraph(host, {
+        'enabled': true,
+        'revision': 'v2',
+        if (flag != null) 'no_location_pings': flag,
+      });
+      await api.fetchMapData(
+          zone: 'YOW', lat: 0, lon: 0, radiusMeters: 50, recentDays: 30);
+      await api.fetchRepeaterCoverage(zone: 'YOW', prefix: 'ab', recentDays: 30);
+      final enabled = ServerConfig.dynamicCoverage && host == 'yow' && flag == true;
+      for (final request in requests.skip(requests.length - 2)) {
+        final body = jsonDecode(request.body);
+        expect(body['dc'], enabled ? '1' : null);
+        expect(body['f_days'], enabled ? 30 : null);
+        expect(body['f_freq'], '910.525');
+      }
+    }
     for (final request in requests) {
       expect(request.body, isNot(contains('"key"')));
       expect(request.headers.keys.map((name) => name.toLowerCase()),

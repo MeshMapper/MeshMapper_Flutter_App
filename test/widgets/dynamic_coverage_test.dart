@@ -4,8 +4,10 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/services/server_config.dart';
+import 'package:mesh_mapper/utils/coverage_summary.dart';
 import 'package:mesh_mapper/utils/coverage_tile_palette.dart';
 import 'package:mesh_mapper/utils/dynamic_coverage.dart';
+import 'package:mesh_mapper/widgets/cell_summary_sheet.dart';
 import 'package:mesh_mapper/widgets/dynamic_coverage_panel.dart';
 
 CoverageJson fixture() =>
@@ -43,6 +45,28 @@ void main() {
     expect(unconfirmed, isNotNull);
     expect(graph, isNot(unconfirmed));
     expect(coverageGraphSuffix(null, 'YOW'), isEmpty);
+  });
+
+  testWidgets('only a supporting status enables the uncoloured area hint',
+      (tester) async {
+    final data = fixture();
+    for (final enabled in [false, true]) {
+      final status = coverageGraph('YOW', {
+        ...data['status'] as CoverageJson,
+        if (enabled) 'no_location_pings': true,
+      })!;
+      expect(status.supportsSightings, enabled);
+      expect(coverageGraph('YOW', data['square'], status: status), status);
+      expect(coverageGraph('YOW', data['repeater'], status: status), status);
+      expect(coverageGraph('YYZ', data['square'], status: status), isNot(status));
+      await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+              body: SingleChildScrollView(
+                  child: DynamicCoverageLegend(
+                      supportsSightings: status.supportsSightings)))));
+      expect(find.textContaining('Press and hold'),
+          enabled ? findsOneWidget : findsNothing);
+    }
   });
 
   test('previous evidence expires at precisely 20 past UTC', () {
@@ -154,6 +178,97 @@ void main() {
     await tester.ensureVisible(median);
     await tester.tap(median);
     expect(tapped, (id, '910.525,125,7'));
+    expect(tester.takeException(), isNull);
+  });
+
+  Widget cellSheet(CoverageJson square, {bool covered = false}) {
+    final points = <CoverageJson>[
+      if (covered) {'status': 6}
+    ];
+    return MaterialApp(
+      home: Scaffold(
+        body: SizedBox(
+          width: 310,
+          child: CellSummarySheet(
+            isImperial: false,
+            summaryFuture: Future.value(
+                GridSummary.fromPoints(points, RepeaterLookup.fromRepeaters([]))),
+            connectivity: SquareCoveragePanel(
+                square: square,
+                nameFor: (_) => fail('sightings must use public labels'),
+                open: (_, __) => fail('unexpected tap'),
+                expanded: false,
+                onExpanded: (_) {}),
+            sightings: NoLocationPings(
+                square: square, expanded: false, onExpanded: (_) {}),
+          ),
+        ),
+      ),
+    );
+  }
+
+  testWidgets('sightings without a status are accessible and count each ping once',
+      (tester) async {
+    await tester.pumpWidget(cellSheet({
+      'revision': 'r1',
+      'no_location_pings': [
+        [],
+        [null, {'status': 'Ghost'}, {'repeater': 'Invalid', 'status': 'Other'}],
+        [
+          {'repeater': '0A2B', 'status': 'Ghost', 'snr': 0},
+          {'repeater': 'Hilltop', 'status': 'No location', 'snr': -7.5},
+          {'repeater': 'ABC1', 'status': 'Ghost', 'snr': null}
+        ]
+      ]
+    }));
+    await tester.pumpAndSettle();
+    final title = find.text('No Repeater Location (1 ping)');
+    expect(title, findsOneWidget);
+    expect(find.byIcon(Icons.square_rounded), findsNothing);
+    expect(find.text('DROP'), findsNothing);
+    expect(find.text('Hilltop'), findsNothing);
+    await tester.tap(title);
+    await tester.pumpAndSettle();
+    expect(find.text('These pings do not contribute to coverage.'), findsOneWidget);
+    expect(find.text('0A2B'), findsOneWidget);
+    expect(find.text('Hilltop'), findsOneWidget);
+    expect(find.text('ABC1'), findsOneWidget);
+    expect(find.text('Invalid'), findsNothing);
+    expect(find.text('Ghost'), findsNWidgets(2));
+    expect(find.text('No location'), findsOneWidget);
+    expect(find.text('SNR 0 dB'), findsOneWidget);
+    expect(find.text('SNR −7.5 dB'), findsOneWidget);
+    expect(find.textContaining(' dB'), findsNWidgets(2));
+    await tester.tap(title);
+    await tester.pumpAndSettle();
+    expect(find.text('Hilltop'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('one sightings section follows normal details and the chart',
+      (tester) async {
+    final square = fixture()['square']['square'] as CoverageJson;
+    square['no_location_pings'] = [
+      for (final value in [0, 2, 3])
+        [{'repeater': 'East Hill', 'status': 'No location', 'snr': value}],
+    ];
+    await tester.pumpWidget(cellSheet(square, covered: true));
+    await tester.pumpAndSettle();
+    expect(find.text('Discovery · Inferred'), findsOneWidget);
+    final title = find.text('No Repeater Location (3 pings)');
+    expect(tester.getTopLeft(title).dy,
+        greaterThan(tester.getBottomLeft(find.text('AVG SNR')).dy));
+    await tester.ensureVisible(title);
+    await tester.tap(title);
+    await tester.pumpAndSettle();
+    expect(find.text('East Hill'), findsNWidgets(3));
+    expect(find.text('SNR +2 dB'), findsOneWidget);
+    expect(find.text('Median SNR'), findsNothing);
+    square.remove('no_location_pings');
+    await tester.pumpWidget(cellSheet(square, covered: true));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('No Repeater Location'), findsNothing);
+    expect(find.text('East Hill'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

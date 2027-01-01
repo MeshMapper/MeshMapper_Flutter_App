@@ -25,7 +25,8 @@ Widget _status(int st, [String? label]) => Row(
     );
 
 class DynamicCoverageLegend extends StatelessWidget {
-  const DynamicCoverageLegend({super.key});
+  final bool supportsSightings;
+  const DynamicCoverageLegend({super.key, required this.supportsSightings});
 
   @override
   Widget build(BuildContext context) {
@@ -45,6 +46,11 @@ class DynamicCoverageLegend extends StatelessWidget {
           const SizedBox(height: 4),
           const Text(
               'The map checks mesh connections hourly. Inferred coverage needs two-way paths between at least 5 repeaters, 3 sites over 250 m apart and an observer hearing in the last 7 days. Tap a square for its evidence.'),
+          if (supportsSightings) ...[
+            const SizedBox(height: 4),
+            const Text(
+                'Press and hold an uncoloured area to check for pings with no repeater location.'),
+          ],
           for (final item in description.entries) ...[
             const Divider(),
             _status(item.key),
@@ -207,6 +213,65 @@ class SquareCoveragePanel extends StatelessWidget {
         ),
       );
     }
+  }
+}
+
+/// The server has already applied visibility rules. Use its public labels
+/// directly, without trying to resolve a Ghost against the local catalogue.
+class NoLocationPings extends StatelessWidget {
+  final CoverageJson square;
+  final bool expanded;
+  final ValueChanged<bool> onExpanded;
+
+  const NoLocationPings({
+    super.key,
+    required this.square,
+    required this.expanded,
+    required this.onExpanded,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final groups = square['no_location_pings'];
+    if (groups is! List) return const SizedBox.shrink();
+    final pings = <List<CoverageJson>>[];
+    for (final group in groups) {
+      final visible = _rows(group).where((row) {
+        final label = row['repeater'];
+        return label is String &&
+            label.trim().isNotEmpty &&
+            (row['status'] == 'Ghost' || row['status'] == 'No location');
+      }).toList();
+      if (visible.isNotEmpty) pings.add(visible);
+    }
+    final count = pings.length;
+    if (count == 0) return const SizedBox.shrink();
+
+    return _Disclosure(
+      initial: expanded,
+      changed: onExpanded,
+      title: Text(
+          'No Repeater Location ($count ${count == 1 ? 'ping' : 'pings'})',
+          style: _strong),
+      body: () => [
+        const Text('These pings do not contribute to coverage.'),
+        for (final (index, ping) in pings.indexed) ...[
+          const Divider(),
+          if (count > 1)
+            Text('Ping ${index + 1}',
+                style: Theme.of(context).textTheme.bodySmall),
+          for (final row in ping) ...[
+            const SizedBox(height: 6),
+            Text(row['repeater'], style: _strong),
+            Wrap(spacing: 12, children: [
+              Text(row['status']),
+              if (row['snr'] case final num snr when snr.isFinite)
+                Text('SNR ${_db(snr)}'),
+            ]),
+          ],
+        ],
+      ],
+    );
   }
 }
 

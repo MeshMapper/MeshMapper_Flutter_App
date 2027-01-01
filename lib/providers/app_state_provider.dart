@@ -2713,7 +2713,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       if (view.recentDays != null) 'f_days': view.recentDays,
     });
     if (view != coverageOverlayContext || graph != overlayGraph ||
-        graph != coverageGraph(view.host, data)) {
+        graph != coverageGraph(view.host, data, status: graph)) {
       return null;
     }
     return data;
@@ -2735,6 +2735,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     return _apiService.fetchMapData(
       zone: zone,
+      recentDays: coverageOverlayDays,
       lat: lat,
       lon: lon,
       radiusMeters: radiusMeters,
@@ -2761,7 +2762,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           'reporting unavailable rather than empty');
       return Future.value(null);
     }
-    return _apiService.fetchRepeaterCoverage(zone: zone, prefix: prefix);
+    return _apiService.fetchRepeaterCoverage(
+        zone: zone, prefix: prefix, recentDays: coverageOverlayDays);
   }
 
   /// Regional boundary polygons loaded from the /border API.

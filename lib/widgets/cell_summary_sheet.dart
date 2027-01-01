@@ -13,6 +13,7 @@ class CellSummarySheet extends StatelessWidget {
   final Future<GridSummary?> summaryFuture;
   final bool isImperial;
   final Widget? connectivity;
+  final Widget? sightings;
 
   /// When non-null, a minimize button is shown in the header (collapses the
   /// sheet to a pill, like the ping-focus sheets). Null = close-only.
@@ -24,6 +25,7 @@ class CellSummarySheet extends StatelessWidget {
     required this.isImperial,
     this.onMinimize,
     this.connectivity,
+    this.sightings,
   });
 
   // Web GRID SUMMARY palette (dev/index.php getPalette 'none').
@@ -97,10 +99,11 @@ class CellSummarySheet extends StatelessWidget {
               return _buildSummary(context, s);
             },
           ),
+          if (sightings != null) sightings!,
         ],
       ),
     );
-    if (connectivity == null) return sheet;
+    if (connectivity == null && sightings == null) return sheet;
     return ConstrainedBox(
       constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.92),
       child: SingleChildScrollView(child: sheet),

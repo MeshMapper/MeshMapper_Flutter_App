@@ -3340,10 +3340,12 @@ class ApiService {
     required double lat,
     required double lon,
     required double radiusMeters,
+    int? recentDays,
   }) async {
     final points = await _fetchCoveragePoints(
       zone: zone,
       label: 'map_data',
+      recentDays: recentDays,
       body: {
         'request': 'map_data',
         'lat': lat,
@@ -3364,10 +3366,12 @@ class ApiService {
   Future<List<Map<String, dynamic>>?> fetchRepeaterCoverage({
     required String zone,
     required String prefix,
+    int? recentDays,
   }) {
     return _fetchCoveragePoints(
       zone: zone,
       label: 'repeater_coverage',
+      recentDays: recentDays,
       body: {
         'request': 'repeater_coverage',
         'prefix': prefix,
@@ -3424,6 +3428,7 @@ class ApiService {
     required String zone,
     required String label,
     required Map<String, dynamic> body,
+    int? recentDays,
   }) async {
     final z = zone.toLowerCase();
     final url = Uri.parse('${ServerConfig.regionUrl(z)}/app_coverage.php');
@@ -3432,9 +3437,18 @@ class ApiService {
     debugLog(
         '[COVERAGE] POST /app_coverage.php ($label, zone $z${filter.isEmpty ? '' : ', filter $filter'})');
     try {
+      // Match the active overlay's eligibility and time window. Only the
+      // signed preview may request filtered points for stats and lines.
+      final graph = overlayGraph;
+      final preview = ServerConfig.dynamicCoverage &&
+          graph != null && graph.supportsSightings && graph.host.toLowerCase() == z;
       final response = installation != null
-          ? await _regionalRead(z, '/app_coverage.php',
-              fields: {...body, ..._radioFilterParams()})
+          ? await _regionalRead(z, '/app_coverage.php', fields: {
+              ...body,
+              ..._radioFilterParams(),
+              if (preview) 'dc': '1',
+              if (preview && recentDays != null) 'f_days': recentDays,
+            })
           : await _send(
               'POST /app_coverage.php ($label)',
               () => _client

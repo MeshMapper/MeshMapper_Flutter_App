@@ -5,11 +5,13 @@ typedef CoverageGraph = ({
   String revision,
   int? asOf,
   bool previous,
+  bool supportsSightings,
 });
 
 typedef CoverageJson = Map<String, dynamic>;
 
-CoverageGraph? coverageGraph(String host, CoverageJson? payload) {
+CoverageGraph? coverageGraph(String host, CoverageJson? payload,
+    {CoverageGraph? status}) {
   if (payload == null || payload['enabled'] != true) return null;
   final revision = payload['revision'];
   if (revision is! String || revision.isEmpty || revision.length > 128) {
@@ -21,6 +23,10 @@ CoverageGraph? coverageGraph(String host, CoverageJson? payload) {
     revision: revision,
     asOf: stamp is int ? stamp : null,
     previous: payload['graph_previous'] == true,
+    // Only dynamic_status advertises this capability. A details response
+    // must still match its host, revision and graph times independently.
+    supportsSightings:
+        status?.supportsSightings ?? payload['no_location_pings'] == true,
   );
 }
 
