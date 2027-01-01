@@ -385,12 +385,15 @@ class RepeaterCoveragePanel extends StatelessWidget {
   final CoverageJson data;
   final String? contactPreset;
   final bool? expanded;
+  // Sheet-local disclosure state only. Evidence always comes from fresh data.
+  final Set<(String, String)>? expandedPeers;
   final ValueChanged<bool> onExpanded;
   const RepeaterCoveragePanel(
       {super.key,
       required this.data,
       this.contactPreset,
       this.expanded,
+      this.expandedPeers,
       required this.onExpanded});
 
   Widget _connection(bool ok) =>
@@ -452,6 +455,8 @@ class RepeaterCoveragePanel extends StatelessWidget {
         if (_rows(p['neighbours']).isNotEmpty)
           _VerifiedNeighbours(
               key: ValueKey(p['preset']),
+              preset: p['preset'],
+              expandedPeers: expandedPeers,
               peers: _rows(p['neighbours']).toList()),
       ]),
     );
@@ -477,33 +482,73 @@ class RepeaterCoveragePanel extends StatelessWidget {
 
 /// Shares the current repeater evaluation. Opening a row never queries the radio.
 class _VerifiedNeighbours extends StatelessWidget {
-  const _VerifiedNeighbours({super.key, required this.peers});
+  const _VerifiedNeighbours(
+      {super.key,
+      required this.peers,
+      required this.preset,
+      required this.expandedPeers});
   final List<CoverageJson> peers;
+  final String preset;
+  final Set<(String, String)>? expandedPeers;
+
+  void _remember(String id, bool open) {
+    if (open) {
+      expandedPeers?.add((preset, id));
+    } else {
+      expandedPeers?.remove((preset, id));
+    }
+  }
 
   @override
-  Widget build(BuildContext context) => _Disclosure(
-        title: Text('Verified neighbours (${peers.length})', style: _strong),
-        initial: false,
-        changed: (_) {},
-        body: () => [
-          for (final (i, peer) in peers.indexed)
-            _Disclosure(
-              key: ValueKey((peer['id'], peer['name'], i)),
-              title: Text(switch (peer['name']) {
-                final String s when s.trim().isNotEmpty => s,
-                _ => peer['id']?.toString() ?? 'Repeater'
-              }),
-              initial: false,
-              changed: (_) {},
-              body: () => [
-                if (peer['sent'] case final CoverageJson sent)
-                  ..._direction(context, 'Sent to this neighbour', sent),
-                if (peer['received'] case final CoverageJson received)
-                  ..._direction(context, 'Heard from this neighbour', received),
-              ],
-            )
-        ],
-      );
+  Widget build(BuildContext context) {
+    final names = <String>{};
+    final duplicates = <String>{};
+    final ids = <String>{};
+    final ambiguous = <String>{};
+    for (final peer in peers) {
+      final name = peer['name'];
+      if (name is String && !names.add(name)) duplicates.add(name);
+      final id = peer['id'];
+      if (id is String && !ids.add(id)) ambiguous.add(id);
+    }
+    String label(CoverageJson peer) {
+      final name = peer['name'];
+      final id = peer['id'];
+      if (name is! String || name.trim().isEmpty) {
+        return id?.toString() ?? 'Repeater';
+      }
+      return duplicates.contains(name) && id is String ? '$name · $id' : name;
+    }
+
+    return _Disclosure(
+      title: Text('Verified neighbours (${peers.length})', style: _strong),
+      initial: expandedPeers?.contains((preset, '')) ?? false,
+      changed: (open) => _remember('', open),
+      body: () => [
+        for (final (i, peer) in peers.indexed)
+          _Disclosure(
+            key: ValueKey((peer['id'], peer['name'], i)),
+            title: Text(label(peer)),
+            initial: peer['id'] is String &&
+                !ambiguous.contains(peer['id']) &&
+                (expandedPeers?.contains((preset, peer['id'] as String)) ??
+                    false),
+            changed: (open) {
+              final id = peer['id'];
+              if (id is String && id.isNotEmpty && !ambiguous.contains(id)) {
+                _remember(id, open);
+              }
+            },
+            body: () => [
+              if (peer['sent'] case final CoverageJson sent)
+                ..._direction(context, 'Sent to this neighbour', sent),
+              if (peer['received'] case final CoverageJson received)
+                ..._direction(context, 'Heard from this neighbour', received),
+            ],
+          )
+      ],
+    );
+  }
 
   List<Widget> _direction(
       BuildContext context, String title, CoverageJson evidence) {

@@ -11502,6 +11502,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     }
 
     bool? connectivityExpanded;
+    final expandedPeers = <(String, String)>{};
     CoverageRefreshContext? evaluated;
     CoverageGraph? evaluatedGraph;
     Future<CoverageJson?>? evaluation;
@@ -11708,6 +11709,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                                       data: snap.data!,
                                       contactPreset: contactPreset,
                                       expanded: connectivityExpanded,
+                                      expandedPeers: expandedPeers,
                                       onExpanded: (open) => connectivityExpanded = open,
                                     );
                                   },

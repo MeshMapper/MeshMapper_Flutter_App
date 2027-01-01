@@ -154,7 +154,9 @@ void main() {
         }
       }
     ];
+    final expandedPeers = <(String, String)>{};
     Widget panel() => surface(RepeaterCoveragePanel(
+        expandedPeers: expandedPeers,
         data: data,
         expanded: true,
         onExpanded: (_) => fail('Changed repeater disclosure')));
@@ -180,10 +182,21 @@ void main() {
     report
       ..clear()
       ..addAll({'heard_at': now - 30, 'snr': -5});
+    // The map temporarily unmounts the panel during graph refresh.
+    await tester.pumpWidget(const SizedBox.shrink());
+    preset['neighbours'].insert(0, <String, dynamic>{
+      'name': 'Hill',
+      'id': 'ABCD45',
+      'sent': <String, dynamic>{'hours': 19}
+    });
     await tester.pumpWidget(panel());
+    expect(find.text('Hill · ABCD45'), findsOneWidget);
+    expect(find.textContaining('19 distinct hours'), findsNothing);
     expect(find.textContaining('Last qualified'), findsNothing);
     expect(find.textContaining('Last heard · −5 dB'), findsOneWidget);
-    await tap('Hill');
+    await tap('Hill · ABC123');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(panel());
     expect(find.textContaining('distinct hours'), findsNothing);
     preset.remove('neighbours');
     await tester.pumpWidget(panel());
