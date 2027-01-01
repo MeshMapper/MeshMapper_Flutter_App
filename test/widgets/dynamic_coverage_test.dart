@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show Tristate;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -252,6 +253,103 @@ void main() {
     expect(tapped, (id, '910.525,125,7'));
     expect(tester.takeException(), isNull);
   });
+
+  for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
+    testWidgets('long square disclosure, refresh and signal labels on $platform',
+        (tester) async {
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      bool expanded = false;
+      Object? tapped;
+      String keyFor(int n) => n.toRadixString(16).padLeft(64, '0');
+      Widget sheet(int connected, int total, {bool breakdown = true}) {
+        final square = fixture()['square']['square'] as CoverageJson;
+        square['total_repeaters'] = total;
+        square['connected_repeaters'] = connected;
+        square['dc'] = connected > 0;
+        square['responders'] = [
+          if (breakdown)
+            for (var i = 1; i <= total; i++)
+              <String, dynamic>{
+                'id': keyFor(i),
+                'presets': [
+                  <String, dynamic>{
+                    'preset': '910.525,62.5,7',
+                    'connected': i <= connected,
+                    'rx_snr': -i,
+                    'tx_snr': i,
+                    'count': 2
+                  }
+                ]
+              }
+        ];
+        return MaterialApp(
+          theme: ThemeData(platform: platform),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(textScaler: const TextScaler.linear(1.7)),
+                child: CellSummarySheet(
+                  isImperial: false,
+                  recordedLabels: true,
+                  onMinimize: () {},
+                  summaryFuture: Future.value(GridSummary.fromPoints(
+                      [{'status': 6}], RepeaterLookup.fromRepeaters([]))),
+                  connectivity: SquareCoveragePanel(
+                    square: square,
+                    expanded: expanded,
+                    onExpanded: (value) => expanded = value,
+                    nameFor: (key) => 'Station ${int.parse(key, radix: 16)}',
+                    open: (id, preset) => tapped = (id, preset),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      await tester.pumpWidget(sheet(2, 14));
+      await tester.pumpAndSettle();
+      final title = find.textContaining('2 of 14 repeaters');
+      expect(find.text('Station 1'), findsNothing);
+      await tester.ensureVisible(title);
+      await tester.pumpAndSettle();
+      Tristate state() =>
+          tester.getSemantics(title).getSemanticsData().flagsCollection.isExpanded;
+      expect(state(), Tristate.isFalse);
+      await tester.tap(title);
+      await tester.pumpAndSettle();
+      expect(state(), Tristate.isTrue);
+      final last = find.text('RX −14 dB · TX +14 dB');
+      expect(last.hitTestable(), findsNothing);
+      await tester.ensureVisible(last);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(last).semanticsLabel,
+          'Received by companions, −14 dB, Received by the repeater, +14 dB');
+      await tester.tap(last);
+      expect(tapped, (keyFor(14), '910.525,62.5,7'));
+      await tester.pumpWidget(sheet(0, 5));
+      await tester.pumpAndSettle();
+      expect(find.text('Station 5'), findsOneWidget);
+      expect(find.text('Station 14'), findsNothing);
+      final smaller = find.textContaining('0 of 5 repeaters');
+      await tester.ensureVisible(smaller);
+      await tester.pumpAndSettle();
+      await tester.tap(smaller);
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(sheet(2, 14));
+      await tester.pumpAndSettle();
+      expect(find.text('Station 1'), findsNothing);
+      await tester.pumpWidget(sheet(2, 14, breakdown: false));
+      await tester.pumpAndSettle();
+      expect(title, findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   Widget cellSheet(CoverageJson square, {bool covered = false}) {
     final points = <CoverageJson>[
