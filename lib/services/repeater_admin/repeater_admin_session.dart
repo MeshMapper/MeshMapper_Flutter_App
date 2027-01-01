@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../utils/debug_logger_io.dart';
@@ -433,10 +434,20 @@ class RepeaterAdminSession extends ChangeNotifier {
       final page = parseNeighbourPage(data, prefixLen: kNeighbourPrefixLen);
       _neighbourPagesFetched++;
       _neighboursTotal = page.total;
+      // Every page reports ages relative to its own fetch. The upload
+      // format uses one clock, so rebase ages without moving any hearing.
+      final fetched = clock.now();
+      final previous = _neighboursFetchedAt ?? fetched;
+      final anchor = fetched.isAfter(previous) ? fetched : previous;
+      int elapsed(DateTime from) =>
+          anchor.millisecondsSinceEpoch ~/ 1000 -
+          from.millisecondsSinceEpoch ~/ 1000;
       _neighbours = List.unmodifiable([
-        ..._neighbours,
-        ...page.entries
-            .map((n) => n.withName(_neighbourNameFor?.call(n.prefixHex))),
+        for (final entry in _neighbours) entry.agedBy(elapsed(previous)),
+        for (final entry in page.entries)
+          entry
+              .agedBy(elapsed(fetched))
+              .withName(_neighbourNameFor?.call(entry.prefixHex)),
       ]);
       if (page.returned == 0) _neighboursExhausted = true;
       if (_neighbourPagesFetched >= kNeighbourMaxPages &&
@@ -444,7 +455,7 @@ class RepeaterAdminSession extends ChangeNotifier {
         debugWarn('[RADMIN] Neighbour pager stopped at the '
             '$kNeighbourMaxPages page brake');
       }
-      _neighboursFetchedAt ??= DateTime.now();
+      _neighboursFetchedAt = anchor;
       _lastError = null;
       debugLog('[RADMIN] Neighbours page $_neighbourPagesFetched: '
           '${page.returned} of ${page.total} (offset $offset, '

@@ -2738,7 +2738,10 @@ the app shows as "This region does not support claiming yet."
   runs the ACL proof and returns `{login, acl, perms, fw_level}`; `NeighboursModule` allows
   admin or guest access and returns
   `{fetched_at, total, entries}` for the pages the user loaded, capped at 300, with `total`
-  the repeater's own count so the server knows the table may be partial. A later module is one class here and one
+  the repeater's own count so the server knows the table may be partial. Each page
+  has its own fetch time. The session expresses all ages relative to the latest page
+  timestamp so `fetched_at - heard_secs_ago` survives Load more and upload retries.
+  A later module is one class here and one
   server action.
 - **API** (`repeater_admin_api.dart`, `RepeaterAdminApi`): `claim`, `unclaim`, `mine`,
   `neighbours`, all `POST /wardrive-api.php/repeater` with `session_id`, `action`,

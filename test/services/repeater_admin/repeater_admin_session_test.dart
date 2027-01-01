@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/services/meshcore/buffer_utils.dart';
 import 'package:mesh_mapper/services/meshcore/connection.dart';
@@ -8,6 +9,7 @@ import 'package:mesh_mapper/services/meshcore/protocol_constants.dart';
 import 'package:mesh_mapper/services/meshcore/scope_lease.dart';
 import 'package:mesh_mapper/services/repeater_admin/manage_target.dart';
 import 'package:mesh_mapper/services/repeater_admin/repeater_admin_models.dart';
+import 'package:mesh_mapper/services/repeater_admin/repeater_admin_module.dart';
 import 'package:mesh_mapper/services/repeater_admin/repeater_admin_session.dart';
 
 import '../meshcore/fake_companion_transport.dart';
@@ -533,6 +535,33 @@ void main() {
       final req = transport.writes.last.sublist(33);
       return req[3] | (req[4] << 8);
     }
+
+    test('delayed pages and retries preserve both original hearing times',
+        () async {
+      await loginAsAdmin();
+      var now = 1700000000;
+      await withClock(
+          Clock(() => DateTime.fromMillisecondsSinceEpoch(now * 1000)),
+          () async {
+        final first = session.fetchNeighbours();
+        await answerBinary(page(total: 2, returned: 1, fill: 0));
+        expect(await first, isTrue);
+        now += 75;
+        final more = session.loadMoreNeighbours();
+        await answerBinary(page(total: 2, returned: 1, fill: 2));
+        expect(await more, isTrue);
+        final module = NeighboursModule();
+        final payload = await module.run(session);
+        final stamp = payload['fetched_at'] as int;
+        final entries = payload['entries'] as List;
+        expect(entries.first['prefix'], '0000000000000000');
+        expect(entries.last['snr'], -1.0);
+        expect(stamp - (entries.first['heard_secs_ago'] as int), 1699999990);
+        expect(stamp - (entries.last['heard_secs_ago'] as int), 1700000065);
+        now += 45 * 86400;
+        expect(await module.run(session), payload);
+      });
+    });
 
     test('fetch is one page, load more is the next', () async {
       await loginAsAdmin();

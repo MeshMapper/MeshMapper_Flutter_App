@@ -288,6 +288,16 @@ class RepeaterNeighbour {
     this.name,
   });
 
+  /// Express the same hearing relative to a later table timestamp.
+  RepeaterNeighbour agedBy(int seconds) => seconds == 0
+      ? this
+      : RepeaterNeighbour(
+          prefixHex: prefixHex,
+          heardSecsAgo: heardSecsAgo + seconds,
+          snrDb: snrDb,
+          name: name,
+        );
+
   /// Returns a copy of this row with [name] applied.
   RepeaterNeighbour withName(String? name) => RepeaterNeighbour(
         prefixHex: prefixHex,
