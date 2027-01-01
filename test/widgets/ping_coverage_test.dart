@@ -120,6 +120,55 @@ void main() {
     });
   }
 
+  for (final stale in [false, true]) {
+    testWidgets(
+        'open refreshed responder only in its current view (stale: $stale)',
+        (tester) async {
+      final app = _App(300);
+      final view = ValueNotifier<CoverageView?>(app.current(1));
+      addTearDown(app.dispose);
+      addTearDown(view.dispose);
+      Object? opened;
+      await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+        value: app,
+        child: MaterialApp(
+          initialRoute: '/marker',
+          home: const Scaffold(body: Text('Map')),
+          routes: {
+            '/marker': (_) => Scaffold(
+                  body: PingCoverageSection(
+                    lat: 45.25,
+                    lon: -75.2,
+                    enabled: true,
+                    coverage: view,
+                    openRepeater: (id, preset) => opened = (id, preset),
+                  ),
+                ),
+          },
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Direct contact'));
+      await tester.pumpAndSettle();
+      const preset = '910.525,62.5,7';
+      app.radio = preset;
+      view.value = app.current(2);
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('0 of 1 repeater'));
+      await tester.pumpAndSettle();
+      final id = app.repeaters.single.hexId;
+      final row = find.byKey(ValueKey((id, preset)));
+      await tester.ensureVisible(row);
+      await tester.pumpAndSettle();
+      if (stale) app.radio = null;
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(opened, stale ? null : (id, preset));
+      expect(find.byType(PingCoverageSection),
+          stale ? findsOneWidget : findsNothing);
+    });
+  }
+
   for (final grid in [100, 300]) {
     testWidgets(
         'marker, map and square share $grid m results, even after refresh',
@@ -231,7 +280,16 @@ class _App extends ChangeNotifier implements AppStateProvider {
   @override
   ZoneGroup? get zoneGroup => null;
   @override
-  List<Repeater> get repeaters => [];
+  List<Repeater> get repeaters => [
+        Repeater(
+            id: 'AB',
+            hexId: 'AB' * 32,
+            name: 'Downtown',
+            lat: 45.3,
+            lon: -75.2,
+            enabled: 1,
+            lastHeard: 0),
+      ];
   @override
   List<CoverageJson> get regionBorders => [
         {
@@ -250,11 +308,12 @@ class _App extends ChangeNotifier implements AppStateProvider {
     notifyListeners();
   }
 
+  String? radio;
   @override
   CoverageRefreshContext get coverageOverlayContext => (
         host: zoneCode,
         gridSize: preferences.coverageGridSize,
-        radioKey: null,
+        radioKey: radio,
         recentDays: null,
       );
   CoverageView current(int poll) => (
@@ -269,7 +328,23 @@ class _App extends ChangeNotifier implements AppStateProvider {
   Future<CoverageJson?> fetchOverlayDetails(CoverageJson fields) async {
     reads.add(fields);
     return {
-      'square': {'st': 2, 'dc': connected, 'source': 'discovery'}
+      'square': {
+        'st': 2,
+        'dc': connected,
+        'source': 'discovery',
+        if (radio != null) ...{
+          'total_repeaters': 1,
+          'connected_repeaters': 0,
+          'responders': [
+            {
+              'id': repeaters.single.hexId,
+              'presets': [
+                {'preset': radio, 'connected': false}
+              ]
+            }
+          ]
+        }
+      }
     };
   }
 

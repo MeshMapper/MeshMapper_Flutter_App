@@ -16,6 +16,12 @@ typedef CoverageView = ({
   int poll
 });
 
+typedef _ResponderSelection = ({
+  String id,
+  String preset,
+  CoverageRefreshContext view,
+});
+
 /// Keep the event route mounted underneath its square. Both views share
 /// one signed answer per refresh. Only opening the full chart needs points.
 class PingCoverageSection extends StatefulWidget {
@@ -95,24 +101,31 @@ class _PingCoverageSectionState extends State<PingCoverageSection> {
                 open: () async {
                   expanded = sightings = false;
                   final contact =
-                      await showModalBottomSheet<({String id, String preset})>(
+                      await showModalBottomSheet<_ResponderSelection>(
                     context: ctx,
                     isScrollControlled: true,
                     useSafeArea: true,
                     builder: (_) => section(full: true),
                   );
-                  if (!mounted || !ctx.mounted || contact == null) return;
+                  // The sheet may have refreshed under a different preset
+                  // or time filter since it opened. Use the tapped row's view.
+                  if (!mounted ||
+                      !ctx.mounted ||
+                      contact == null ||
+                      contact.view != app.coverageOverlayContext) {
+                    return;
+                  }
                   final openRepeater = widget.openRepeater;
                   Navigator.pop(ctx);
                   WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (view == app.coverageOverlayContext) {
+                    if (contact.view == app.coverageOverlayContext) {
                       openRepeater(contact.id, contact.preset);
                     }
                   });
                 },
               );
             }
-            if (result == null || steps == null) {
+            if (result == null || steps == null || view == null) {
               return const SafeArea(
                   child: Padding(
                       padding: EdgeInsets.all(24),
@@ -149,8 +162,8 @@ class _PingCoverageSectionState extends State<PingCoverageSection> {
                           nameFor: (id) => lookup.resolveByHex(id)?.name,
                           expanded: expanded,
                           onExpanded: (v) => expanded = v,
-                          open: (id, preset) =>
-                              Navigator.pop(ctx, (id: id, preset: preset)),
+                          open: (id, preset) => Navigator.pop(
+                              ctx, (id: id, preset: preset, view: view)),
                         )
                       : Text(snap.connectionState != ConnectionState.done
                           ? 'Checking coverage…'
