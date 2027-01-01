@@ -104,6 +104,20 @@ void main() {
 
     final s = GridSummary.fromPoints(points, lookup);
 
+    test('inferred colour never changes recorded Discovery or echo counts', () {
+      final raw = <Map<String, dynamic>>[
+        {'status': 6, 'dc': 1},
+        {'status': 6},
+        {'status': 3, 'dc': 1},
+      ];
+      final recorded = GridSummary.fromPoints(raw, lookup);
+      expect((recorded.disc, recorded.dead, recorded.bidir), (2, 1, 0));
+      expect(dominantCoverageStatus(raw), 2);
+      raw.add({'status': 1});
+      expect(GridSummary.fromPoints(raw, lookup).bidir, 1);
+      expect(dominantCoverageStatus(raw), 1);
+    });
+
     test('per-status counts + total', () {
       expect(s.total, 8);
       expect(s.bidir, 2);
