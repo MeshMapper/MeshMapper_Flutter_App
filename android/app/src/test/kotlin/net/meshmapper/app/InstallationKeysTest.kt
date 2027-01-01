@@ -388,6 +388,20 @@ class InstallationKeysTest {
         assertEquals(setOf(old), pairs.keys)
     }
 
+    @Test fun bootReportKeepsOnlyKnownValuesAndToleratesMissingProperties() {
+        assertEquals(mapOf("boot" to "orange", "locked" to "0"), bootReport {
+            when (it) {
+                "ro.boot.verifiedbootstate" -> "orange"
+                "ro.boot.flash.locked" -> "0"
+                else -> error("unexpected property")
+            }
+        })
+        assertEquals(mapOf("boot" to "unknown", "locked" to "unknown"), bootReport {
+            if (it == "ro.boot.flash.locked") throw IOException("private")
+            "orange.private"
+        })
+    }
+
     @Test fun onlyChallengedGenerationMarksAProviderFailure() {
         val provider = java.security.ProviderException("private")
         val failure = AttestationGenerationFailure(provider)

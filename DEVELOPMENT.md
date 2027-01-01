@@ -1783,9 +1783,11 @@ attest, or after the repeated Android generation failure described below.
 A new application after withdrawal needs fresh consent. Never ship a verified
 distribution with the personal build override.
 
-During first Android enrollment only, the app remembers one provider failure
-generating a challenged request key. A second failure before any enrollment
-is sent offers **Sign in with MeshMapper** or, for a signed-in account,
+During first Android enrollment only, the app remembers a provider failure
+generating a challenged request key. Android Keystore error 16 with retry
+policy 2 (a temporary shortage of attestation keys) counts separately.
+A second failure of the same kind before any enrollment is sent offers
+**Sign in with MeshMapper** or, for a signed-in account,
 **Request personal uploads**. **Retry verification** stays available in
 **Settings > Installation Status**. **Learn more** opens the public wiki
 without sending any installation or account details.
@@ -1808,12 +1810,15 @@ Never replace a registered key as part of this retry.
 The checkpoint survives a restart or an expired challenge. An intervening
 different native error clears the first failure. The local `androidKeyFailed`
 status never claims the device lacks attestation. Only the explicit
-`portal_consent` exchange reports `android_key_failed` in
-`X-MM-Portal-Fallback`. This describes two local key creation failures.
-It carries no native error details and has no effect on approval.
+`portal_consent` exchange sends the report in `X-MM-Portal-Fallback`.
+Provider failures use `android_key_failed`. Two consecutive shortages need
+no minimum interval and use `android_keys.16.2.<boot>.<locked>`. The final
+two fields come from the second attempt's Verified Boot and flash lock
+properties, each defaulting to `unknown`. These are unverified diagnostics.
+Never use them to decide eligibility or claim a verified boot state.
 The driver must opt in, sign in, authorize in the browser and receive approval
-for a separate key. No failure grants access. A known transient Android error,
-an outage, a lock, a refused proof, a lost response or a rotation never counts.
+for a separate key. Other transient Android errors, outages, locks, refused
+proofs, lost responses and rotations never qualify.
 
 "Cannot attest" is the native peer's `unsupported` code and nothing else.
 iOS reports it when `DCAppAttestService.isSupported` is false or the build

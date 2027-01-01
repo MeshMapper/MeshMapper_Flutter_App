@@ -723,8 +723,8 @@ class GrantCoordinator extends ChangeNotifier {
               journal: {
                 'method': _verified.wire,
                 'signedBuild': build,
-                if (_journal['generationFailed'] == 1)
-                  'generationFailed': 1,
+                if (_journal['generationFailed'] case final failure?)
+                  'generationFailed': failure,
                 if (_verified == AuthProvider.apple)
                   'reserveApple': _alias(NativeKeyKind.apple),
               }));
@@ -776,7 +776,8 @@ class GrantCoordinator extends ChangeNotifier {
   InstallationState _personalBase(String alias) {
     final fallback = switch (_hold) {
       AuthStatus.deviceUnsupported => 'device_unsupported',
-      AuthStatus.androidKeyFailed => 'android_key_failed',
+      AuthStatus.androidKeyFailed =>
+        _journal['portalFallback'] ?? 'android_key_failed',
       _ when _state == null && personalBuild => 'personal_build',
       _ => _journal['portalFallback'],
     };
@@ -1242,17 +1243,22 @@ class GrantCoordinator extends ChangeNotifier {
       if (initial && method == AuthProvider.android && _hold == null) {
         // Count only actual Android provider failures creating a challenged
         // key. Never infer missing hardware or send a device_unsupported hint.
-        if (failure.generationFailed) {
-          if (_journal['generationFailed'] == 1) {
+        // Keep retryable key shortages separate from permanent failures.
+        // The original provider marker is 1 in existing checkpoints.
+        final report = failure.shortageReport;
+        if (failure.generationFailed || report != null) {
+          final Object kind = report == null ? 1 : 'shortage';
+          if (_journal['generationFailed'] == kind) {
             final pending = _state!;
             await _save(epoch, pending.checkpoint(journal: {
               ..._confirmed(pending),
               'hold': AuthStatus.androidKeyFailed.name,
+              if (report != null) 'portalFallback': report,
             }));
             debugLog('[AUTH] repeated Android key generation failure');
             throw const GrantFailure(AuthStatus.androidKeyFailed);
           }
-          await _patch(epoch, {'generationFailed': 1});
+          await _patch(epoch, {'generationFailed': kind});
           debugLog('[AUTH] first Android key generation failure');
           throw const GrantFailure(AuthStatus.verificationUnavailable,
               androidKeyRetry: AndroidKeyRetry.firstFailure);

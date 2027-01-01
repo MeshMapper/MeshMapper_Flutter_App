@@ -5808,6 +5808,14 @@ void main() {
     expect(exchanges, hasLength(1));
   });
 
+  const shortage = {
+    'keystore': 16,
+    'retry': 2,
+    'attestationKeysUnavailable': true,
+    'boot': 'orange',
+    'locked': '0',
+  };
+
   test('repeated Android generation failures offer consent without a grant',
       () async {
     attestRefusal = 'unavailable';
@@ -5954,14 +5962,18 @@ void main() {
     expect(exchanges.single['purpose'], 'enroll');
   });
 
-  for (final signedIn in [false, true]) {
-    testWidgets('guided key fallback opens only the chosen step (signed in: $signedIn)',
+  for (final (signedIn, temporary) in [
+    (false, false), (true, false), (false, true), (true, true),
+  ]) {
+    testWidgets('guided key fallback opens only the chosen step (signed in: $signedIn, temporary: $temporary)',
         (tester) async {
       final app = (await tester.runAsync(() async {
         if (!signedIn) await portal.logout();
         final app = await provider((_, __, ___, ____) async => fail('no drive'));
         attestRefusal = 'unavailable';
-        attestDetails = {'generationFailed': true, 'keystore': 16, 'retry': 1};
+        attestDetails = temporary
+            ? shortage
+            : {'generationFailed': true, 'keystore': 16, 'retry': 1};
         await expectLater(require(), failed);
         await expectLater(coordinator.verifyAgain(), failed);
         return app;
@@ -6048,7 +6060,74 @@ void main() {
     expect(starts, isEmpty);
   });
 
-  test('transient Android generation failures never offer consent', () async {
+  test('two Android key shortages offer consent but never grant access', () async {
+    attestRefusal = 'unavailable';
+    attestDetails = shortage;
+    await expectLater(require(), failed);
+    expect(coordinator.canConsent, isFalse);
+    expect(coordinator.androidKeyRetry, AndroidKeyRetry.firstFailure);
+    await expectLater(coordinator.verifyAgain(), failed);
+    expect(coordinator.canConsent, isTrue);
+    expect(coordinator.hasMappingGrant, isFalse);
+    expect(exchanges, isEmpty);
+    expect(browser, isEmpty);
+    await restart();
+    expect(coordinator.canConsent, isTrue);
+    await coordinator.beginConsent(AuthPurpose.portalConsent);
+    expect(coordinator.hasMappingGrant, isFalse);
+    await callback();
+    expect(fallbackReports, ['android_keys.16.2.orange.0']);
+    expect((await require()).provider, AuthProvider.portal);
+  });
+
+  test('shortages survive expired challenges and filter device properties', () async {
+    attestRefusal = 'unavailable';
+    attestDetails = {...shortage, 'boot': 'private', 'locked': 1};
+    await expectLater(require(), failed);
+    time += 121;
+    await restart();
+    await expectLater(coordinator.verifyAgain(fresh: true), failed);
+    expect(coordinator.canConsent, isTrue);
+    await coordinator.beginConsent(AuthPurpose.portalConsent);
+    await callback();
+    expect(fallbackReports, ['android_keys.16.2.unknown.unknown']);
+  });
+
+  test('unrelated failures interrupt consecutive Android key shortages', () async {
+    attestRefusal = 'unavailable';
+    for (final details in [
+      shortage,
+      {...shortage, 'retry': 3},
+      shortage,
+      {...shortage, 'keystore': 7},
+      shortage,
+      {'generationFailed': true, 'category': 'provider'},
+      shortage,
+    ]) {
+      attestDetails = details;
+      await expectLater(coordinator.verifyAgain(), failed);
+      expect(coordinator.canConsent, isFalse);
+    }
+    attestRefusal = null;
+    expect((await coordinator.verifyAgain()).provider, AuthProvider.android);
+    expect(coordinator.canConsent, isFalse);
+  });
+
+  test('shortages during rotation leave the verified installation intact',
+      () async {
+    final old = await require();
+    build = 'two';
+    await restart();
+    attestRefusal = 'unavailable';
+    attestDetails = shortage;
+    for (var i = 0; i < 2; i++) {
+      await expectLater(coordinator.verifyAgain(fresh: true), failed);
+      expect(coordinator.canConsent, isFalse);
+      expect(store.state!.installId, old.installId);
+    }
+  });
+
+  test('unclassified transient Android errors never offer consent', () async {
     attestRefusal = 'unavailable';
     for (final policy in [2, 3, 4]) {
       attestDetails = {'keystore': 16, 'retry': policy};

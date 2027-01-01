@@ -93,12 +93,12 @@ String verificationMessage(AuthStatus status,
       AuthStatus.unknown => 'MeshMapper couldn’t verify upload access.',
     };
 
-const _keyFailure = 'Android couldn’t create a verification key. '
-    'Your phone may not support hardware key attestation.';
+const _keyFailure =
+    'Android couldn’t complete hardware key attestation after two attempts.';
 
 String _keyAdvice(AndroidKeyRetry retry) => switch (retry) {
       AndroidKeyRetry.firstFailure =>
-        'If it fails again, you can request personal uploads.',
+        'If it fails again for the same reason, you can request personal uploads.',
       AndroidKeyRetry.connectivity =>
         'Check your internet connection so Android can get verification keys, then try again.',
       AndroidKeyRetry.update =>

@@ -25,6 +25,7 @@ import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -74,6 +75,32 @@ internal fun installationCode(error: Exception): String = when (error) {
 
 internal class AttestationGenerationFailure(cause: ProviderException) : ProviderException(cause)
 
+// Best-effort device observations, never an attestation result. Only query
+// the two named properties on the installation worker, with bounded waits.
+private fun readBootProperty(name: String): String? {
+    if (Build.VERSION.SDK_INT < 33) return null
+    val process = ProcessBuilder("/system/bin/getprop", name).start()
+    return try {
+        if (process.waitFor(250, TimeUnit.MILLISECONDS) && process.exitValue() == 0)
+            process.inputStream.bufferedReader().use { it.readLine() }
+        else null
+    } finally {
+        process.destroy()
+    }
+}
+
+internal fun bootReport(read: (String) -> String?): Map<String, String> {
+    fun value(name: String, vararg allowed: String): String = try {
+        read(name)?.takeIf { it in allowed } ?: "unknown"
+    } catch (_: Exception) {
+        "unknown"
+    }
+    return mapOf(
+        "boot" to value("ro.boot.verifiedbootstate", "green", "yellow", "orange", "red"),
+        "locked" to value("ro.boot.flash.locked", "0", "1")
+    )
+}
+
 // ProviderException can wrap the actionable Keystore error. Only public
 // codes and fixed categories cross the channel, never messages or aliases.
 internal fun installationDiagnostics(error: Exception): Map<String, Any>? {
@@ -86,6 +113,11 @@ internal fun installationDiagnostics(error: Exception): Map<String, Any>? {
             val retry = if (cause.isTransientFailure) cause.retryPolicy
                 else android.security.KeyStoreException.RETRY_NEVER
             val details = mapOf("keystore" to cause.numericErrorCode, "retry" to retry)
+            if (generation && !cause.requiresUserAuthentication() &&
+                cause.numericErrorCode == android.security.KeyStoreException.ERROR_ATTESTATION_KEYS_UNAVAILABLE &&
+                retry == android.security.KeyStoreException.RETRY_WITH_EXPONENTIAL_BACKOFF) {
+                return details + ("attestationKeysUnavailable" to true) + bootReport(::readBootProperty)
+            }
             if (generation && !cause.isTransientFailure && !cause.requiresUserAuthentication() &&
                 cause.numericErrorCode != android.security.KeyStoreException.ERROR_PERMISSION_DENIED) {
                 return details + ("generationFailed" to true)

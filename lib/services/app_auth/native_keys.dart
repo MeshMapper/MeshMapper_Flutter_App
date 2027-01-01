@@ -13,11 +13,12 @@ enum NativeKeyFailure { unavailable, unsupported, denied, locked, missing }
 
 class NativeKeyException implements Exception {
   const NativeKeyException(this.failure,
-      {this.retry, this.generationFailed = false});
+      {this.retry, this.generationFailed = false, this.shortageReport});
 
   final NativeKeyFailure failure;
   final AndroidKeyRetry? retry;
   final bool generationFailed;
+  final String? shortageReport;
 
   @override
   String toString() => 'NativeKeyException(${failure.name})';
@@ -264,9 +265,10 @@ class NativeKeys {
         // Only log the method we called and allowlisted diagnostics. Platform
         // exceptions and their messages can contain aliases or request data.
         final details = e.details;
-        final generationFailed = e.code == 'unavailable' &&
+        final challenged = e.code == 'unavailable' &&
             method == 'createRequestKey' &&
-            extra.containsKey('challenge') &&
+            extra.containsKey('challenge');
+        final generationFailed = challenged &&
             details is Map &&
             details['generationFailed'] == true;
         if (details case {
@@ -274,6 +276,21 @@ class NativeKeys {
           'retry': final int policy,
         }) {
           debugLog('[AUTH] $method keystore=$code retry=$policy');
+          if (challenged && code == 16 && policy == 2 &&
+              details['attestationKeysUnavailable'] == true) {
+            // Device observations only. Missing properties never change access.
+            final boot = switch (details['boot']) {
+              'green' || 'yellow' || 'orange' || 'red' => details['boot'],
+              _ => 'unknown',
+            };
+            final locked = switch (details['locked']) {
+              '0' || '1' => details['locked'],
+              _ => 'unknown',
+            };
+            debugLog('[AUTH] verified boot=$boot flash locked=$locked (device report)');
+            throw NativeKeyException(failure, retry: AndroidKeyRetry.later,
+                shortageReport: 'android_keys.16.2.$boot.$locked');
+          }
           // Android KeyStoreException.RETRY_* (API 33+, reboot on 34+).
           throw NativeKeyException(failure,
               generationFailed: generationFailed && policy == 1,

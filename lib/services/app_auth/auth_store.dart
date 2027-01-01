@@ -160,10 +160,10 @@ class InstallationState {
         'retryUpgrade' ||
         'codeUntil' =>
           field.value is int && (field.value as int) >= 0,
-        'generationFailed' => field.value == 1,
+        'generationFailed' => field.value == 1 || field.value == 'shortage',
         'hold' => AuthStatus.values.any((status) => status.name == field.value),
         'portalFallback' => field.value is String &&
-            RegExp(r'^(device_unsupported|android_key_failed|personal_build|check\.[A-Za-z0-9_-]{43})$')
+            RegExp(r'^(device_unsupported|android_key_failed|android_keys\.16\.2\.(green|yellow|orange|red|unknown)\.(0|1|unknown)|personal_build|check\.[A-Za-z0-9_-]{43})$')
                 .hasMatch(field.value as String),
         'method' =>
           AuthProvider.values.any((provider) => provider.wire == field.value),
