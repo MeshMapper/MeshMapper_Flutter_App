@@ -2981,7 +2981,8 @@ void main() {
       await api.reserveTag(id, capture);
       final box = queue.testBox!;
       queue.testBox = null;
-      await expectLater(queue.finishTag(id, 1, 'FF(7.25)'), throwsA(anything));
+      const echoes = '00(5.00),004E(5.00),004E91(5.00),002A(null)';
+      await expectLater(queue.finishTag(id, 1, echoes), throwsA(anything));
       queue.testBox = box;
       if (restart) await Hive.close();
       final rebound = restart ? ApiQueueService(apiService: api) : queue;
@@ -2991,7 +2992,9 @@ void main() {
       }
       await api.requestAuth(
           reason: 'connect', publicKey: 'aa' * 32, lat: 0, lon: 0);
-      expect(rebound.testBox!.values.single.heardRepeats, 'FF(7.25)');
+      final recovered = rebound.testBox!.values.single;
+      expect(recovered.heardRepeats, echoes);
+      expect(recovered.toApiJson()['heard_repeats'], echoes);
       expect((await api.reserveTag(id, capture))?.counter, 2);
     });
   }

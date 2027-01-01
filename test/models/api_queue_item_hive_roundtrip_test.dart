@@ -114,6 +114,25 @@ void main() {
     await dir.delete(recursive: true);
   });
 
+  test('mixed echo widths and pass-through survive a cold queue retry',
+      () async {
+    const echoes = '00(5.00),004E(5.00),004E91(5.00),002A(null)';
+    final box = await Hive.openBox<ApiQueueItem>('echoes');
+    final item = ApiQueueItem.fromTx(
+        latitude: 45,
+        longitude: -75,
+        timestamp: 1780000000,
+        externalAntenna: false,
+        heardRepeats: echoes);
+    await box.add(item);
+    await box.close();
+    final reopened = await Hive.openBox<ApiQueueItem>('echoes');
+    final saved = reopened.getAt(0)!;
+    expect(saved.recordingRow()!['heard_repeats'], echoes);
+    expect(saved.toApiJson(), item.toApiJson());
+    expect(saved.toApiJson()['heard_repeats'], echoes);
+  });
+
   test('DISC preserves the selected SNR contract through storage and retry',
       () async {
     final box = await Hive.openBox<ApiQueueItem>('disc');

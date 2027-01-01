@@ -68,6 +68,7 @@ class _FakeGps implements GpsService {
 
 class _FakeApiQueue implements ApiQueueService {
   final List<String> txHeard = [];
+  final List<String> rxHeard = [];
   final List<(double?, String?, double?)> txAltitude = [];
 
   @override
@@ -80,6 +81,9 @@ class _FakeApiQueue implements ApiQueueService {
         invocation.namedArguments[#altitudeAccuracy] as double?,
       ));
       return Future<void>.value();
+    }
+    if (invocation.memberName == #enqueueRx) {
+      rxHeard.add(invocation.namedArguments[#heardRepeats] as String);
     }
     if (invocation.memberName.toString().contains('enqueue')) {
       return Future<void>.value();
@@ -177,6 +181,61 @@ void main() {
       async.flushMicrotasks();
       expect(radio.count(CommandCodes.sendRawPacket), 0);
       expect(events.length, 4);
+      ping.dispose();
+    });
+  });
+
+  test(
+      'three-byte TX keeps received echo widths and separates forwarded replies',
+      () {
+    onScopeClock(PollingScopeRadio.new, (async, radio, conn) {
+      conn.fixtureCodec = MappingCodec.fixture;
+      conn.connect((_) async => null);
+      async.elapse(const Duration(seconds: 5));
+      expect(conn.mappingCodec, isNotNull);
+
+      final tracker = TxTracker()..carpeaterKeys = ['CD' * 32];
+      final queue = _FakeApiQueue();
+      final ping = PingService(
+        radioPermit: (_) => RadioPermit(() => true),
+        gpsService: _FakeGps(),
+        connection: conn,
+        apiQueue: queue,
+        wakelockService: _FakeWakelock(),
+        cooldownTimer: CooldownTimer(),
+        manualPingCooldownTimer: ManualPingCooldownTimer(),
+        rxWindowTimer: RxWindowTimer(),
+        discoveryWindowTimer: DiscoveryWindowTimer(),
+        deviceId: 'TEST',
+        txTracker: tracker,
+        hopBytes: 3,
+      )
+        ..getSessionId = (() => 'PAR-20260611-0013')
+        ..reserveTag = ((_, __) async => const IssuedTag(1, '2YVNPAr5OIw'));
+      ping.sendTxPing(manual: true);
+      async.flushMicrotasks();
+      radio.emit([ResponseCodes.ok]);
+      async.flushMicrotasks();
+      expect(radio.count(CommandCodes.sendRawPacket), 1);
+      void receive(int width, List<int> path) {
+        final descriptor = ((width - 1) << 6) | (path.length ~/ width);
+        tracker.handlePacket(PacketMetadata.fromRawPacket(
+            raw: Uint8List.fromList(
+                [0x19, descriptor, ...path, ...tracker.sentPayload!]),
+            snr: 5,
+            rssi: -80));
+        async.flushMicrotasks();
+      }
+
+      receive(1, [0]);
+      receive(2, [0, 0x4e]);
+      receive(3, [0, 0x4e, 0x91]);
+      receive(2, [0xcd, 0xcd, 0, 0x2a]); // Personal CARpeater
+      receive(2, [0xab, 0xcd, 0, 0x3b]); // Multi-hop
+      async.elapse(const Duration(seconds: 6));
+      expect(queue.txHeard, ['00(5.00),004E(5.00),004E91(5.00),002A(null)']);
+      expect(queue.rxHeard, ['003B(5.00)']);
+      expect(radio.count(CommandCodes.sendRawPacket), 1);
       ping.dispose();
     });
   });
