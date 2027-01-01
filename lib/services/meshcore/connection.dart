@@ -1086,16 +1086,15 @@ class MeshCoreConnection {
           '[CONN] Frame 0x${responseCode.toRadixString(16).padLeft(2, '0')} '
           '($responseCode), ${frame.length} bytes: $frameDump');
 
-      // The reply ledger sees every frame first. While a lease command
-      // awaits its reply, the next reply frame is the lease's, exactly once,
-      // before the sign, own-reply, admin and legacy owners are consulted.
+      // A battery update can arrive during a default scope lookup. Match
+      // both by command before handing other replies to the FIFO or lease.
+      if (responseCode == ResponseCodes.batteryVoltage) {
+        _retireTypedReply(CommandCodes.getBatteryVoltage);
+        _onBatteryVoltageResponse(reader);
+        return;
+      }
       if (responseCode == ResponseCodes.defaultFloodScope) {
-        // A typed response can arrive before a delayed configuration OK.
-        // Retire only its own entry, never an unrelated claim.
-        final index = _repliesOwed.indexWhere(
-            (entry) => entry.command == CommandCodes.getDefaultFloodScope);
-        if (index >= 0) {
-          _repliesOwed.removeAt(index).expiry?.cancel();
+        if (_retireTypedReply(CommandCodes.getDefaultFloodScope)) {
           final waiter = _defaultScope;
           if (waiter != null && !waiter.isCompleted) waiter.complete(frame);
         }
@@ -1291,9 +1290,6 @@ class MeshCoreConnection {
           break;
         case ResponseCodes.stats:
           _onStatsResponse(reader);
-          break;
-        case ResponseCodes.batteryVoltage:
-          _onBatteryVoltageResponse(reader);
           break;
         case ResponseCodes.currTime:
           if (_getTimeCompleter != null && reader.remainingBytesCount >= 4) {
@@ -2516,6 +2512,15 @@ class MeshCoreConnection {
         }
       });
     }
+  }
+
+  /// Retire only the matching request, even if an earlier command is
+  /// still waiting for its reply or the radio sent an unsolicited update.
+  bool _retireTypedReply(int command) {
+    final index = _repliesOwed.indexWhere((entry) => entry.command == command);
+    if (index < 0) return false;
+    _repliesOwed.removeAt(index).expiry?.cancel();
+    return true;
   }
 
   /// Counts [code] against the ledger. Returns true when the frame is a

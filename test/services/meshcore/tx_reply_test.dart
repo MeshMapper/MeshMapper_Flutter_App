@@ -350,6 +350,37 @@ void main() {
     });
   });
 
+  for (final polled in [false, true]) {
+    final kind = polled ? 'polled' : 'unsolicited';
+    test('$kind battery data leaves the default scope request pending', () {
+      onFakeClock(() => _RawRadio()..scope = null, (async, radio, conn) {
+        conn.fixtureCodec = MappingCodec.fixture;
+        conn.connect((_) async => null);
+        async.elapse(const Duration(seconds: 1));
+
+        var sent = false;
+        conn.sendPing(ping, hopBytes: 2).then((_) => sent = true);
+        async.flushMicrotasks();
+        expect(radio.writes.last.first, CommandCodes.getDefaultFloodScope);
+        if (polled) {
+          conn.getBatteryVoltage();
+        } else {
+          radio.emit([ResponseCodes.batteryVoltage, 0xd3, 0x0f]);
+        }
+        async.flushMicrotasks();
+        if (!polled) expect(conn.lastBatteryPercent, 88);
+
+        radio.emit([ResponseCodes.defaultFloodScope]);
+        async.flushMicrotasks();
+        expect(radio.writes.last.first, CommandCodes.sendRawPacket);
+        radio.emit([ResponseCodes.ok]);
+        async.flushMicrotasks();
+        expect(sent, isTrue);
+        expect(conn.repliesOwedCount, 0);
+      });
+    });
+  }
+
   test('the radio default uses the actual key and blocks invalid state', () {
     final key = Uint8List.fromList(List.filled(16, 3));
     final scopeFrame = [28, 89, ...List.filled(30, 0), ...key];
