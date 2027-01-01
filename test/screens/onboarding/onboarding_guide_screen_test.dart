@@ -8,6 +8,7 @@ import 'package:mesh_mapper/providers/app_state_provider.dart';
 import 'package:mesh_mapper/screens/onboarding/onboarding_guide_pages.dart';
 import 'package:mesh_mapper/screens/onboarding/onboarding_guide_screen.dart';
 import 'package:mesh_mapper/utils/ping_colors.dart';
+import 'package:mesh_mapper/services/server_config.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -605,7 +606,13 @@ void main() {
       findsNothing,
     );
 
-    const expectedColors = <String, Color>{
+    const expectedColors = ServerConfig.dynamicCoverage ? <String, Color>{
+      'Connected': Color(0xFF7EE094),
+      'Direct contact': Color(0xFF51D4E9),
+      'Uplink only': Color(0xFFFD8928),
+      'Receive only': Color(0xFF7D54C7),
+      'No reply': Color(0xFFE04F5D),
+    } : <String, Color>{
       'BIDIR': Color(0xFF7EE094),
       'DISC': Color(0xFF51D4E9),
       'TX': Color(0xFFFD8928),
@@ -613,6 +620,9 @@ void main() {
       'DEAD': Color(0xFF9E9689),
       'DROP': Color(0xFFE04F5D),
     };
+    if (ServerConfig.dynamicCoverage) {
+      expect(find.byKey(const ValueKey('guide-coverage-result-DEAD')), findsNothing);
+    }
     for (final entry in expectedColors.entries) {
       final row = find.byKey(ValueKey('guide-coverage-result-${entry.key}'));
       final swatch = find.descendant(
@@ -758,7 +768,9 @@ void main() {
 
     await goToPage(tester, 10);
     expect(
-      find.textContaining('your mapping ping routed through the mesh'),
+      find.textContaining(ServerConfig.dynamicCoverage
+          ? 'Two-way traffic was confirmed here'
+          : 'your mapping ping routed through the mesh'),
       findsWidgets,
     );
 

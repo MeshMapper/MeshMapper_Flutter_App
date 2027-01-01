@@ -4,6 +4,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mesh_mapper/services/api_service.dart';
+import 'package:mesh_mapper/services/server_config.dart';
+import 'package:mesh_mapper/utils/dynamic_coverage.dart';
 
 void main() {
   ApiService serviceAnswering(http.Response Function(http.Request) responder) =>
@@ -57,7 +59,18 @@ void main() {
     });
   });
 
-  group('fetchMapData still collapses failure to empty', () {
+  test('a failed preview chart never reports zero observations', () async {
+    final api = serviceAnswering((_) => http.Response('nope', 500));
+    api.overlayGraph = coverageGraph('YOW', {'enabled':true, 'revision':'r1'});
+    final points = api.fetchMapData(zone:'yow', lat:45.0, lon:-75.0, radiusMeters:300);
+    if (ServerConfig.dynamicCoverage) {
+      await expectLater(points, throwsStateError);
+    } else {
+      expect(await points, isEmpty);
+    }
+  });
+
+  group('legacy fetchMapData collapses failure to empty', () {
     // The cell summary has no "couldn't load" state (#109 is the repeater
     // sheet only), and its tap flow chains straight into filterWithinBlob.
     test('an HTTP error yields an empty list, never null', () async {

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../utils/coverage_summary.dart';
 import '../utils/distance_formatter.dart';
+import '../utils/ping_colors.dart';
+import '../utils/dynamic_coverage.dart';
 
 /// Bottom sheet showing the coverage "GRID SUMMARY" for a tapped map cell — the
 /// 3×3 stat grid + the proportional bar graph with a separator line, mirroring
@@ -12,6 +14,7 @@ class CellSummarySheet extends StatelessWidget {
   /// fetches the cell's points and computes [GridSummary] off the UI thread.
   final Future<GridSummary?> summaryFuture;
   final bool isImperial;
+  final bool recordedLabels;
   final Widget? connectivity;
   final Widget? sightings;
 
@@ -24,6 +27,7 @@ class CellSummarySheet extends StatelessWidget {
     required this.summaryFuture,
     required this.isImperial,
     this.onMinimize,
+    this.recordedLabels = false,
     this.connectivity,
     this.sightings,
   });
@@ -74,6 +78,7 @@ class CellSummarySheet extends StatelessWidget {
               IconButton(
                 icon: const Icon(Icons.close, size: 20),
                 onPressed: () => Navigator.pop(context),
+                tooltip: 'Close',
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints(),
                 color: theme.colorScheme.onSurfaceVariant,
@@ -95,7 +100,10 @@ class CellSummarySheet extends StatelessWidget {
               if (s == null) {
                 return _note(context, 'Could not load coverage data.');
               }
-              if (s.total == 0) return _note(context, 'No coverage data here.');
+              if (s.total == 0) {
+                return _note(context, recordedLabels
+                    ? 'No recorded observations' : 'No coverage data here.');
+              }
               return _buildSummary(context, s);
             },
           ),
@@ -116,6 +124,9 @@ class CellSummarySheet extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (recordedLabels)
+          Semantics(header: true, child: const Text('Recorded observations',
+              style: TextStyle(fontWeight: FontWeight.w600))),
         Center(
           child: Text.rich(
             TextSpan(
@@ -188,6 +199,10 @@ class CellSummarySheet extends StatelessWidget {
     Widget? valueWidget,
   }) {
     final theme = Theme.of(context);
+    if (recordedLabels && observationLabels.containsKey(label)) {
+      label = observationLabels[label]!;
+      color = theme.colorScheme.onSurface;
+    }
     return Expanded(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -218,6 +233,7 @@ class CellSummarySheet extends StatelessWidget {
           const SizedBox(height: 2),
           Text(
             label,
+            textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 11,
               color: theme.colorScheme.onSurfaceVariant,
@@ -260,7 +276,8 @@ class CellSummarySheet extends StatelessWidget {
       }
       valueWidget = SizedBox(
         height: 24,
-        child: Icon(icon, size: 22, color: color),
+        child: Icon(icon, size: 22, color: color,
+            semanticLabel: '${s.avgSnr!.toStringAsFixed(1)} dB'),
       );
     }
     return _cell(context,
@@ -271,15 +288,29 @@ class CellSummarySheet extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     // Success segments first (BIDIR, DISC, TX, RX), then a separator "line",
     // then fail segments (DEAD, DROP) — flex-weighted by count (web order).
+    // The preview keeps all six counts. Echoes share the direct
+    // contact swatch with Discovery and stay separate observations.
     final success = <(Color, int, String)>[
-      (_bidir, s.bidir, 'BIDIR'),
-      (_disc, s.disc, 'DISC/TRACE'),
-      (_tx, s.tx, 'TX'),
-      (_rx, s.rx, 'RX'),
+      if (recordedLabels) ...[
+        (PingColors.coverageBidir, s.bidir, observationLabels['BIDIR']!),
+        (PingColors.coverageDisc, s.disc, observationLabels['DISC']!),
+        (PingColors.coverageTx, s.tx, observationLabels['TX']!),
+        (PingColors.coverageRx, s.rx, observationLabels['RX']!),
+        (PingColors.coverageDisc, s.dead, observationLabels['DEAD']!),
+      ] else ...[
+        (_bidir, s.bidir, 'BIDIR'),
+        (_disc, s.disc, 'DISC/TRACE'),
+        (_tx, s.tx, 'TX'),
+        (_rx, s.rx, 'RX'),
+      ],
     ];
     final fail = <(Color, int, String)>[
-      (_dead, s.dead, 'DEAD'),
-      (_drop, s.drop, 'DROP'),
+      if (recordedLabels)
+        (PingColors.coverageDrop, s.drop, observationLabels['DROP']!)
+      else ...[
+        (_dead, s.dead, 'DEAD'),
+        (_drop, s.drop, 'DROP'),
+      ],
     ];
     final hasSuccess = success.any((e) => e.$2 > 0);
     final hasFail = fail.any((e) => e.$2 > 0);

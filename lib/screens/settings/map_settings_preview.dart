@@ -122,19 +122,13 @@ class _SampleLegend extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
         padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
         child: Wrap(spacing: 15, runSpacing: 6, children: [
-          for (final (status, label) in const [
-            (1, 'Connected'),
-            (2, 'Direct contact'),
-            (3, 'Uplink only'),
-            (4, 'Receive only'),
-            (6, 'No reply')
-          ])
+          for (final entry in dynamicCoverageLabels.entries)
             Row(mainAxisSize: MainAxisSize.min, children: [
               Icon(Icons.square_rounded,
-                  size: 15, color: _tileColor(palette, status)),
+                  size: 15, color: _tileColor(palette, entry.key)),
               const SizedBox(width: 5),
               Flexible(
-                  child: Text(label,
+                  child: Text(entry.value,
                       style: Theme.of(context).textTheme.labelMedium)),
             ]),
         ]),

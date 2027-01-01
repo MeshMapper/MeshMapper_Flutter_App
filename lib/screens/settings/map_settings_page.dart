@@ -10,6 +10,7 @@ import '../../providers/app_state_provider.dart';
 import '../../services/offline_map_service.dart';
 import '../../services/server_config.dart';
 import '../../utils/coverage_tile_palette.dart';
+import '../../utils/dynamic_coverage.dart';
 import '../../utils/gps_marker_colors.dart';
 import '../../utils/ping_colors.dart';
 import '../../utils/ping_symbol.dart';

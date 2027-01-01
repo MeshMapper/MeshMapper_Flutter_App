@@ -2994,6 +2994,18 @@ vector-only — every region server must serve `vector_tile.php` (the legacy ras
   with only sightings has no `st` or fill. Press and hold to inspect it. The sheet
   lists the server's display labels under No Repeater Location without looking up
   current coordinates or inferring coverage from the catalogue.
+  Recorded observations keep six counts, including separate Discovery/Trace
+  and flood echo counts. The shared result uses five labels. An open square
+  refreshes its chart and lines with the signed evidence, even if the colour
+  stays the same. An unavailable preview chart must never report zero pings.
+- **Ping and History details** in this preview keep the recorded event above
+  the current shared square. `PingCoverageSection` reuses the active signed
+  overlay host, grid, preset and time filter. It checks the marker coordinates
+  against loaded member boundaries before sending the cell indices. Without
+  matching boundaries, in Offline Mode or without a supported overlay it shows
+  Coverage unavailable. Only a successful empty result confirms no coverage.
+  The chart requests points only when opened. Back returns to the same event.
+  These reads do not alter the saved drive or trigger radio traffic.
 - **Tile format 2 (`cf=2`)**: every tile request (overlay, fresh refetch, Smart Pinging)
   sends `cf=2` (`kCoverageTileFormat` in `lib/utils/mvt_cells.dart`), a promise that the app
   handles a feature carrying `k` at any zoom. Such a feature is a BLOCK of k by k 300 m cells,

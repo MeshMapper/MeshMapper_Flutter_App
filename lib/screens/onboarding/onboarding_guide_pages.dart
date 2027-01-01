@@ -4,6 +4,8 @@ import 'package:provider/provider.dart';
 import '../../providers/app_state_provider.dart';
 import '../../services/server_config.dart';
 import '../../utils/ping_colors.dart';
+import '../../utils/dynamic_coverage.dart';
+import '../../widgets/dynamic_coverage_panel.dart';
 import '../../utils/ping_symbol.dart';
 import '../../widgets/background_location_setup.dart';
 import '../../widgets/carpeater_setup_dialog.dart';
@@ -980,7 +982,12 @@ Widget buildBackgroundPage(BuildContext context) {
 
 Widget buildResultsPage(BuildContext context) {
   const accent = Color(0xFF0277BD);
-  final results = <(String, String, Color)>[
+  final results = ServerConfig.dynamicCoverage
+      ? [
+          for (final entry in dynamicCoverageLabels.entries)
+            (entry.value, coverageDescriptions[entry.key]!, coverageSwatch(entry.key)),
+        ]
+      : <(String, String, Color)>[
     (
       'BIDIR',
       ServerConfig.isAlpha
@@ -1031,8 +1038,9 @@ Widget buildResultsPage(BuildContext context) {
       const _MapResultKindRow(
         swatchKey: ValueKey('guide-wardriving-marker-swatch'),
         title: 'Wardriving markers',
-        text:
-            'Dots show what your app saw locally: TX, RX, discovery, trace, failed, and deferred events. A green dot means your radio heard a repeat, but the tile color depends on what the MeshMapper servers observed. Markers and tiles show two different things. Tap one for details.',
+        text: ServerConfig.dynamicCoverage
+            ? 'Markers show what your radio recorded. Tap a marker to see your ping and the current shared coverage separately.'
+            : 'Dots show what your app saw locally: TX, RX, discovery, trace, failed, and deferred events. A green dot means your radio heard a repeat, but the tile color depends on what the MeshMapper servers observed. Markers and tiles show two different things. Tap one for details.',
         color: accent,
         shape: BoxShape.circle,
       ),
@@ -1040,7 +1048,9 @@ Widget buildResultsPage(BuildContext context) {
         swatchKey: ValueKey('guide-coverage-tile-swatch'),
         title: 'Coverage tiles',
         text:
-            'Colored background squares summarize what the MeshMapper servers observed for community coverage in that area. Tap one for details.',
+            ServerConfig.dynamicCoverage
+            ? 'Squares show shared coverage. Mesh connections are checked hourly. Tap a square to see the evidence and recorded observations.'
+            : 'Colored background squares summarize what the MeshMapper servers observed for community coverage in that area. Tap one for details.',
         color: Colors.green,
         shape: BoxShape.rectangle,
       ),

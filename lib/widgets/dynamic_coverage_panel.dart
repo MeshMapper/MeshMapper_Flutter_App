@@ -7,7 +7,7 @@ import '../utils/ping_colors.dart';
 
 const _strong = TextStyle(fontWeight: FontWeight.w600);
 
-Color _color(int st) => switch (st) {
+Color coverageSwatch(int st) => switch (st) {
       1 => PingColors.coverageBidir,
       2 => PingColors.coverageDisc,
       3 => PingColors.coverageTx,
@@ -17,12 +17,133 @@ Color _color(int st) => switch (st) {
 
 Widget _status(int st, [String? label]) => Row(
       children: [
-        Icon(Icons.square_rounded, size: 14, color: _color(st)),
+        Icon(Icons.square_rounded, size: 14, color: coverageSwatch(st)),
         const SizedBox(width: 8),
         Expanded(
             child: Text(label ?? dynamicCoverageLabels[st]!, style: _strong)),
       ],
     );
+
+const coverageDescriptions = {
+  1: 'Two-way traffic was confirmed here, or a repeater reached here belongs to a qualifying mesh.',
+  2: 'A repeater replied directly. Its mesh connection is unconfirmed.',
+  3: 'An observer received the flood. The mapper heard no direct echo.',
+  4: 'The mapper heard mesh traffic. An outgoing path is unconfirmed.',
+  6: 'A Discovery had no eligible reply, or a flood had no direct echo or observer report.',
+};
+
+/// Present the same verified result in the shared square and below an event.
+/// Only an explicit server answer can confirm an empty square.
+class CoverageResult extends StatelessWidget {
+  const CoverageResult(this.square, {super.key, this.compact = false});
+  final CoverageJson square;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final raw = square['st'];
+    if (raw is! int || raw < 1 || raw > 6) {
+      return Text(square['no_location_pings'] is List && raw == null
+          ? 'No coverage recorded'
+          : 'Coverage unavailable');
+    }
+    final st = dynamicDisplayStatus(raw, square['dc'] == true);
+    if (compact) return _status(st);
+    final explanation = square['explanation'];
+    final source = switch (square['source']) {
+      'discovery' => 'Discovery',
+      'echo' => 'Flood echo',
+      'scope' => 'Scope reply',
+      'trace' => 'Trace',
+      _ => null,
+    };
+    return Semantics(
+      liveRegion: true,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        _status(st),
+        if (raw == 1)
+          const Text('Two-way traffic · Observed')
+        else ...[
+          if (source != null)
+            Text(st == 1
+                ? '$source · Inferred'
+                : raw == 6 && source == 'Discovery'
+                    ? 'Discovery · No eligible reply'
+                    : source),
+          if (explanation is String && explanation.trim().isNotEmpty)
+            Text(explanation)
+          else if (st == 2)
+            const Text('Mesh connection unconfirmed')
+          else if (st == 1)
+            const Text('Connected through a mesh of 5+ repeaters')
+          else
+            Text(coverageDescriptions[st]!),
+        ],
+      ]),
+    );
+  }
+}
+
+class PingCoverage extends StatelessWidget {
+  const PingCoverage(
+      {super.key,
+      required this.result,
+      required this.grid,
+      required this.preset,
+      required this.open});
+  final Future<CoverageJson?>? result;
+  final int grid;
+  final String? preset;
+  final VoidCallback open;
+
+  @override
+  Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Divider(height: 32),
+          const Text('Current coverage', style: _strong),
+          Text(
+              'Shared map · $grid m · ${Repeater.formatPreset(preset) ?? 'All presets'}',
+              style: Theme.of(context).textTheme.bodySmall),
+          FutureBuilder<CoverageJson?>(
+            future: result,
+            builder: (_, snapshot) {
+              if (snapshot.connectionState == ConnectionState.waiting) {
+                return const Text('Checking coverage…');
+              }
+              final data = snapshot.connectionState == ConnectionState.done
+                  ? snapshot.data
+                  : null;
+              if (data == null || !data.containsKey('square')) {
+                return const Text('Coverage unavailable');
+              }
+              final square = data['square'];
+              if (square == null) return const Text('No coverage recorded');
+              if (square is! CoverageJson ||
+                  (!dynamicCoverageLabels.containsKey(square['st']) &&
+                      square['st'] != 5 &&
+                      square['no_location_pings'] is! List)) {
+                return const Text('Coverage unavailable');
+              }
+              return Semantics(
+                button: true,
+                hint: 'Open square details',
+                child: InkWell(
+                  onTap: open,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Row(children: [
+                      Expanded(child: CoverageResult(square)),
+                      const Icon(Icons.chevron_right),
+                    ]),
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
+      );
+}
 
 class DynamicCoverageLegend extends StatelessWidget {
   final bool supportsSightings;
@@ -30,13 +151,6 @@ class DynamicCoverageLegend extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const description = {
-      1: 'A confirmed route, or direct contact with a repeater in a verified mesh.',
-      2: 'A repeater replied. Its mesh connection is unconfirmed.',
-      3: 'A repeater heard the transmission.',
-      4: 'The companion heard a repeater.',
-      6: 'No response was recorded.',
-    };
     return Padding(
       padding: const EdgeInsets.all(12),
       child: Column(
@@ -51,7 +165,7 @@ class DynamicCoverageLegend extends StatelessWidget {
             const Text(
                 'Press and hold an uncoloured area to check for pings with no repeater location.'),
           ],
-          for (final item in description.entries) ...[
+          for (final item in coverageDescriptions.entries) ...[
             const Divider(),
             _status(item.key),
             Text(item.value),
@@ -109,15 +223,6 @@ class SquareCoveragePanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final raw = square['st'];
     if (raw is! int || raw < 1 || raw > 6) return const SizedBox.shrink();
-    final st = dynamicDisplayStatus(raw, square['dc'] == true);
-    final explanation = square['explanation'];
-    final source = switch (square['source']) {
-      'discovery' => 'Discovery',
-      'echo' => 'Flood echo',
-      'scope' => 'Scope reply',
-      'trace' => 'Trace',
-      _ => null,
-    };
     final total = square['total_repeaters'];
     final connected = square['connected_repeaters'];
     final responders = _rows(square['responders'])
@@ -130,14 +235,8 @@ class SquareCoveragePanel extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _status(st),
-        if (source != null)
-          Text(st == 1 && raw != 1 ? '$source · Inferred' : source,
-              style: note),
-        if (explanation is String && explanation.trim().isNotEmpty)
-          Text(explanation)
-        else if (st == 2)
-          const Text('Mesh connection unconfirmed'),
+        const Text('Current coverage', style: _strong),
+        CoverageResult(square),
         for (final (key, label) in const [
           ('contact_at', 'Contact'),
           ('witness_at', 'Observer evidence')
@@ -146,7 +245,8 @@ class SquareCoveragePanel extends StatelessWidget {
             Text(
                 '$label · ${DateFormat.yMMMd().add_jm().format(DateTime.fromMillisecondsSinceEpoch((square[key] as int) * 1000))}',
                 style: note),
-        if (total is int &&
+        if ((raw == 2 || raw == 5) &&
+            total is int &&
             total > 0 &&
             connected is int &&
             connected >= 0 &&
@@ -156,7 +256,7 @@ class SquareCoveragePanel extends StatelessWidget {
             initial: expanded,
             changed: onExpanded,
             title: Text(
-                '$connected of $total ${total == 1 ? 'repeater provides' : 'repeaters provide'} connected coverage',
+                '$connected of $total ${total == 1 ? 'repeater' : 'repeaters'} ${connected == 1 ? 'provides' : 'provide'} connected coverage',
                 style: _strong),
             body: () => [
               const Text('Median SNR', style: _strong),
@@ -204,7 +304,13 @@ class SquareCoveragePanel extends StatelessWidget {
               children: [
                 if (presets.length > 1) Text(Repeater.formatPreset(preset)!),
                 _status(p['connected'] == true ? 1 : 2),
-                Text(signal.isEmpty ? '–' : signal.join(' · ')),
+                Text(signal.isEmpty ? '–' : signal.join(' · '),
+                    semanticsLabel: signal.isEmpty
+                        ? 'No signal readings'
+                        : signal
+                            .join(', ')
+                            .replaceFirst('RX ', 'Received by companions, ')
+                            .replaceFirst('TX ', 'Received by the repeater, ')),
                 if (details.isNotEmpty) Text(details.join(' · '), style: note),
               ],
             )),
@@ -404,5 +510,17 @@ class _DisclosureState extends State<_Disclosure> {
           ),
           if (expanded) ...widget.body(),
         ],
+      );
+}
+
+class PingSectionHeading extends StatelessWidget {
+  const PingSectionHeading({super.key});
+  @override
+  Widget build(BuildContext context) => Semantics(
+        header: true,
+        child: const Padding(
+          padding: EdgeInsets.only(bottom: 12),
+          child: Text('Your ping', style: _strong),
+        ),
       );
 }

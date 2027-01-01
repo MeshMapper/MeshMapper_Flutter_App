@@ -2721,7 +2721,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Lazy tap-to-inspect: fetch raw coverage points for a clicked map cell from
   /// the coverage host's app endpoint (the region's, or the group's when the
-  /// zone belongs to one). Returns `[]` when there is no zone or on failure.
+  /// zone belongs to one). Returns `[]` without a zone or on a legacy read failure.
+  /// An active Dynamic Coverage read throws on failure so the chart can
+  /// distinguish unavailable data from an empty result.
   /// The caller aggregates these into a GRID SUMMARY (read-only: no state
   /// mutation, so no `notifyListeners`).
   Future<List<Map<String, dynamic>>> fetchCellCoverage({

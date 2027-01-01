@@ -3328,13 +3328,10 @@ class ApiService {
   /// Fetch raw coverage points for a clicked map cell, for the tap-to-inspect
   /// GRID SUMMARY. Posts to the region's app-facing endpoint
   /// (`app_coverage.php` → `api.php` `map_data`); the app aggregates the points
-  /// client-side (see `coverage_summary.dart`). Returns `[]` on any failure.
+  /// client-side (see `coverage_summary.dart`).
   ///
-  /// NOTE: unlike [fetchRepeaterCoverage] this still collapses a failed request
-  /// into `[]`. The cell summary has no "couldn't load" state yet
-  /// (MeshMapper_Server#109 covers the repeater sheet only) and its tap flow
-  /// chains straight into `filterWithinBlob`. Give the cell sheet that state
-  /// before propagating the null here.
+  /// The active preview must distinguish unavailable counts from a
+  /// confirmed empty chart. Keep the original fallback for other callers.
   Future<List<Map<String, dynamic>>> fetchMapData({
     required String zone,
     required double lat,
@@ -3342,6 +3339,8 @@ class ApiService {
     required double radiusMeters,
     int? recentDays,
   }) async {
+    final preview = ServerConfig.dynamicCoverage &&
+        overlayGraph?.host.toLowerCase() == zone.toLowerCase();
     final points = await _fetchCoveragePoints(
       zone: zone,
       label: 'map_data',
@@ -3353,6 +3352,9 @@ class ApiService {
         'radius': radiusMeters,
       },
     );
+    if (points == null && preview) {
+      throw StateError('Coverage observations unavailable');
+    }
     return points ?? const <Map<String, dynamic>>[];
   }
 

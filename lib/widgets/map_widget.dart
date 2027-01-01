@@ -50,6 +50,7 @@ import '../utils/marker_data_version.dart';
 import '../utils/serial_task_gate.dart';
 import 'cell_summary_sheet.dart';
 import 'dynamic_coverage_panel.dart';
+import 'ping_coverage_section.dart';
 import 'repeater_admin_sheet.dart';
 import 'repeater_picker_sheet.dart' show showDrivePicker;
 import 'repeater_id_chip.dart';
@@ -797,7 +798,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   bool _sightingsExpanded = false;
   final _squareDetails = ValueNotifier<Future<CoverageJson?>?>(null);
   final _coverageView =
-      ValueNotifier<({CoverageGraph graph, CoverageRefreshContext view})?>(null);
+      ValueNotifier<CoverageView?>(null);
   void Function()? _refreshOpenSquare;
   Timer? _graphPoll;
   Timer? _graphExpiry;
@@ -847,7 +848,8 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   void _updateCoverageView(AppStateProvider app) {
     final view = app.coverageOverlayContext;
     final graph = app.overlayGraph;
-    final next = view == null || graph == null ? null : (graph:graph, view:view);
+    final next = view == null || graph == null ? null :
+        (graph: graph, view: view, poll: _coverageView.value?.poll ?? 0);
     if (next == _coverageView.value) return;
     _coverageView.value = next;
     _refreshOpenSquare?.call();
@@ -869,7 +871,13 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       }
     });
     if (app.overlayGraph == graph) {
-      if (graph != null) _refreshOpenSquare?.call();
+      if (graph != null) {
+        final current = _coverageView.value;
+        if (current != null) {
+          _coverageView.value = (graph: graph, view: current.view, poll: current.poll + 1);
+        }
+        _refreshOpenSquare?.call();
+      }
       return;
     }
     _graphExpiry?.cancel();
@@ -2818,7 +2826,10 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   /// app state and call the existing `_show*Details()` method (which expects
   /// the full object, not just an ID).
   void _handleSymbolTap(Symbol symbol) {
-    if (!mounted) return;
+    if (!mounted || (ServerConfig.dynamicCoverage &&
+        ModalRoute.of(context)?.isCurrent == false)) {
+      return;
+    }
     final data = symbol.data;
     if (data == null) return;
     final kind = data['kind'] as String?;
@@ -2865,7 +2876,13 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
             : appState.scopeMarkers;
         final marker = scopes.where((m) =>
             m.visible && m.sentAt.microsecondsSinceEpoch == id).firstOrNull;
-        if (marker != null) _minimizeScope(marker);
+        if (marker != null) {
+          if (ServerConfig.dynamicCoverage) {
+            _showScopeDetails(marker);
+          } else {
+            _minimizeScope(marker);
+          }
+        }
         break;
       case 'deferred':
       case 'history_deferred':
@@ -2952,7 +2969,10 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   /// Lazily fetches the cell's coverage points and aggregates them client-side,
   /// mirroring the web cell-click popup (minus PING HISTORY).
   void _showCellSummary(LatLng coordinates, {bool expand = false}) {
-    if (!mounted || _cellSummaryShowing) return;
+    if (!mounted || _cellSummaryShowing ||
+        (ServerConfig.dynamicCoverage && ModalRoute.of(context)?.isCurrent == false)) {
+      return;
+    }
     // Don't open a cell summary when zoomed too far out — cells are barely
     // visible there, so taps are almost always accidental. Both tap paths
     // (_handleFeatureTap + _maybeShowCellSummaryAt) funnel here, so this one
@@ -2981,7 +3001,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     // ($gsize === 100 ? 1 : 0) blob rule for both presets).
     final blob = gridSize == 100 ? 1 : 0;
     final radius = cell.blobFetchRadiusMeters(blob, gridSize.toDouble());
-    final lookup = RepeaterLookup.fromRepeaters(appState.repeaters);
+    var lookup = RepeaterLookup.fromRepeaters(appState.repeaters);
     final isImperial = appState.preferences.isImperial;
 
     debugLog('[COVERAGE] cell tap @ '
@@ -3008,15 +3028,70 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     _dismissPingFocus();
     _enterFocusCamera();
 
-    // Fetch the pings once, keep the ones whose blob covers the tapped cell, and
-    // drive BOTH the summary sheet and the footprint highlight off that list.
-    final Future<List<Map<String, dynamic>>> blobPointsFuture = appState
-        .fetchCellCoverage(
-          lat: cell.centerLat,
-          lon: cell.centerLon,
-          radiusMeters: radius,
-        )
-        .then((points) => cell.filterWithinBlob(points, blob));
+    // Feature A: fan out a dashed line from the cell centre to every UNIQUE
+    // repeater that heard the cell's pings (web `updateAllActiveLines` parity),
+    // hide the repeaters that didn't, and label each line with its distance.
+    // Lines are theme-aware blue (web keys off the basemap; we key off the
+    // Flutter theme). Read brightness before the async gap.
+    final fanColor =
+        Theme.of(context).brightness == Brightness.dark ? '#4da6ff' : '#00008b';
+    void draw(List<CoverageJson> pts, {required bool initial}) {
+      if (!mounted || !_cellPopupActive || generation != _cellGeneration) return;
+      final eps = _capByFarthest(
+        heardEndpointsForCell(pts, lookup,
+            startLat: cell.centerLat, startLon: cell.centerLon),
+        (e) => e.distanceMeters,
+        250,
+        '[COVERAGE] cell fan-out',
+      );
+      final segments = [
+        for (final e in eps) (lat: e.lat, lon: e.lon, color: fanColor)
+      ];
+      _updateCoverageLines(segments, cell.centerLat, cell.centerLon);
+      _syncCoverageDistanceLabels(
+          segments, cell.centerLat, cell.centerLon, isImperial);
+      // Empty -> null restores all repeaters (never hide-all on an empty set).
+      _coverageHeardRepeaterIds =
+          eps.isEmpty ? null : {for (final e in eps) rcCleanHex(e.repeaterId)};
+      _syncRepeaterSymbols(appState);
+      // Match ping focus: frame the cell + the repeaters that heard it (no-op
+      // when nothing was heard, leaving the single-point north-up view).
+      if (initial) {
+        _fitCameraToPoints([
+          LatLng(cell.centerLat, cell.centerLon),
+          for (final e in eps) LatLng(e.lat, e.lon),
+        ]);
+      }
+    }
+
+    // A late observer match can change the raw counts without changing the
+    // display colour. Keep the sheet, pill and lines on the same filtered read.
+    Future<List<CoverageJson>>? points;
+    late Future<GridSummary?> summary;
+    void readPoints({required bool initial, required bool available}) {
+      if (!available) {
+        points = null;
+        summary = Future.value(null);
+        draw([], initial: false);
+        return;
+      }
+      if (!initial) lookup = RepeaterLookup.fromRepeaters(appState.repeaters);
+      final read = appState.fetchCellCoverage(
+        lat: cell.centerLat,
+        lon: cell.centerLon,
+        radiusMeters: radius,
+      ).then((rows) => cell.filterWithinBlob(rows, blob));
+      points = read;
+      summary = read.then<GridSummary?>((pts) {
+        if (read != points) return null;
+        draw(pts, initial: initial);
+        return GridSummary.fromPoints(pts, lookup);
+      }).catchError((Object e) {
+        if (read == points) draw([], initial: false);
+        debugWarn('[COVERAGE] cell summary failed: $e');
+        return null;
+      });
+    }
 
     // Footprint highlight + backdrop dim appear with the data (web parity with
     // highlightSpotCoverage(points)): the block fills in the dominant colour of
@@ -3024,15 +3099,22 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     String? lastRevision;
     CoverageGraph? lastGraph;
     final tappedContext = appState.coverageOverlayContext;
+    var first = true;
     void refreshSquare() {
       if (!mounted || generation != _cellGeneration) return;
       final view = _coverageView.value;
-      final current = view?.view.host == zone && view?.view.gridSize == gridSize;
+      final current = view?.view.host == zone &&
+          view?.view.gridSize == gridSize && !appState.offlineMode;
+      final legacy = first && view == null &&
+          (!ServerConfig.dynamicCoverage || !appState.offlineMode);
+      readPoints(initial: first, available: current || legacy);
+      first = false;
       final details = current ? appState.fetchOverlayDetails({
         'request': 'dynamic_square', 'i': cell.i, 'j': cell.j, 'gsize': gridSize,
       }) : null;
       _squareDetails.value = details;
-      blobPointsFuture.then((pts) async {
+      // Signed square evidence remains usable even when its chart fails.
+      Future<void> highlight() async {
         final square = (await details)?['square'];
         if (!mounted || !_cellPopupActive || generation != _cellGeneration ||
             details != _squareDetails.value) {
@@ -3069,67 +3151,29 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
           return;
         }
         final raw = square is CoverageJson
-            ? square['st'] as int : dominantCoverageStatus(pts);
+            ? square['st'] as int : dominantCoverageStatus(await points ?? []);
+        if (!mounted || !_cellPopupActive || generation != _cellGeneration ||
+            details != _squareDetails.value) {
+          return;
+        }
         if (raw == null) return;
         final status = current ? dynamicDisplayStatus(raw,
             square is CoverageJson && square['dc'] == true) : raw;
         await _showCellFootprint(cell, blob, status);
-      }).catchError((Object e) {
+      }
+      highlight().catchError((Object e) {
         debugWarn('[COVERAGE] cell highlight failed: $e');
       });
     }
     if (ServerConfig.dynamicCoverage) _refreshOpenSquare = refreshSquare;
     refreshSquare();
 
-    // Feature A: fan out a dashed line from the cell centre to every UNIQUE
-    // repeater that heard the cell's pings (web `updateAllActiveLines` parity),
-    // hide the repeaters that didn't, and label each line with its distance.
-    // Lines are theme-aware blue (web keys off the basemap; we key off the
-    // Flutter theme). Read brightness before the async gap.
-    final fanColor =
-        Theme.of(context).brightness == Brightness.dark ? '#4da6ff' : '#00008b';
-    blobPointsFuture.then((pts) {
-      if (!mounted || !_cellPopupActive || generation != _cellGeneration) return;
-      final eps = _capByFarthest(
-        heardEndpointsForCell(pts, lookup,
-            startLat: cell.centerLat, startLon: cell.centerLon),
-        (e) => e.distanceMeters,
-        250,
-        '[COVERAGE] cell fan-out',
-      );
-      final segments = [
-        for (final e in eps) (lat: e.lat, lon: e.lon, color: fanColor)
-      ];
-      _updateCoverageLines(segments, cell.centerLat, cell.centerLon);
-      _syncCoverageDistanceLabels(
-          segments, cell.centerLat, cell.centerLon, isImperial);
-      // Empty -> null restores all repeaters (never hide-all on an empty set).
-      _coverageHeardRepeaterIds =
-          eps.isEmpty ? null : {for (final e in eps) rcCleanHex(e.repeaterId)};
-      _syncRepeaterSymbols(appState);
-      // Match ping focus: frame the cell + the repeaters that heard it (no-op
-      // when nothing was heard — single point — leaving the north-up view).
-      _fitCameraToPoints([
-        LatLng(cell.centerLat, cell.centerLon),
-        for (final e in eps) LatLng(e.lat, e.lon),
-      ]);
-    }).catchError((Object e) {
-      debugWarn('[COVERAGE] cell fan-out failed: $e');
-    });
-
-    final Future<GridSummary?> summaryFuture = blobPointsFuture
-        .then<GridSummary?>((pts) => GridSummary.fromPoints(pts, lookup))
-        .catchError((Object e) {
-      debugWarn('[COVERAGE] cell summary failed: $e');
-      return null;
-    });
-
     // A hold opens the full sheet, even if there are no stats for a pill.
     final show = expand ? _presentCellSummarySheet : _minimizeCellSummary;
     show(
       cell: cell,
       blob: blob,
-      summaryFuture: summaryFuture,
+      summaryFuture: () => summary,
       isImperial: isImperial,
     );
   }
@@ -3142,7 +3186,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   void _presentCellSummarySheet({
     required GridCell cell,
     required int blob,
-    required Future<GridSummary?> summaryFuture,
+    required Future<GridSummary?> Function() summaryFuture,
     required bool isImperial,
   }) {
     _cellSummaryShowing = true;
@@ -3170,6 +3214,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       }
       return CellSummarySheet(
         connectivity: connectivity,
+        recordedLabels: app.overlayGraph != null,
         sightings: square == null || app.overlayGraph?.supportsSightings != true
             ? null
             : NoLocationPings(
@@ -3177,7 +3222,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                 expanded: _sightingsExpanded,
                 onExpanded: (value) => _sightingsExpanded = value,
               ),
-        summaryFuture: summaryFuture,
+        summaryFuture: summaryFuture(),
         isImperial: isImperial,
         onMinimize: () => Navigator.pop(ctx, 'minimized'),
       );
@@ -8694,6 +8739,21 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     ));
   }
 
+  Widget _scrollPingDetails(BuildContext context, Widget child) =>
+      !ServerConfig.dynamicCoverage ? child : ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .75),
+        child: SingleChildScrollView(child: child),
+      );
+
+  Widget _pingCoverage(double lat, double lon) => PingCoverageSection(
+    key: ValueKey((lat, lon)),
+    lat: lat,
+    lon: lon,
+    coverage: _coverageView,
+    enabled: _showMeshMapperOverlay,
+    openRepeater: (id, preset) => _showRepeaterDetailsById(id, contactPreset: preset),
+  );
+
   Future<void> _showScopeDetails(ScopeMarker marker) async {
     _minimizedInfoPopup?.onClose();
     _dismissPingFocus();
@@ -8708,14 +8768,15 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       ),
       builder: (context) => ConstrainedBox(
         constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.75),
-        child: ScopeMarkerDetails(marker),
+        child: ScopeMarkerDetails(marker, coverage: ServerConfig.dynamicCoverage
+            ? _pingCoverage(marker.latitude, marker.longitude) : null),
       ),
     );
     if (mounted && minimize == true) _minimizeScope(marker);
   }
 
   void _showTraceDetails(TraceLogEntry entry, {bool fromMinimized = false}) {
-    // Default a real tap to the minimized 2-row pill — the full sheet opens only
+    // Outside the preview, default to the pill. The full sheet opens only
     // on expand (fromMinimized: true). _activatePingFocus engages focus for a
     // successful trace's target or clears any prior focus / community view (empty
     // list for a failed trace); set _focusedPingSource AFTER it (its missed branch
@@ -8730,7 +8791,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       _activatePingFocus(
           LatLng(entry.latitude, entry.longitude), entry.timestamp, resolved);
       _focusedPingSource = entry;
-      _minimizePingFocus(entry.timestamp);
+      _presentPingFocus(entry.timestamp);
       return;
     }
 
@@ -8757,6 +8818,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (ServerConfig.dynamicCoverage) const PingSectionHeading(),
                 // Header with icon badge
                 Row(
                   children: [
@@ -9026,12 +9088,15 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                     );
                   }),
                 ],
+                if (ServerConfig.dynamicCoverage)
+                  _pingCoverage(entry.latitude, entry.longitude),
               ],
             ),
           ),
         ),
       ),
     ).then((result) {
+      if (!mounted) return;
       if (result == 'minimized') {
         setState(() => _focusPanelMinimized = true);
       } else {
@@ -9262,18 +9327,19 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     _exitFocusCameraIfDone();
   }
 
-  /// Collapse a just-tapped ping to the minimized 2-row pill — the DEFAULT for a
-  /// ping tap (parity with the cell/repeater tap flow). Run right after
+  /// Present a tapped ping. The preview opens the combined sheet directly.
+  /// Other builds keep the minimized 2-row pill. Run right after
   /// [_activatePingFocus]: for a HEARD ping that engaged focus this just flips the
   /// panel to minimized; for a MISSED ping (no focus location) it also sets
   /// isFocusModeActive so the control bar hides under the pill — without any of
   /// the focus VISUALS (those key off _focusedPingLocation, which stays null).
-  void _minimizePingFocus(DateTime timestamp) {
+  void _presentPingFocus(DateTime timestamp) {
     context.read<AppStateProvider>().isFocusModeActive = true;
     setState(() {
       _focusedPingTimestamp = timestamp;
-      _focusPanelMinimized = true;
+      _focusPanelMinimized = !ServerConfig.dynamicCoverage;
     });
+    if (ServerConfig.dynamicCoverage) _reshowFocusPanel();
   }
 
   void _reshowFocusPanel() {
@@ -9319,6 +9385,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
         width: 44,
         height: 44,
         child: Icon(icon,
+            semanticLabel: icon == Icons.close ? 'Close' : 'Expand',
             size: 22, color: Theme.of(context).colorScheme.onSurfaceVariant),
       ),
     );
@@ -9431,7 +9498,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
         final noise = loading
             ? '…'
             : (s?.avgNoise != null ? '${s!.avgNoise} dBm' : 'N/A');
-        final total = loading ? '…' : '${s?.total ?? 0}';
+        final total = loading ? '…' : s == null ? 'N/A' : '${s.total}';
         return Wrap(
           spacing: 14,
           runSpacing: 6,
@@ -9577,12 +9644,27 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
   void _minimizeCellSummary({
     required GridCell cell,
     required int blob,
-    required Future<GridSummary?> summaryFuture,
+    required Future<GridSummary?> Function() summaryFuture,
     required bool isImperial,
   }) {
     _setMinimizedInfoPopup(_MinimizedInfoPopup(
-      title: _cellPillTitle(),
-      statsBuilder: (ctx) => _cellPillStats(ctx, summaryFuture, isImperial),
+      title: !ServerConfig.dynamicCoverage ? _cellPillTitle() : ValueListenableBuilder(
+        valueListenable: _squareDetails,
+        builder: (_, future, child) => FutureBuilder<CoverageJson?>(
+          future: future,
+          builder: (_, snap) {
+            final square = snap.data?['square'];
+            if (snap.connectionState == ConnectionState.done && square is CoverageJson) {
+              return Semantics(liveRegion: true, child: CoverageResult(square, compact: true));
+            }
+            return _cellPillTitle();
+          },
+        ),
+      ),
+      statsBuilder: (ctx) => ValueListenableBuilder(
+        valueListenable: _squareDetails,
+        builder: (_, details, child) => _cellPillStats(ctx, summaryFuture(), isImperial),
+      ),
       onReshow: () {
         _clearMinimizedInfoPopup();
         _presentCellSummarySheet(
@@ -9786,6 +9868,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
     showModalBottomSheet(
       context: context,
       useSafeArea: true,
+      isScrollControlled: ServerConfig.dynamicCoverage,
       // Transparent barrier so the map stays fully bright, matching the other
       // marker sheets.
       barrierColor: Colors.transparent,
@@ -9793,13 +9876,14 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
-      builder: (context) => Container(
+      builder: (context) => _scrollPingDetails(context, Container(
         padding: EdgeInsets.fromLTRB(
             20, 24, 20, 32 + MediaQuery.of(context).viewPadding.bottom),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (ServerConfig.dynamicCoverage) const PingSectionHeading(),
             // Header with icon badge
             Row(
               children: [
@@ -9916,9 +10000,11 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                 ],
               ),
             ),
+            if (ServerConfig.dynamicCoverage && lat != null && lon != null)
+              _pingCoverage(lat, lon),
           ],
         ),
-      ),
+      )),
     );
   }
 
@@ -10108,7 +10194,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
         : <_ResolvedRepeater>[];
     final hasAmbiguous = resolved.any((r) => r.ambiguous);
 
-    // Default a real tap to the minimized 2-row pill — the full sheet opens only
+    // Outside the preview, default to the pill. The full sheet opens only
     // on expand (fromMinimized: true, via _reshowFocusPanel). _activatePingFocus
     // engages focus when the ping was heard, or clears any prior focus / open
     // community view when it wasn't; set _focusedPingSource AFTER it (its missed
@@ -10118,7 +10204,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       _activatePingFocus(
           LatLng(ping.latitude, ping.longitude), ping.timestamp, resolved);
       _focusedPingSource = ping;
-      _minimizePingFocus(ping.timestamp);
+      _presentPingFocus(ping.timestamp);
       return;
     }
 
@@ -10145,6 +10231,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (ServerConfig.dynamicCoverage) const PingSectionHeading(),
                 // Header with icon badge
                 Row(
                   children: [
@@ -10232,12 +10319,15 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                 // Split repeaters into direct and multi-hop
                 ..._buildTxRepeaterSections(
                     context, ping, heardRepeaters, resolved, hasAmbiguous),
+                if (ServerConfig.dynamicCoverage)
+                  _pingCoverage(ping.latitude, ping.longitude),
               ],
             ),
           ),
         ),
       ),
     ).then((result) {
+      if (!mounted) return;
       if (result == 'minimized') {
         setState(() => _focusPanelMinimized = true);
       } else {
@@ -10616,7 +10706,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       snrValues: [ping.snr],
     );
 
-    // Default a real tap to the minimized 2-row pill — the full sheet opens only
+    // Outside the preview, default to the pill. The full sheet opens only
     // on expand (fromMinimized: true). Set _focusedPingSource AFTER
     // _activatePingFocus (its missed branch dismisses a prior ping, clearing the
     // source). RX is always a reception, so it always has located repeater data.
@@ -10624,13 +10714,14 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       _activatePingFocus(
           LatLng(ping.latitude, ping.longitude), ping.timestamp, resolved);
       _focusedPingSource = ping;
-      _minimizePingFocus(ping.timestamp);
+      _presentPingFocus(ping.timestamp);
       return;
     }
 
     showModalBottomSheet(
       context: context,
       useSafeArea: true,
+      isScrollControlled: ServerConfig.dynamicCoverage,
       // Transparent barrier so the map stays fully bright during focus mode —
       // the default Colors.black54 scrim would defeat the purpose of focus.
       barrierColor: Colors.transparent,
@@ -10638,13 +10729,14 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
-      builder: (context) => Container(
+      builder: (context) => _scrollPingDetails(context, Container(
         padding: EdgeInsets.fromLTRB(
             20, 24, 20, 32 + MediaQuery.of(context).viewPadding.bottom),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (ServerConfig.dynamicCoverage) const PingSectionHeading(),
             // Header with icon badge
             Row(
               children: [
@@ -10893,10 +10985,13 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                 ),
               ),
             ],
+            if (ServerConfig.dynamicCoverage)
+              _pingCoverage(ping.latitude, ping.longitude),
           ],
         ),
-      ),
+      )),
     ).then((result) {
+      if (!mounted) return;
       if (result == 'minimized') {
         setState(() => _focusPanelMinimized = true);
       } else {
@@ -10907,7 +11002,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
 
   /// Show DISC ping details popup
   void _showDiscPingDetails(DiscLogEntry entry, {bool fromMinimized = false}) {
-    // Default a real tap to the minimized 2-row pill — the full sheet opens only
+    // Outside the preview, default to the pill. The full sheet opens only
     // on expand (fromMinimized: true). _activatePingFocus engages focus for
     // located nodes or clears any prior focus / community view (empty list when
     // nothing was discovered); set _focusedPingSource AFTER it (its missed branch
@@ -10926,7 +11021,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
       _activatePingFocus(
           LatLng(entry.latitude, entry.longitude), entry.timestamp, resolved);
       _focusedPingSource = entry;
-      _minimizePingFocus(entry.timestamp);
+      _presentPingFocus(entry.timestamp);
       return;
     }
 
@@ -10953,6 +11048,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (ServerConfig.dynamicCoverage) const PingSectionHeading(),
                 // Header with icon badge
                 Row(
                   children: [
@@ -11233,12 +11329,15 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                     );
                   }),
                 ],
+                if (ServerConfig.dynamicCoverage)
+                  _pingCoverage(entry.latitude, entry.longitude),
               ],
             ),
           ),
         ),
       ),
     ).then((result) {
+      if (!mounted) return;
       if (result == 'minimized') {
         setState(() => _focusPanelMinimized = true);
       } else {
@@ -11840,7 +11939,21 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Row(
+                      if (appState.overlayGraph != null) ...[
+                        const Text('Recorded observations',
+                            style: TextStyle(fontWeight: FontWeight.w600)),
+                        const SizedBox(height: 8),
+                        Wrap(spacing: 16, runSpacing: 8, children: [
+                          for (final entry in {
+                            'BIDIR': stats?.bidir,
+                            'TX': stats?.tx,
+                            'RX': stats?.rx,
+                            'DISC': stats?.disc,
+                            'DEAD': stats?.dead,
+                          }.entries)
+                            Text('${observationLabels[entry.key]} · ${v(entry.value)}'),
+                        ]),
+                      ] else Row(
                         children: [
                           _repeaterStatCell(context, 'BIDIR', v(stats?.bidir),
                               const Color(0xFF1E7E34)),

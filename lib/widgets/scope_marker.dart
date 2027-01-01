@@ -7,6 +7,7 @@ import 'log_table_cell_fit.dart';
 import '../utils/ping_colors.dart';
 import 'scope_result.dart';
 import 'activity_signal_chip.dart';
+import 'dynamic_coverage_panel.dart';
 
 /// The centre of a timed-out marker is clear. Outline the globe as well as
 /// the rim so the hollow version still reads over white streets.
@@ -104,7 +105,8 @@ class ScopeMarkerSummary extends StatelessWidget {
 }
 
 class ScopeMarkerDetails extends StatelessWidget {
-  const ScopeMarkerDetails(this.marker, {super.key});
+  const ScopeMarkerDetails(this.marker, {super.key, this.coverage});
+  final Widget? coverage;
   final ScopeMarker marker;
 
   @override
@@ -135,6 +137,7 @@ class ScopeMarkerDetails extends StatelessWidget {
             child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (coverage != null) const PingSectionHeading(),
                   Row(children: [
                     Container(
                         padding: const EdgeInsets.all(10),
@@ -274,6 +277,7 @@ class ScopeMarkerDetails extends StatelessWidget {
                     Padding(
                         padding: const EdgeInsets.only(top: 8),
                         child: Text(ScopeLogOutcome.withheldHourlyCap.label)),
+                  if (coverage != null && !marker.pending && !marker.timedOut && marker.visible) coverage!,
                 ]));
       });
 }
