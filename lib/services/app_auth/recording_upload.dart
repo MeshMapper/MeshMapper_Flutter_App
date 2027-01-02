@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../../models/drive_activity.dart';
 
 import '../api_service.dart' show UploadResult, validAdvertSummary;
 import '../offline_session_service.dart';
@@ -22,9 +23,11 @@ class RecordingUpload {
       required this.iata,
       required this.version,
       required this.forward,
+      this.onDiscoveries,
       this.maintenance,
       this.progress});
 
+  final DiscoveriesReceived? onDiscoveries;
   OfflineSession session;
   final OfflineSessionService store;
   final GrantCoordinator auth;
@@ -272,6 +275,7 @@ class RecordingUpload {
       'folder_missing',
       'stationary_dropped',
       'advert_summary',
+      'regional_discoveries',
       'expires_at',
       'offline_mode',
       'complete'
@@ -375,6 +379,7 @@ class RecordingUpload {
           !_counts(admission, session.data['pings'] as List)) {
         return UploadResult.retryable;
       }
+      await deliverDiscoveries(admission, session.data['pings'] as List, onDiscoveries);
       state['summary'] = admission;
       state.remove('pending');
       await _complete(state, [admission]);
@@ -434,6 +439,10 @@ class RecordingUpload {
           // inconsistent reply cannot consume the last pending operation.
           return UploadResult.retryable;
         }
+        await deliverDiscoveries(reply, rows, onDiscoveries);
+        // The optional display metadata belongs only to the matching History
+        // record. Keep the immutable delivery receipt compact.
+        reply.remove('regional_discoveries');
         receipts['$i'] = {'hash': file.chunks[i]['chunk_hash'], 'reply': reply};
         state.remove('pending');
         final complete = reply['complete'] == true;

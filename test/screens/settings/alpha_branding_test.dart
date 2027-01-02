@@ -112,15 +112,12 @@ void main() {
               .onTap,
           isNotNull);
       expect(find.text('Quick Guide'), findsOneWidget);
-      if (alpha) {
-        expect(find.text('1 saved file'), findsOneWidget);
-        expect(find.text('Upload'), findsNothing);
-        await tester.tap(find.text('Debug Logs'));
-        await tester.pumpAndSettle();
-      }
+      expect(find.text('Contact Support'), alpha ? findsNothing : findsOneWidget);
+      expect(find.text('1 saved file'), findsOneWidget);
+      expect(find.text('Upload'), findsNothing);
+      await tester.tap(find.text('Debug Logs'));
+      await tester.pumpAndSettle();
       expect(find.text('Upload'), findsOneWidget);
-      expect(
-          find.text('Submit Feedback'), alpha ? findsNothing : findsOneWidget);
       if (alpha) {
         final context = tester.element(find.byType(AboutSettingsPage));
         expect(await showBugReportDialog(context, state), isNull);
@@ -136,11 +133,9 @@ void main() {
     final state = _State()
       ..debugLogFiles = [_Log('$server-meshmapper-debug-1700000001.txt'), _Log()];
     await pump(tester, const AboutSettingsPage(), state);
-    if (alpha) {
-      expect(find.text('2 saved files'), findsOneWidget);
-      await tester.tap(find.text('Debug Logs'));
-      await tester.pumpAndSettle();
-    }
+    expect(find.text('2 saved files'), findsOneWidget);
+    await tester.tap(find.text('Debug Logs'));
+    await tester.pumpAndSettle();
     expect(find.textContaining(alpha ? 'Dev · ' : 'Live · '), findsOneWidget);
     expect(find.textContaining('Older log · '), findsOneWidget);
   });

@@ -15,6 +15,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mesh_mapper/debug/store_capture.dart';
 import 'package:mesh_mapper/models/api_queue_item.dart';
+import 'package:mesh_mapper/models/noise_floor_session.dart' show NoiseFloorSession;
 import 'package:mesh_mapper/models/connection_state.dart' show ConnectionStep;
 import 'package:mesh_mapper/models/repeater.dart';
 import 'package:mesh_mapper/providers/app_state_provider.dart';
@@ -51,6 +52,7 @@ import 'package:mesh_mapper/widgets/verification_dialog.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:mesh_mapper/services/offline_session_service.dart';
 import 'package:mesh_mapper/services/portal_account_service.dart';
+import 'package:mesh_mapper/services/profile_visibility.dart';
 import 'package:mesh_mapper/services/portal_token_store.dart';
 import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/utils/pkce.dart';
@@ -1407,7 +1409,7 @@ void main() {
     expect((await admin.mine()).failure, RepeaterAdminFailureKind.network);
     await device();
     expect(routes.where((route) => route != 'auth').toSet(),
-        {if (!ServerConfig.isAlpha) 'create-ticket', 'repeater', 'devices'});
+        {if (!ServerConfig.isAlpha) 'support-ticket', 'repeater', 'devices'});
 
     // The same grant is still good and the live queue still uploads.
     expect(coordinator.status, isNull);
@@ -5343,6 +5345,7 @@ void main() {
   late OfflineSessionService offline;
   Future<AppStateProvider> provider(SignedMappingPost send,
       {_Connection? connection,
+      ProfileRequests? profileRequests,
       bool connected = false,
       bool recording = false,
       bool restore = false,
@@ -5352,6 +5355,7 @@ void main() {
     if (open) await offline.init();
     api = _SyntheticApi(MappingAuthorization(() => coordinator, send: send));
     final app = _SyntheticProvider(
+        profileRequests: profileRequests,
         recording: recording,
         bluetooth: _Radio(),
         connection: connection ?? _Connection(),
@@ -5375,6 +5379,31 @@ void main() {
     addTearDown(app.dispose);
     return app;
   }
+
+  test('privacy holds the original radio through a retry on another radio', () async {
+    final first = 'CC' * 32;
+    final second = 'AB' * 32;
+    final requests = ProfileRequests(migrate: true, persist: (_) async {});
+    await requests.rememberNotice();
+    final app = await provider((_, __, ___, ____) async => fail('no submission'),
+        connected: true, profileRequests: requests);
+    expect(app.profileHeld, isTrue);
+    expect(await api.uploadBatch([{'type': 'RX'}]), UploadResult.held);
+    await app.declineProfileMigration(second);
+    expect(app.profileHeld, isFalse);
+    await offline.saveSession([
+      <String, dynamic>{'type': 'RX', 'timestamp': 1}
+    ], devicePublicKey: first, deviceName: 'Anonymous');
+    final file = offline.sessions.single;
+    final bytes = jsonEncode(file.source);
+    for (var retry = 0; retry < 2; retry++) {
+      expect(await app.uploadOfflineSessionWithAuth(file.filename),
+          OfflineUploadResult.privacyPending);
+    }
+    expect(offline.sessions.single.deviceName, 'Anonymous');
+    expect(jsonEncode(offline.sessions.single.source), bytes);
+    expect(offline.sessions.single.uploaded, isFalse);
+  });
 
   if (ServerConfig.isAlpha) {
     test('Alpha Delete All keeps active logging and respects an off choice', () async {
@@ -7420,6 +7449,56 @@ void main() {
     expect(calls.toSet(), hasLength(2));
   });
 
+  if (ServerConfig.isAlpha) {
+    test('an offline receipt after restart updates only the original drive', () async {
+      final first = await provider((_, __, ___, ____) async => fail('offline'));
+      final at = DateTime.utc(2027, 1, 1);
+      NoiseFloorSession drive(String id) => NoiseFloorSession(
+          id: id, startTime: at, endTime: at, mode: 'passive',
+          activity: {'grid': 100, 'cells': {'a': 2}, 'zoneNames': {'AAA': 'First'}});
+      final original = drive('00112233-4455-6677-8899-aabbccddeeff');
+      final later = drive('12345678-abcd-ef01-abcd-012345678901');
+      first.verificationPrompt = (_, __, ___) async => null;
+      await offline.saveSession([
+        {'type': 'RX'},
+        {'type': 'ADVERT', 'packet': '00', 'drive_ref': original.driveRef}
+      ], devicePublicKey: 'ab' * 32);
+      final name = offline.sessions.single.filename;
+      await restart();
+      var chunks = 0;
+      final app = await provider((_, leg, body, op) async {
+        if (body['reason'] == 'disconnect') return reply({'success': true});
+        if (leg == 'auth') {
+          return reply({
+            'success': true, 'offline_mode': true, 'grp_data_app_id': 0x01D0,
+            'tx_allowed': false, 'rx_allowed': true, 'expires_at': time + 300,
+            'session_id': 'offline-20261217-0001',
+          });
+        }
+        chunks++;
+        expect(jsonDecode(body['data'])[1]['drive_ref'], original.driveRef);
+        return reply({
+          'success': true, 'complete': true, 'expires_at': time + 300,
+          'placement_counts': {'AAA': 1}, 'too_far_region': 0, 'rejected': 0,
+          'advert_summary': {'received': 1, 'accepted': 1, 'duplicates': 0,
+            'rejected': 0, 'errors': 0},
+          'regional_discoveries': [
+            {'drive_ref': original.driveRef, 'region': 'AAA', 'count': 1},
+            {'drive_ref': later.driveRef, 'region': 'AAA', 'count': 2},
+          ],
+        });
+      }, restore: true);
+      final sample = buildStoreCaptureSample(newest: at, repeaters: []);
+      sample.sessions..clear()..addAll([later, original]);
+      app.applyStoreCaptureSample(sample);
+      expect(await app.uploadOfflineSession(name), isTrue);
+      expect(chunks, 1);
+      expect(original.activity!['regions']['AAA'], {'name': 'First', 'count': 1});
+      expect(later.activity!.containsKey('regions'), isFalse);
+      expect(original.coverage!.totals, {2: 1});
+    });
+  }
+
   test('saved adverts retry processing failures and require matching totals',
       () async {
     var chunks = 0;
@@ -9209,7 +9288,8 @@ void main() {
 
 class _SyntheticProvider extends AppStateProvider {
   _SyntheticProvider(
-      {required super.bluetooth,
+      {super.profileRequests,
+      required super.bluetooth,
       required super.connection,
       required super.sessions,
       required super.auth,

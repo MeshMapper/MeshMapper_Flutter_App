@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -619,7 +620,7 @@ void main() {
   });
 
   test('regional_read', () async {
-    const region = 'https://yow.dev.meshmapper.net';
+    final region = ServerConfig.regionUrl('YOW');
     final ephemeral = <_Key>[];
     final grants = <Map<String, dynamic>>[];
     final requests = <http.Request>[];
@@ -691,7 +692,7 @@ void main() {
       expect(input['protocol'], appAuthProtocol);
       expect(input['purpose'], 'read');
       expect(input['audience'], region);
-      expect(input['environment'], 'dev');
+      expect(input['environment'], ServerConfig.environment.name);
       expect(input['platform'], 'android');
       expect(input['requested_scope'], 'region.read');
       expect(input['region'], 'YOW');
@@ -888,7 +889,7 @@ void main() {
     ];
     expect(privateFields, []);
 
-    // The dev server still forwards nothing at all.
+    // Dev never forwards. A locked Live build ignores the switch.
     ServerConfig.useDev();
     var devRequests = 0;
     CustomApiService(
@@ -903,7 +904,7 @@ void main() {
       {'type': 'RX', 'lat': 0.0, 'lon': 0.0}
     ]);
     await Future<void>.delayed(Duration.zero);
-    expect(devRequests, 0);
+    expect(devRequests, ServerConfig.isDev ? 0 : 1);
   });
 
   test('a redirect is refused and never followed', () async {
@@ -937,9 +938,9 @@ void main() {
       () => at(main, '/wardrive-api.php/status', AuthScope.mapping),
       () => at(main, '/wardrive-api.php/border', AuthScope.mapping),
       () => at(main, '/wardrive-api.php/repeater', AuthScope.mapping),
-      () => at(main, '/debug/submitdebug.php/create-ticket', AuthScope.mapping),
+      () => at(main, '/debug/submitdebug.php/support-ticket', AuthScope.mapping),
       if (ServerConfig.isAlpha)
-        () => at(main, '/debug/submitdebug.php/create-ticket', AuthScope.debugUpload),
+        () => at(main, '/debug/submitdebug.php/support-ticket', AuthScope.debugUpload),
       () => at('https://yow.dev.meshmapper.net', '/app_coverage.php',
           AuthScope.mapping),
       () => at('http://dev.meshmapper.net', '/wardrive-api.php/wardrive',
@@ -1010,7 +1011,7 @@ void main() {
     const routes = [
       (ServerConfig.isAlpha
           ? '/debug/submitdebug.php/request-upload'
-          : '/debug/submitdebug.php/create-ticket', AuthScope.debugUpload),
+          : '/debug/submitdebug.php/support-ticket', AuthScope.debugUpload),
       ('/wardrive-api.php/devices', AuthScope.deviceReport),
       ('/wardrive-api.php/repeater', AuthScope.repeaterMine),
     ];
@@ -1099,7 +1100,7 @@ void main() {
 
   test('the default read key signs in memory and is not the installation key',
       () async {
-    const region = 'https://yow.dev.meshmapper.net';
+    final region = ServerConfig.regionUrl('YOW');
     Map<String, dynamic>? granted;
     Future<http.Response> serve(http.Request request) async {
       if (request.url.toString() == '$main/app-auth/read') {
@@ -1137,7 +1138,7 @@ void main() {
   });
 
   test('repeater lists and coverage use a read grant and no key', () async {
-    const region = 'https://yow.dev.meshmapper.net';
+    final region = ServerConfig.regionUrl('YOW');
     final requests = <http.Request>[];
     final coverage = jsonDecode(
         File('test/fixtures/dynamic_coverage.json').readAsStringSync());
@@ -1247,14 +1248,16 @@ void main() {
     late List<String> calls;
     late List<http.Request> wire;
     void Function(String route)? during;
+    http.Response? Function(String route)? intercept;
 
     setUp(() async {
       dir = await Directory.systemTemp.createTemp('signed-debug-');
-      log = File('${dir.path}/dev-meshmapper-debug-1700000000.txt');
+      log = File('${dir.path}/${ServerConfig.environment.name}-meshmapper-debug-1700000000.txt');
       await log.writeAsString('line one\nline two\n');
       calls = [];
       wire = [];
       during = null;
+      intercept = null;
     });
     tearDown(() => dir.delete(recursive: true));
 
@@ -1271,6 +1274,8 @@ void main() {
           final refusal = peer.check(request, origin: main);
           if (refusal != null) return _Peer.denial(403, 'proof_invalid');
           during?.call(route);
+          final forced = intercept?.call(route);
+          if (forced != null) return forced;
           return http.Response(
               jsonEncode(switch (route) {
                 'request-upload' => {
@@ -1280,10 +1285,9 @@ void main() {
                     'expires_at': 0,
                     'upload_token': token,
                   },
-                'create-ticket' => {
+                'support-ticket' => {
                     'success': true,
-                    'issue_number': 7,
-                    'issue_url': 'https://example.invalid/issues/7'
+                    'ticket_number': 7,
                   },
                 _ => {'success': true, 'hash_match': true},
               }),
@@ -1321,7 +1325,7 @@ void main() {
         expect(result.uploadedFileCount, 1);
       }
       expect(calls, [
-        if (!ServerConfig.isAlpha) 'create-ticket',
+        if (!ServerConfig.isAlpha) 'support-ticket',
         'request-upload', 'upload', 'upload-complete',
       ]);
       // The peer accepted every proof, and refuses a body with a key.
@@ -1333,6 +1337,13 @@ void main() {
       expect(sent, isNot(contains('name="key"')));
       expect(wire[wire.length - 2].url.query, 'session_id=$session');
       final complete = jsonDecode(wire.last.body) as Map;
+      if (!ServerConfig.isAlpha) {
+        expect(jsonDecode(wire[1].body)['support_submission'],
+            jsonDecode(wire.first.body)['submission']);
+        expect(complete.containsKey('user_notes'), isFalse);
+      } else {
+        expect(complete['user_notes'], 'notes');
+      }
       expect(complete['upload_token'], token);
       expect(complete['session_id'], session);
       for (final request in wire) {
@@ -1340,6 +1351,121 @@ void main() {
       }
       expect(installation.issued, 1);
     });
+
+    if (!ServerConfig.isAlpha) {
+      test('split log retries only the missing part of the same ticket', () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        const provider = MethodChannel('plugins.flutter.io/path_provider');
+        final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(provider, (_) async => dir.path);
+        addTearDown(() => messenger.setMockMethodCallHandler(provider, null));
+        await log.writeAsString(('${'x' * 99}\n') * 60000);
+        var requests = 0;
+        intercept = (route) {
+          if (route != 'request-upload') return null;
+          if (++requests == 2) return http.Response('', 503);
+          if (requests == 3) return http.Response('{"success":true,"already_uploaded":true}', 200);
+          return null;
+        };
+        final result = await service().submitBugReport(
+            title: 'Issue', body: 'A long report with a split log',
+            platform: 'map', ticketType: 'bug', deviceId: 'dev', publicKey: 'AB' * 32,
+            appVersion: '1.6', devicePlatform: 'ios', debugFiles: [log]);
+        expect(result.failedFileCount, 1);
+        final retry = await result.retry!();
+        expect(retry.uploadedFileCount, 1);
+        expect(retry.failedFileCount, 0);
+        expect(calls.where((r) => r == 'support-ticket'), hasLength(1));
+        expect(calls.where((r) => r == 'upload'), hasLength(2));
+        expect(requests, 4);
+        for (var i = 0; i < calls.length; i++) {
+          if (calls[i] == 'request-upload') {
+            expect(jsonDecode(wire[i].body)['support_submission'],
+                jsonDecode(wire.first.body)['submission']);
+          }
+          if (calls[i] == 'upload-complete') {
+            expect(jsonDecode(wire[i].body).containsKey('user_notes'), isFalse);
+          }
+        }
+      });
+
+      test('a Question isolates account proof, email and title from attachments',() async {
+        final response=await service().submitBugReport(title:'hidden title',body:'Why?',
+          platform:'mymeshmapper',ticketType:'question',deviceId:'dev',publicKey:'AB'*32,
+          appVersion:'1.6',devicePlatform:'ios',accountEmail:true,attachAccount:false,
+          accountId:12,accountProof:(id)=>id==12?'private-proof':null,email:'omitted@example.org',
+          companion:'Guest radio',debugFiles:[log]);
+        expect(response.success,isTrue);
+        expect(response.issueNumber,7);
+        final payload=jsonDecode(wire.first.body) as Map;
+        expect(payload['submission'],matches(r'^[0-9a-f]{32}$'));
+        expect(payload['title'],isNull);
+        expect(payload['email'],isNull);
+        expect(payload['account_email'],isTrue);
+        expect(payload['attach_account'],isFalse);
+        expect(payload['portal_token'],'private-proof');
+        expect(payload['related'],'MyMeshMapper');
+        expect(payload['category'],'Question');
+        expect(payload['platform'],'iOS');
+        expect(payload['body'],'Why?');
+        expect(payload['companion'],'Guest radio');
+        expect(jsonDecode(wire[1].body)['support_submission'],payload['submission']);
+        for(final r in wire.skip(1)){
+          expect(utf8.decode(r.bodyBytes,allowMalformed:true),isNot(contains('private-proof')));
+          expect(r.url.toString(),isNot(contains('private-proof')));
+        }
+      });
+
+      test('Feature drops logs and never sends an unrequested account',() async {
+        final result=await service().submitBugReport(title:'Suggestion',body:'More map detail',
+          platform:'other',ticketType:'feature',deviceId:'dev',publicKey:'AB'*32,
+          appVersion:'1.6',devicePlatform:'android',accountId:2,accountProof:(_)=>fail('no proof'),
+          email:'reply@example.org',debugFiles:[log]);
+        expect(result.success,isTrue);
+        expect(calls,['support-ticket']);
+        final payload=jsonDecode(wire.single.body);
+        expect(payload['category'],'Feature');
+        expect(payload['portal_token'],isNull);
+        expect(payload['account_id'],isNull);
+        expect(payload['email'],'reply@example.org');
+      });
+
+      for(final mode in ['success','changed','missing','duplicate','denied']) {
+        test('retry failed logs only, $mode',()async{
+          final second=File('${dir.path}/${ServerConfig.environment.name}-meshmapper-debug-1700000001.txt');
+          await second.writeAsString('file 2');
+          var requests=0;
+          intercept=(route) {
+            if(route!='request-upload')return null;
+            if(++requests==1)return null;
+            if(mode=='denied')return _Peer.denial(403,'install_revoked');
+            if(requests==2)return http.Response('',503);
+            if(mode=='duplicate')return http.Response('{"success":true,"already_uploaded":true}',200);
+            return null;
+          };
+          final result=await service().submitBugReport(title:'Issue',body:'Description',
+            platform:'map',ticketType:'bug',deviceId:'dev',publicKey:'AB'*32,
+            appVersion:'1.6',devicePlatform:'ios',debugFiles:[log,second]);
+          expect(result.success,isTrue);
+          expect(result.uploadedFileCount,1);
+          expect(result.failedFileCount,1);
+          if(mode=='denied') {
+            expect(result.retry,isNull);
+            return;
+          }
+          if(mode=='changed')await second.writeAsString('changed');
+          if(mode=='missing')await second.delete();
+          final next=await result.retry!();
+          final skipped=mode=='changed'||mode=='missing';
+          expect(next.uploadedFileCount,skipped?1:2);
+          expect(next.failedFileCount,skipped?1:0);
+          expect(next.retry,isNull);
+          expect(requests,skipped?2:3);
+          expect(calls.where((r)=>r=='support-ticket'),hasLength(1));
+          expect(calls.where((r)=>r=='upload'),hasLength(mode=='success'?2:1));
+        });
+      }
+    }
 
     test('a failed access check directs feedback to Installation Status',
         () async {
@@ -1402,7 +1528,7 @@ void main() {
           appVersion: '1.4.3',
           devicePlatform: 'ios');
       // The server refuses content it will not take with the generic reason.
-      refusals['create-ticket'] = _Peer.denial(403, 'proof_invalid');
+      refusals['support-ticket'] = _Peer.denial(403, 'proof_invalid');
       final content = await report();
       expect(content.success, false);
       expect(content.errorMessage, ServerConfig.isAlpha
@@ -1410,7 +1536,7 @@ void main() {
           : 'The server did not accept this request.');
       expect(installation.refused, isEmpty);
       // A refusal of the installation still asks for verification.
-      refusals['create-ticket'] = _Peer.denial(403, 'install_revoked');
+      refusals['support-ticket'] = _Peer.denial(403, 'install_revoked');
       final revoked = await report();
       if (ServerConfig.isAlpha) {
         expect(revoked.errorMessage, 'Use Discord for Alpha feedback.');

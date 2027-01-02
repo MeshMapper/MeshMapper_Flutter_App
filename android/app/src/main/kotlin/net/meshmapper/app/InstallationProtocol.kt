@@ -108,7 +108,7 @@ private val scopes = listOf("mapping", "device.report", "repeater.mine", "repeat
     "repeater.claim", "repeater.unclaim", "debug.upload")
 private val paths = listOf("/wardrive-api.php/devices", "/wardrive-api.php/auth",
     "/wardrive-api.php/wardrive", "/wardrive-api.php/repeater",
-    "/debug/submitdebug.php/create-ticket", "/debug/submitdebug.php/request-upload",
+    "/debug/submitdebug.php/support-ticket", "/debug/submitdebug.php/request-upload",
     "/debug/submitdebug.php/upload/", "/debug/submitdebug.php/upload-complete")
 
 internal class InstallationSite(val audience: String) {

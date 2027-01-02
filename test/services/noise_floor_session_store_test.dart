@@ -37,6 +37,26 @@ void main() {
 
   final t0 = DateTime(2026, 11, 8, 9);
 
+  test('a later receipt after a restart updates only its retained drive', () async {
+    final box = await Hive.openBox<NoiseFloorSession>(boxName);
+    final drive = NoiseFloorSession(
+        id: '00112233-4455-6677-8899-aabbccddeeff',
+        mode: 'passive', startTime: t0, endTime: t0,
+        activity: {'grid': 100, 'cells': {'yow/1/2': 2}, 'answered': 4});
+    await box.put(drive.id, drive);
+    await box.close();
+    final reopened = await Hive.openBox<NoiseFloorSession>(boxName);
+    final loaded = (await loadStoredNoiseFloorSessions(reopened)).single;
+    expect(loaded.confirm((drive: drive.driveRef!, region: 'YOW',
+        name: 'Ottawa', count: 1)), isTrue);
+    await reopened.put(loaded.id, loaded);
+    await reopened.close();
+    final saved = (await Hive.openBox<NoiseFloorSession>(boxName)).values.single;
+    expect(saved.activity!['regions']['YOW']['count'], 1);
+    expect(saved.activity!['answered'], 4);
+    expect(saved.coverage!.totals, {2: 1});
+  });
+
   NoiseFloorSession session(String id, DateTime start,
           {DateTime? end, int samples = 0}) =>
       NoiseFloorSession(

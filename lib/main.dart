@@ -13,6 +13,7 @@ import 'debug/store_capture.dart';
 import 'models/noise_floor_session.dart';
 import 'providers/app_state_provider.dart';
 import 'screens/main_scaffold.dart';
+import 'screens/settings/profile_visibility_page.dart';
 import 'screens/settings/installation_status_page.dart';
 import 'services/bluetooth/bluetooth_service.dart';
 import 'services/bluetooth/mobile_bluetooth.dart';
@@ -364,6 +365,12 @@ class _ThemedAppState extends State<_ThemedApp> {
           'system' when ServerConfig.isAlpha => ThemeMode.system,
           'dark' => ThemeMode.dark,
           _ => ThemeMode.light,
+        };
+
+        appState.explainProfileMigration = () async {
+          final overlay = _navigator.currentState?.overlay;
+          if (overlay == null || !mounted) return false;
+          return explainProfileMigration(overlay.context);
         };
 
         appState.verificationPrompt = (failure, action, update) async {

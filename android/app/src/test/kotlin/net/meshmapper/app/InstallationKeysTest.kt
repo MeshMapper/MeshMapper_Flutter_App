@@ -560,6 +560,8 @@ class InstallationKeysTest {
         deny { sign(old, "request_proof", proof()) }
         replace(state(gen = 1, source = "portal"))
         sign(old, "request_proof", proof())
+        sign(old, "request_proof", proof(c = claims + ("htu" to site["audience"] + "/debug/submitdebug.php/support-ticket")))
+        deny { sign(old, "request_proof", proof(c = claims + ("htu" to site["audience"] + "/debug/submitdebug.php/create-ticket"))) }
         for (bad in listOf(header.replace("\"x\"", "\"\\u0078\":0,\"x\""), "\uFEFF$header",
             header.replace(k.jwk.getValue("x"), empty))) {
             deny { sign(old, "request_proof", proof(bad)) }

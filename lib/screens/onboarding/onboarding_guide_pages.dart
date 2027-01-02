@@ -1371,25 +1371,25 @@ Widget buildPrivacyPage(BuildContext context) {
         GuideIconRow(
           icon: Icons.person_outline,
           title: 'Profile Visibility',
-          text: 'Profile Visibility is unavailable in this Alpha. Under Settings > Account & Access > Profile Visibility, the optional “Anonymous” alias changes the radio and session name only. It does not make your profile private.',
+          text: 'Choose Public or Private for your profile and rankings in Settings > Account & Access > Profile Visibility. Private profiles still earn points and contribute coverage.',
         ),
         GuideCallout(
           icon: Icons.info_outline,
-          text: 'MeshMapper still receives your radio key. If you use the alias, use Disconnect to restore the radio name.',
+          text: 'MeshMapper receives your radio key. Your radio can still advertise its configured name.',
         ),
       ] else ...[
         GuideIconRow(
           icon: Icons.cell_tower,
           title: 'Broadcast My Coordinates',
           text:
-              'Off by default. GPS goes to MeshMapper for coverage. If you turn this on, anyone with a compatible decoder and the public group key can read your location, even in Anonymous Mode. Mapping pings omit names and do not appear in text chat.',
+              'Off by default. GPS goes to MeshMapper for coverage. If you turn this on, anyone with a compatible decoder and the public group key can read your location. Mapping pings omit names and do not appear in text chat.',
           color: Colors.blue,
         ),
         GuideIconRow(
           icon: Icons.person_off,
-          title: 'Anonymous Mode',
+          title: 'Profile Visibility',
           text:
-              'Anonymous Mode hides your companion name and removes you from the public leaderboard. It does not make the device anonymous to MeshMapper. Its public key is still used to authenticate and associate the session.',
+              'Choose Public or Private for your profile and rankings under Account & Access. Coverage still counts.',
           color: accent,
         ),
         GuideCallout(
@@ -1475,7 +1475,7 @@ Widget buildHelpPage(BuildContext context) {
         title: ServerConfig.isAlpha ? 'Alpha feedback' : 'Report a bug',
         text: ServerConfig.isAlpha
             ? 'Open Settings > About & Support > Discord. Reply in the same channel as the Alpha announcements. For bugs, explain what happened and the steps needed to reproduce it.'
-            : 'Open Settings > About & Support > Submit Feedback. Choose Bug, add a short title, explain what happened and the steps needed to reproduce it, then submit.',
+            : 'Open Settings > About & Support > Contact Support. Choose Bug, add a short title, explain what happened and the steps needed to reproduce it, then submit.',
         color: accent,
       ),
       GuideIconRow(

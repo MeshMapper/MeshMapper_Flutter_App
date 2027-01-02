@@ -12,6 +12,7 @@ import '../utils/constants.dart' show AppConstants;
 import '../utils/reporting_watts.dart';
 import '../utils/zone_group.dart';
 import '../models/carpeater_report.dart';
+import '../models/drive_activity.dart';
 import '../models/flood_scope.dart';
 import '../models/device_catalog.dart';
 import '../models/repeater.dart';
@@ -146,6 +147,7 @@ class RepeaterFetchException implements Exception {
 /// - POST /wardrive-api.php/auth - Acquire/release session (geo-auth)
 /// - POST /wardrive-api.php/wardrive - Submit wardrive data + heartbeat
 class ApiService {
+  DiscoveriesReceived? onDiscoveries;
   /// Base URL of the active server's main site. Read on every use: the
   /// server can change at runtime (see [ServerConfig]).
   static String get baseUrl => ServerConfig.siteUrl;
@@ -821,6 +823,9 @@ class ApiService {
   String? get driveOwner => _owner;
   String? get driveRadio => _radio;
 
+  /// Applies to the live owner, including force upload and batch recovery.
+  bool Function()? privacyHold;
+
   Future<Map<String, dynamic>> Function(Map<String, dynamic>)? freezeBatch;
 
   /// The journal's saved text for the batch [freezeBatch] just returned. It
@@ -1121,6 +1126,7 @@ class ApiService {
     if (!_sameServer) throw unavailable;
     final standalone = payload['action'] == 'refill';
     bool current() =>
+        (payload['data'] == null || privacyHold?.call() != true) &&
         epoch == _driveEpoch &&
         !_admitting &&
         !_terminal &&
@@ -2055,6 +2061,7 @@ class ApiService {
   Future<Map<String, dynamic>?> submitWardriveData(
       List<Map<String, dynamic>> entries) async {
     _lastUploadDroppedScopes = 0;
+    if (privacyHold?.call() == true) return {'reason':'upload_paused'};
     if (_sessionId == null) {
       throw Exception('Cannot submit: no session_id');
     }
@@ -2086,6 +2093,7 @@ class ApiService {
               // Auth may change while a stale socket is failing. Keep adverts
               // bound to the original session and recheck scope discovery.
               prepareReplay: () {
+                if (privacyHold?.call() == true) return null;
                 final kept = entries.where((row) {
                   if (row['type'] == 'SCOPES' && !_scopeDiscoveryOffered) {
                     _lastUploadDroppedScopes++;
@@ -3078,6 +3086,7 @@ class ApiService {
           }
           _lastUploadRejected = rejected;
         }
+        await deliverDiscoveries(result, pings, onDiscoveries);
         debugLog('[API] Accepted ${pings.length - _lastUploadRejected} items, '
             'skipped $_lastUploadRejected');
         return UploadResult.success;
@@ -3187,7 +3196,10 @@ class ApiService {
       generation: null,
       vouched: false,
     );
-    if (gateway == null || !current() || sessionChanging) return pending;
+    if (gateway == null || !current() || sessionChanging ||
+        privacyHold?.call() == true) {
+      return pending;
+    }
     final wire = Completer<void>();
     _batchOnWire = wire;
     final EndedReply reply;
@@ -3213,6 +3225,7 @@ class ApiService {
           rejected > 0 && result['rejected_reason'] != 'wire_tag_mismatch') {
         return pending;
       }
+      await deliverDiscoveries(result, rows, onDiscoveries);
       return (
         outcome: EndedOutcome.committed,
         rejected: rejected,
@@ -3396,6 +3409,26 @@ class ApiService {
             rawQuery: rawQuery))
         .timeout(const Duration(seconds: 15));
     return reply.toHttp();
+  }
+
+  /// Explicit History comparison uses ordinary cached tiles. It must never
+  /// force a tile rebuild or alter the active overlay or Auto Skip.
+  Future<List<CoverageCell>?> readDriveTile(
+      CoverageGraph graph, int grid, int x, int y, {int? recentDays}) async {
+    if (!ServerConfig.dynamicCoverage || installation == null) return null;
+    final host = graph.host;
+    final url = Uri.parse('${ServerConfig.regionUrl(host)}/vector_tile.php'
+        '?z=13&x=$x&y=$y&gsize=$grid&cf=$kCoverageTileFormat'
+        '${recentDays == null ? '' : '&f_days=$recentDays'}'
+        '${_radioFilterSuffix()}${coverageGraphSuffix(graph, host)}');
+    try {
+      final reply = await _send('GET /vector_tile.php (drive history)',
+          () => _client.get(url).timeout(const Duration(seconds: 8)));
+      if (reply.statusCode == 204) return const [];
+      return reply.statusCode == 200 ? decodeCoverageCells(reply.bodyBytes) : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   // Only overlay and post-upload patch URLs opt in. Auto Skip reads raw tiles.
@@ -3593,6 +3626,7 @@ class ApiService {
         if (_retryAdverts(result, pings)) return UploadResult.retryable;
         // Surface the server's per-batch placement_counts / too_far_region
         // (offline routing) so the caller can accumulate an upload summary.
+        await deliverDiscoveries(result, pings, onDiscoveries);
         onResponse?.call(result);
         debugLog('[API] Offline upload batch SUCCESS: ${pings.length} items');
         return UploadResult.success;

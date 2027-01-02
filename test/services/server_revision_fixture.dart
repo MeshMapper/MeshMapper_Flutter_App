@@ -2,7 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_mapper/services/server_config.dart';
 
 /// Expire operations started under the current server selection. An internal
-/// build can actually switch. Alpha must stay on Dev, so first prove that
+/// build can actually switch. Locked builds keep their origin. Prove that
 /// the attempted switch is ignored, then simulate only a stale revision.
 void invalidateServerRevision() {
   final before = ServerConfig.revision.value;
@@ -11,8 +11,8 @@ void invalidateServerRevision() {
   } else {
     ServerConfig.useDev();
   }
-  if (ServerConfig.isAlpha) {
-    expect(ServerConfig.isDev, isTrue);
+  if (ServerConfig.serverLocked) {
+    expect(ServerConfig.isDev, ServerConfig.isAlpha);
     expect(ServerConfig.revision.value, before);
     ServerConfig.revision.value++;
   }

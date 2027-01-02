@@ -77,7 +77,8 @@ void main() {
       for (final (raw, dc, source, title, evidence) in [
         (2, false, 'discovery', 'Direct contact', 'Discovery'),
         (2, true, 'discovery', 'Connected', 'Discovery · Inferred'),
-        (5, true, 'echo', 'Connected', 'Flood echo · Inferred'),
+        (5, true, 'echo', 'Connected', 'Recorded as · Flood echo'),
+        (5, false, 'echo', 'Direct contact', 'Recorded as · Flood echo'),
         (1, false, 'observed', 'Connected', 'Two-way traffic · Observed'),
         (2, false, 'trace', 'Direct contact', 'Trace'),
       ]) {

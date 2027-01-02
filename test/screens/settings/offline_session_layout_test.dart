@@ -11,6 +11,10 @@ import 'package:provider/provider.dart';
 class _Sessions extends ChangeNotifier implements AppStateProvider {
   _Sessions(this.recording);
   final bool recording;
+  @override
+  bool profileHeld = false;
+  @override
+  bool profileUploadHeld(String? key) => profileHeld;
   void update() => notifyListeners();
   @override
   UserPreferences get preferences => const UserPreferences();
@@ -55,6 +59,19 @@ Future<void> _openSessions(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('privacy hold explains why the recording is still local',
+      (tester) async {
+    final state = _Sessions(false)..profileHeld = true;
+    await tester.pumpWidget(ChangeNotifierProvider<AppStateProvider>.value(
+        value: state, child: const MaterialApp(home: DataSettingsPage())));
+    await _openSessions(tester);
+    expect(find.textContaining('Waiting for Private profile confirmation'), findsOneWidget);
+    state.profileHeld = false;
+    state.update();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Waiting for Private profile confirmation'), findsNothing);
+  });
+
   if (ServerConfig.isAlpha) {
     testWidgets('pending and uploaded sessions use separate status and action colors',
         (tester) async {

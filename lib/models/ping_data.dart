@@ -1,5 +1,7 @@
 import 'package:hive/hive.dart';
 
+import 'drive_activity.dart';
+
 part 'ping_data.g.dart';
 
 /// Type of ping (TX = transmitted, RX = received from repeater)
@@ -135,6 +137,9 @@ class RepeaterInfo {
 class PingStats {
   final int txCount;
   final int rxCount;
+  final DiscoveryTotals discovery;
+  final int scopedSends;
+  final int skipped;
   final int discCount; // Discovery count
   final int traceCount; // Trace count (Targeted Mode)
 
@@ -151,6 +156,9 @@ class PingStats {
   const PingStats({
     this.txCount = 0,
     this.rxCount = 0,
+    this.discovery = const DiscoveryTotals(),
+    this.scopedSends = 0,
+    this.skipped = 0,
     this.discCount = 0,
     this.traceCount = 0,
     this.scopeCount = 0,
@@ -162,6 +170,9 @@ class PingStats {
   PingStats copyWith({
     int? txCount,
     int? rxCount,
+    DiscoveryTotals? discovery,
+    int? scopedSends,
+    int? skipped,
     int? discCount,
     int? traceCount,
     int? scopeCount,
@@ -172,6 +183,9 @@ class PingStats {
     return PingStats(
       txCount: txCount ?? this.txCount,
       rxCount: rxCount ?? this.rxCount,
+      discovery: discovery ?? this.discovery,
+      scopedSends: scopedSends ?? this.scopedSends,
+      skipped: skipped ?? this.skipped,
       discCount: discCount ?? this.discCount,
       traceCount: traceCount ?? this.traceCount,
       scopeCount: scopeCount ?? this.scopeCount,

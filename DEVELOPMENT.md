@@ -763,7 +763,21 @@ The connected Alpha tab keeps regional capacity in the status strip and receive 
 
 A connected companion without a saved antenna position opens the picker once on Map or Connection after startup and earlier dialogs settle. Dismissing it leaves a red setup row. Choosing a position uses the same per-radio preference as the map and never starts wardriving. The drive bar still requires antenna setup before Start.
 
-Account & Access lists Profile Visibility between MeshMapper Account and Installation Status. Until the server can confirm the owner's choice, the Alpha row explains that visibility is unavailable. Keep the existing radio name preference separate. Changing an advertised name cannot protect a profile or remove it from public rankings.
+Account & Access lists Profile Visibility between MeshMapper Account and Installation Status.
+The portal verifies the account or issues a radio challenge for the selected full key
+and intent. Only a confirmed response supplies the displayed Public or Private value,
+owner totals and personal standings. Those responses stay in memory and are discarded
+when the identity changes. Linked radios share one account setting.
+
+`ProfileRequests` reads the old Anonymous Mode preference only to initiate migration.
+Settings, connection and disconnect never change the companion name. A radio still
+named Anonymous gets manual recovery guidance. The scoped request record in Hive
+keeps migration decisions per radio and tracks explicit pending requests separately.
+Pending Private holds live uploads, retries and saved drives for the recorded key.
+Without verification the mapper can record locally. Declining the automatic request
+requires confirmation and cannot override another Private request. Pending Public
+keeps the last confirmed state and requires an explicit retry. Existing recordings
+retain their original names. No profile state is written into a drive.
 
 Data contains API Endpoints, Upload Queue, Clear Ping Markers and Offline Sessions. Clear Ping Markers hides the current observations by timestamp on the live map. Preserve stats, logs, History, Top Heard and pending uploads. Dev keeps custom forwarding suspended. Changing the custom destination clears consent to include the radio ID in Alpha.
 
@@ -846,7 +860,7 @@ with Active or Trace mode in practice, since only Discovery and Hybrid ever hold
 
 ### Precise Location at Connect
 
-With iOS "Precise Location" off, or Android 12+ granting only approximate location, fixes are off by hundreds of metres to kilometres, and the server refuses every fix worse than 50 m (`gps_inaccurate`), so such a session maps nothing. The four connect front doors (`connectToDevice`, `connectViaTcp`, `connectViaUsb`, `connectWithTransport`) therefore run `_refuseConnectIfImprecise()` right after the airborne refusal. That covers the Connection screen's BLE, TCP and USB buttons, the remembered-companion button, the anonymous-mode reconnect and the Siri/App Intent "connect last companion" path (it goes through `reconnectToRememberedDevice`). It is checked only at Connect, never at launch or in onboarding.
+With iOS "Precise Location" off, or Android 12+ granting only approximate location, fixes are off by hundreds of metres to kilometres, and the server refuses every fix worse than 50 m (`gps_inaccurate`), so such a session maps nothing. The four connect front doors (`connectToDevice`, `connectViaTcp`, `connectViaUsb`, `connectWithTransport`) therefore run `_refuseConnectIfImprecise()` right after the airborne refusal. That covers the Connection screen's BLE, TCP and USB buttons, the remembered-companion button and the Siri/App Intent "connect last companion" path (it goes through `reconnectToRememberedDevice`). It is checked only at Connect, never at launch or in onboarding.
 
 - **Decision**: the pure `decidePreciseLocationStep` in `lib/services/precise_location_gate.dart`, run by `PreciseLocationGate.allowsConnect`. Web and the GPS simulator skip (the same cases `_gpsPolicyApplies` leaves out); no location permission skips too, leaving the existing denied path unchanged; `Geolocator.getLocationAccuracy()` precise, or an unreadable answer (fail open), connects; reduced asks once, then blocks.
 - **iOS ask**: `Geolocator.requestTemporaryFullAccuracy(purposeKey: 'CoverageMapping')`, the key in `NSLocationTemporaryUsageDescriptionDictionary` (`ios/Runner/Info.plist`). Allowed continues the connect. A prompt that throws counts as declined.
@@ -1423,6 +1437,30 @@ Off by default until a region turns it on.
   (`statusBarSharedSlot` in `lib/widgets/status_bar.dart`): Trace while `autoMode` is
   `targeted`, else Scope while `scopeDiscoveryActive` or once `scopeCount > 0`, else no chip.
 
+### Alpha drive results
+
+The Alpha radar counts successful Discovery sends. Its panel and Drive Results
+use completed listening windows for the response rate. Each completed sweep
+gets one random `discovery_request_id` on every DISC row, including the single
+no-reply row when the sweep heard nothing. A ROOM row is kept but cannot count
+as a repeater reply. Only a completed sweep with at least one eligible repeater
+counts as answered. Repeater replies count distinct full keys per sweep and
+unique responders count them across the drive. Only the counts reach History.
+
+The existing History session stores the actual scoped sends, Auto Skip holds,
+distinct eligible adverts, distance, and shared map winners known during the
+drive. A missing map result never counts as a missed ping. The comparison
+reads the visited squares on demand with the recorded grid, time filter and
+matching preset. Later map changes do not replace the saved values. Legacy
+sessions without a summary keep their existing map and chart actions.
+
+An Alpha ADVERT row carries the originating History session's random
+`drive_ref`. Both identifiers survive queue moves and signed offline replay.
+Custom API forwarding excludes them. The optional `regional_discoveries`
+response supplies a cumulative count for each matching drive and region.
+The app keeps the greatest confirmed count, independently of the mandatory
+advert acknowledgement. No first report is inferred from a local cache miss.
+
 ### Repeater advert collection
 
 In every automatic mode, `UnifiedRxHandler` passes adverts to the provider before
@@ -1441,7 +1479,7 @@ A direct copy can follow a relayed copy once. The collector accepts at most 50
 observations per rolling minute and the online queue holds up to 512 adverts.
 
 `ApiQueueItem.fromAdvert` stores the whole packet in `heardRepeats` and emits
-only `type: ADVERT`, `packet` (uppercase hex), the phone's `lat`, `lon` and
+`type: ADVERT`, `packet` (uppercase hex), the phone's `lat`, `lon` and
 `timestamp` (Unix seconds), and `radio_freq` when reported at reception.
 The queue checks generation and session around storage writes. It sends adverts
 in separate batches so transient ingest errors can retry without duplicating
@@ -2314,7 +2352,7 @@ remain available locally for deletion.
   files an older build left behind (one per launch with logging off, matched by the exact
   line that build wrote before closing). The file list is shown whether or not logging is on.
 - A log is rotated exactly once per upload, at submit (`prepareDebugLogsForUpload`), never on
-  opening the Upload sheet or the Submit Feedback dialog (`listDebugLogFiles`); the current
+  opening the Upload sheet or the Contact Support dialog (`listDebugLogFiles`); the current
   file is listed and labelled, and a cancel leaves nothing behind.
 - Log format: `[ISO8601_timestamp] LEVEL: message`
 - Every file opens with a two-line header: the start time, then the app build,
@@ -2328,10 +2366,21 @@ remain available locally for deletion.
   degrades to a note in the same line and never stops the log.
 
 **DebugSubmitService** — 4-step bug report workflow:
-1. **Create Ticket** (0-20%): POST to `/debug/submitdebug.php/create-ticket` → returns `issue_number`, `issue_url`
+1. **Contact Support** submits a private Bug, Feature or Question through signed
+   `/debug/submitdebug.php/support-ticket`. Reuse the draft's random submission ID
+   on a lost reply. Show the returned `ticket_number` as MM-123. A Question needs
+   a reply address and omits the title. Attach a portal proof in the signed body
+   only for explicit account choices. Never include contact information or that
+   proof in attachment metadata, logs or URLs. Feature reports omit all files.
 2. **Request Upload** (per file, 20-90%): POST `/request-upload` → returns `upload_url`, `session_id`. A dropped connection or timeout is retried twice (1 s, 2 s backoff); a server refusal is not.
 3. **Upload File**: POST multipart to `upload_url`. Splits large files at newline boundaries, uploads chunks sequentially with retry (3 attempts, exponential backoff). An HTTP 400 `Session Closed` after an earlier attempt lost its answer means the file most likely landed, so the upload goes on to step 4 and lets the server's hash check decide; if upload-complete then does not confirm, the upload is reported as failed. A `Session Closed` with no earlier lost answer fails at once, without the retries, since the closed session takes no more uploads.
-4. **Complete Upload** (90-100%): POST `/upload-complete` with issue reference or user notes. A dropped connection or timeout is retried twice (1 s, 2 s backoff); the server gives the same answer when asked again. The upload counts as done only when the server confirms it and its hash matches (`hash_match` not false): without that the file was never hash-checked and its notes were not stored, so it is reported as failed.
+4. **Complete Upload** (90-100%): POST `/upload-complete` with the ticket number or standalone user notes. A dropped connection or timeout is retried twice (1 s, 2 s backoff); the server gives the same answer when asked again. The upload counts as done only when the server confirms it and its hash matches (`hash_match` not false): without that the file was never hash-checked and its notes were not stored, so it is reported as failed.
+
+For ticket attachments only, pass `support_submission` when requesting an upload.
+An already verified chunk counts as complete. The open confirmation retains the
+original file paths and digests of retryable failures only. Retry checks each file
+again and never rotates the active log or recreates the ticket. Dismissal forgets
+the retry list. Standalone uploads remain separate on both servers.
 
 On mobile all four calls are signed by the installation under the `debug.upload` permission and
 carry no key. One operation ID covers each logical action and its retries. The file upload is a
@@ -2551,7 +2600,7 @@ a connection.** Mobile only (`!kIsWeb`). Server contract:
   teardown write, so a live sign can never park the advert-name/path-hash
   restore behind its timeout.
 - **When the prompt appears**: pure `decideLinkFlow()`
-  (`lib/services/link_decision.dart`) — signed in, not offline, not anonymous,
+  (`lib/services/link_decision.dart`) — signed in, online,
   not auto-pinging, not auto-reconnecting, a pubkey exists, not declined, not
   already linked, firmware can sign, and not already asked **this app session**
   (per pubkey, so a BLE flap mid-drive cannot re-ask). Time-dependent backoff
@@ -3342,9 +3391,7 @@ ID, one byte of blob length, the blob and minimal zero padding to 16 bytes.
 The blob holds version `01`, little-endian Unix seconds (uint32) and the
 ASCII tag. Broadcast My Coordinates appends `:latitude,longitude` with
 five decimal places to the radio body only. There is no sender field.
-Anyone with a receiver can decode the coordinates, including when the
-driver uses Anonymous Mode. Keep the radio rename and restore for other
-broadcasts. The two-byte MAC is the start of HMAC-SHA256 over the
+Anyone with a receiver can decode the coordinates if this legacy option is on. The two-byte MAC is the start of HMAC-SHA256 over the
 AES-128-ECB ciphertext using the group key extended with 16 zero bytes.
 It validates framing. Only the server can attribute a ping to a drive.
 

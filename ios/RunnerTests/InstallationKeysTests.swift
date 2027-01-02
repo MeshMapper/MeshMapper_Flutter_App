@@ -389,7 +389,7 @@ final class InstallationKeysTests: XCTestCase {
     _ = try await invoke("replaceInstallationState", ["record": install, "expected_record": NSNull()])
     for path in ["/wardrive-api.php/auth", "/wardrive-api.php/devices", "/wardrive-api.php/wardrive",
                  "/wardrive-api.php/repeater", "/debug/submitdebug.php/request-upload",
-                 "/debug/submitdebug.php/create-ticket", "/debug/submitdebug.php/upload/",
+                 "/debug/submitdebug.php/support-ticket", "/debug/submitdebug.php/upload/",
                  "/debug/submitdebug.php/upload-complete"] {
       claims["htu"] = origin + path
       claims["query_hash"] = path.hasSuffix("/") ? nonce : empty

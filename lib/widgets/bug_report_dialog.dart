@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../providers/app_state_provider.dart';
 import '../services/debug_file_logger.dart';
@@ -52,12 +53,19 @@ class _BugReportSheetState extends State<BugReportSheet> {
   @override
   void initState() {
     super.initState();
-    _loadUploadableFiles();
+    if (ServerConfig.isAlpha) return;
+    _account = widget.appState.portalAccount?.id;
+    widget.appState.addListener(_accountChanged);
+    _email.addListener(_edit);
+    _descriptionController.addListener(_edit);
+    _titleController.addListener(_edit);
+    if (!kIsWeb) _loadUploadableFiles();
     // Auto-populate username from remembered device (companion name for reconnect)
     final rememberedName = widget.appState.rememberedDevice?.name;
     if (rememberedName != null) {
       // Strip MeshCore- prefix if present
-      _usernameController.text = rememberedName.replaceFirst('MeshCore-', '');
+      _usernameController.text =
+          rememberedName.replaceFirst(RegExp(r'^MeshCore-'), '');
     }
   }
 
@@ -68,7 +76,7 @@ class _BugReportSheetState extends State<BugReportSheet> {
       final files = await widget.appState.listDebugLogFiles();
       if (mounted) {
         setState(() {
-          _availableLogFiles = files;
+          _availableLogFiles = files.where(DebugFileLogger.ownsFile).toList();
           _isLoadingFiles = false;
         });
       }
@@ -85,6 +93,8 @@ class _BugReportSheetState extends State<BugReportSheet> {
 
   @override
   void dispose() {
+    if (!ServerConfig.isAlpha) widget.appState.removeListener(_accountChanged);
+    _email.dispose();
     _usernameController.dispose();
     _titleController.dispose();
     _descriptionController.dispose();
@@ -112,104 +122,136 @@ class _BugReportSheetState extends State<BugReportSheet> {
     }
   }
 
-  Future<void> _submit() async {
-    if (!_formKey.currentState!.validate()) return;
+  final _email = TextEditingController();
+  final _submission = DebugSubmitService.newSubmission();
+  bool _accountEmail = false;
+  bool _attach = false;
+  bool _confirming = false;
+  int? _account;
+  final _revision = ServerConfig.revision.value;
 
-    // Warn user about GPS data in debug logs before uploading
-    if (_uploadLogs && _selectedLogFiles.isNotEmpty) {
-      if (!await confirmLogUpload(context) || !mounted) return;
+  bool get _question => _ticketType == 'question';
+  bool get _allowFiles => !kIsWeb && _ticketType != 'feature';
+  bool get _signedIn => _account != null;
+  bool get _validEmail =>
+      RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(_email.text.trim());
+  bool get _ready {
+    final body = _descriptionController.text.trim();
+    if (!_accountEmail &&
+        (_question || _email.text.trim().isNotEmpty) &&
+        !_validEmail) {
+      return false;
     }
+    if (_question) return body.isNotEmpty;
+    return body.length >= 20 && _titleController.text.trim().length >= 5;
+  }
 
+  void _edit() {
+    if (mounted && !_isSubmitting) setState(() {});
+  }
+
+  void _accountChanged() {
+    final id = widget.appState.portalAccount?.id;
+    if (id != _account && mounted) {
+      setState(() {
+        _account = id;
+        _accountEmail = false;
+        _attach = false;
+      });
+    }
+  }
+
+  Future<void> _submit() async {
+    if (ServerConfig.isAlpha ||
+        !_ready ||
+        _isSubmitting ||
+        _confirming ||
+        !_formKey.currentState!.validate()) {
+      return;
+    }
+    final selected =
+        _allowFiles && _uploadLogs ? Set.of(_selectedLogFiles) : <String>{};
+    final account = _account;
+    final useEmail = _accountEmail;
+    final attach = _attach;
+    if (selected.isNotEmpty) {
+      _confirming = true;
+      final agreed = await confirmLogUpload(context);
+      _confirming = false;
+      if (!agreed || !mounted) return;
+    }
     setState(() {
       _isSubmitting = true;
       _errorMessage = null;
-      _progress = 0.0;
-      _progressStatus = 'Starting...';
+      _progress = 0;
+      _progressStatus = 'Sending to Support…';
       _currentFile = null;
       _totalFiles = null;
     });
-
+    final app = widget.appState;
+    final service = DebugSubmitService(transport: app.signedTransport);
     try {
-      final service =
-          DebugSubmitService(transport: widget.appState.signedTransport);
-
-      // Get selected files. The one rotation happens here: the live log is
-      // closed in place (same path) so it is complete, and the selection,
-      // made by path, still names it.
-      List<File>? filesToUpload;
-      if (_uploadLogs && _selectedLogFiles.isNotEmpty) {
-        final freshFiles = await widget.appState.prepareDebugLogsForUpload();
-        filesToUpload = freshFiles
-            .where((f) => _selectedLogFiles.contains(f.path))
-            .toList();
+      final files = <File>[];
+      if (selected.isNotEmpty) {
+        final fresh = await app.prepareDebugLogsForUpload();
+        files.addAll(fresh.where((file) =>
+            selected.contains(file.path) && DebugFileLogger.ownsFile(file)));
+        if (files.length != selected.length) throw StateError('Logs changed');
       }
-
-      // Use current connection values if connected, otherwise use last connected values
-      final publicKey = widget.appState.devicePublicKey ??
-          widget.appState.lastConnectedPublicKey ??
-          'not-connected';
-
-      // Use last connected device name (companion name without MeshCore- prefix)
-      final deviceName =
-          widget.appState.lastConnectedDeviceName ?? 'not-connected';
-
-      // Format description with username if provided
-      final username = _usernameController.text.trim();
-      final descriptionText = _descriptionController.text.trim();
-      final formattedBody = username.isNotEmpty
-          ? 'Username: $username\n\n$descriptionText'
-          : descriptionText;
-
-      final result = await service.submitBugReport(
-        title: _titleController.text.trim(),
-        body: formattedBody,
-        platform: _platform,
-        ticketType: _ticketType,
-        deviceId: deviceName,
-        publicKey: publicKey,
-        appVersion: AppConstants.appVersion,
-        devicePlatform: DebugSubmitService.getDevicePlatform(),
-        debugFiles: filesToUpload,
-        userNotes: formattedBody,
-        onProgress: _onProgressUpdate,
-      );
-
-      service.dispose();
-
       if (!mounted) return;
-
-      if (result.success) {
-        debugLog(
-            '[BUG REPORT] Report submitted successfully: ${result.issueUrl}');
-        Navigator.of(context).pop(result);
-      } else {
-        setState(() {
-          _errorMessage = result.errorMessage ?? 'Failed to submit report';
-          _isSubmitting = false;
-          _progress = 0.0;
-          _progressStatus = '';
-        });
+      if (account != _account || _revision != ServerConfig.revision.value) {
+        throw StateError('Owner changed');
       }
-    } catch (e) {
-      debugError('[BUG REPORT] Submit error: $e');
+      final result = await service.submitBugReport(
+          submission: _submission,
+          title: _titleController.text,
+          body: _descriptionController.text,
+          platform: _platform,
+          ticketType: _ticketType,
+          companion: _usernameController.text,
+          accountEmail: useEmail,
+          attachAccount: attach,
+          accountId: account,
+          accountProof: app.supportProof,
+          email: _email.text,
+          deviceId: app.lastConnectedDeviceName ?? 'not-connected',
+          publicKey: app.devicePublicKey ??
+              app.lastConnectedPublicKey ??
+              'not-connected',
+          appVersion: AppConstants.appVersion,
+          devicePlatform: DebugSubmitService.getDevicePlatform(),
+          debugFiles: files,
+          onProgress: _onProgressUpdate);
+      if (!mounted) return;
+      if (result.success) {
+        Navigator.of(context).pop(result);
+        return;
+      }
+      setState(() {
+        _isSubmitting = false;
+        _errorMessage = result.errorMessage;
+      });
+    } catch (_) {
       if (mounted) {
         setState(() {
-          _errorMessage = 'Error: $e';
           _isSubmitting = false;
-          _progress = 0.0;
-          _progressStatus = '';
+          _errorMessage =
+              'Check your account and selected logs, then try again.';
         });
       }
+    } finally {
+      service.dispose();
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    if (ServerConfig.isAlpha) return const SizedBox.shrink();
     final theme = Theme.of(context);
 
     // Show progress view when submitting
     if (_isSubmitting) {
-      return _buildProgressView(theme);
+      return PopScope(canPop: false, child: _buildProgressView(theme));
     }
 
     return Column(
@@ -235,8 +277,9 @@ class _BugReportSheetState extends State<BugReportSheet> {
               Icon(Icons.feedback_outlined,
                   color: theme.colorScheme.primary, size: 28),
               const SizedBox(width: 12),
-              Text('Submit Feedback', style: theme.textTheme.titleLarge),
-              const Spacer(),
+              Expanded(
+                  child: Text('Contact Support',
+                      style: theme.textTheme.titleLarge)),
               IconButton(
                 icon: const Icon(Icons.close),
                 onPressed:
@@ -263,117 +306,105 @@ class _BugReportSheetState extends State<BugReportSheet> {
                     ScrollViewKeyboardDismissBehavior.onDrag,
                 children: [
                   Text(
-                    'Your title, description and optional username go to GitHub and may be public. Leave out private details.',
+                    'Your message goes privately to MeshMapper Support.',
                     style: theme.textTheme.bodyMedium,
                   ),
                   const SizedBox(height: 16),
-                  // Ticket type selector - SegmentedButton
-                  _buildSectionLabel(theme, Icons.category, 'Report Type'),
+                  _buildSectionLabel(theme, Icons.category, 'Category'),
                   const SizedBox(height: 8),
                   SegmentedButton<String>(
                     segments: const [
-                      ButtonSegment(
-                        value: 'bug',
-                        label: Text('Bug'),
-                        icon: Icon(Icons.bug_report, size: 18),
-                      ),
-                      ButtonSegment(
-                        value: 'enhancement',
-                        label: Text('Feature'),
-                        icon: Icon(Icons.lightbulb_outline, size: 18),
-                      ),
+                      ButtonSegment(value: 'bug', label: Text('Bug')),
+                      ButtonSegment(value: 'feature', label: Text('Feature')),
+                      ButtonSegment(value: 'question', label: Text('Question')),
                     ],
                     selected: {_ticketType},
-                    onSelectionChanged: _isSubmitting
-                        ? null
-                        : (selected) =>
-                            setState(() => _ticketType = selected.first),
                     showSelectedIcon: false,
+                    onSelectionChanged: (v) =>
+                        setState(() => _ticketType = v.first),
                   ),
-                  const SizedBox(height: 24),
-
-                  // Username field (optional, auto-populated from remembered device)
+                  const SizedBox(height: 16),
+                  _buildSectionLabel(theme, Icons.devices, 'Related to'),
+                  const SizedBox(height: 8),
+                  Wrap(spacing: 8, children: [
+                    _buildPlatformChip(
+                        theme, 'App', 'app', Icons.phone_android),
+                    _buildPlatformChip(theme, 'Map', 'map', Icons.map),
+                    _buildPlatformChip(theme, 'MyMeshMapper', 'mymeshmapper',
+                        Icons.account_circle_outlined),
+                    _buildPlatformChip(
+                        theme, 'Other', 'other', Icons.more_horiz),
+                  ]),
+                  const SizedBox(height: 16),
                   _buildSectionLabel(
-                      theme, Icons.person, 'Username (optional)'),
+                      theme, Icons.cell_tower, 'Companion Name (optional)'),
                   const SizedBox(height: 8),
                   TextFormField(
-                    controller: _usernameController,
-                    textCapitalization: TextCapitalization.words,
-                    decoration: _buildInputDecoration(
-                      theme,
-                      hintText: 'Your MeshCore companion name',
-                    ),
-                    maxLength: 50,
-                    enabled: !_isSubmitting,
-                  ),
-                  const SizedBox(height: 16),
-
-                  // Title field
-                  _buildSectionLabel(theme, Icons.title, 'Title'),
+                      key: const ValueKey('companion'),
+                      controller: _usernameController,
+                      maxLength: 50,
+                      decoration:
+                          _buildInputDecoration(theme, hintText: 'Radio name')),
+                  if (!_question) ...[
+                    _buildSectionLabel(theme, Icons.title, 'Title'),
+                    const SizedBox(height: 8),
+                    TextFormField(
+                        key: const ValueKey('title'),
+                        controller: _titleController,
+                        maxLength: 100,
+                        decoration: _buildInputDecoration(theme,
+                            hintText: 'Brief summary (at least 5 characters)')),
+                  ],
+                  _buildSectionLabel(theme, Icons.description,
+                      _question ? 'Your question' : 'Description'),
                   const SizedBox(height: 8),
                   TextFormField(
-                    controller: _titleController,
-                    textCapitalization: TextCapitalization.sentences,
-                    decoration: _buildInputDecoration(
-                      theme,
-                      hintText: 'Brief summary of the issue',
-                    ),
-                    maxLength: 100,
-                    enabled: !_isSubmitting,
-                    validator: (value) {
-                      if (value == null || value.trim().isEmpty) {
-                        return 'Title is required';
-                      }
-                      if (value.trim().length < 5) {
-                        return 'Title must be at least 5 characters';
-                      }
-                      return null;
-                    },
-                  ),
-                  const SizedBox(height: 16),
-
-                  // Description field
-                  _buildSectionLabel(theme, Icons.description, 'Description'),
-                  const SizedBox(height: 8),
-                  TextFormField(
-                    controller: _descriptionController,
-                    textCapitalization: TextCapitalization.sentences,
-                    decoration: _buildInputDecoration(
-                      theme,
-                      hintText: 'Describe the issue or feature request...',
-                      alignLabelWithHint: true,
-                    ),
-                    maxLines: 5,
-                    maxLength: 2000,
-                    enabled: !_isSubmitting,
-                    validator: (value) {
-                      if (value == null || value.trim().isEmpty) {
-                        return 'Description is required';
-                      }
-                      if (value.trim().length < 20) {
-                        return 'Please provide more detail (at least 20 characters)';
-                      }
-                      return null;
-                    },
-                  ),
-                  const SizedBox(height: 16),
-
-                  // Platform selector
-                  _buildSectionLabel(theme, Icons.devices, 'Platform'),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      _buildPlatformChip(
-                          theme, 'App', 'app', Icons.phone_android),
-                      _buildPlatformChip(theme, 'Map', 'map', Icons.map),
-                      _buildPlatformChip(
-                          theme, 'Other', 'other', Icons.more_horiz),
-                    ],
-                  ),
-
+                      key: const ValueKey('message'),
+                      controller: _descriptionController,
+                      textCapitalization: TextCapitalization.sentences,
+                      maxLines: 5,
+                      maxLength: 2000,
+                      decoration: _buildInputDecoration(theme,
+                          alignLabelWithHint: true,
+                          hintText: _question
+                              ? 'What would you like to know?'
+                              : 'Include at least 20 characters.')),
+                  if (_signedIn)
+                    CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Use my account email'),
+                        value: _accountEmail,
+                        onChanged: (v) =>
+                            setState(() => _accountEmail = v == true)),
+                  if (!_accountEmail) ...[
+                    _buildSectionLabel(theme, Icons.email_outlined,
+                        _question ? 'Email for follow-up (required)' : 'Email (optional)'),
+                    const SizedBox(height: 8),
+                    TextFormField(
+                        key: const ValueKey('email'),
+                        controller: _email,
+                        keyboardType: TextInputType.emailAddress,
+                        decoration: _buildInputDecoration(theme,
+                                hintText: 'you@example.com')
+                            .copyWith(
+                                helperText:
+                                    _question && _email.text.trim().isEmpty
+                                        ? 'Support needs an email to reply.'
+                                        : null,
+                                errorText: _email.text.trim().isNotEmpty &&
+                                        !_validEmail
+                                    ? 'Enter a valid email address.'
+                                    : null)),
+                  ],
+                  if (_signedIn)
+                    CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Attach MyMeshMapper account'),
+                        subtitle: Text(widget.appState.portalAccount!.displayName),
+                        value: _attach,
+                        onChanged: (v) => setState(() => _attach = v == true)),
                   // Debug logs section (mobile only)
-                  if (!kIsWeb && _isLoadingFiles) ...[
+                  if (_allowFiles && _isLoadingFiles) ...[
                     const SizedBox(height: 24),
                     Container(
                       padding: const EdgeInsets.all(16),
@@ -397,18 +428,19 @@ class _BugReportSheetState extends State<BugReportSheet> {
                             ),
                           ),
                           const SizedBox(width: 12),
-                          Text(
+                          Expanded(
+                              child: Text(
                             'Preparing log files...',
                             style: theme.textTheme.bodyMedium?.copyWith(
                               color: theme.colorScheme.onSurfaceVariant,
                             ),
-                          ),
+                          )),
                         ],
                       ),
                     ),
                   ],
                   // Debug logs section - always visible when files available
-                  if (!kIsWeb &&
+                  if (_allowFiles &&
                       !_isLoadingFiles &&
                       _availableLogFiles.isNotEmpty) ...[
                     const SizedBox(height: 24),
@@ -428,7 +460,7 @@ class _BugReportSheetState extends State<BugReportSheet> {
                         children: [
                           // Header with attach toggle
                           SwitchListTile(
-                            title: const Text('Include with feedback'),
+                            title: const Text('Include debug logs'),
                             subtitle: Text(
                               'Select logs to attach to this report',
                               style: theme.textTheme.bodySmall?.copyWith(
@@ -589,7 +621,7 @@ class _BugReportSheetState extends State<BugReportSheet> {
               Expanded(
                 flex: 2,
                 child: FilledButton.icon(
-                  onPressed: _isSubmitting ? null : _submit,
+                  onPressed: _isSubmitting || !_ready ? null : _submit,
                   icon: _isSubmitting
                       ? SizedBox(
                           width: 18,
@@ -752,13 +784,14 @@ class _BugReportSheetState extends State<BugReportSheet> {
       children: [
         Icon(icon, size: 18, color: theme.colorScheme.primary),
         const SizedBox(width: 8),
-        Text(
+        Expanded(
+            child: Text(
           label,
           style: theme.textTheme.titleSmall?.copyWith(
             color: theme.colorScheme.onSurface,
             fontWeight: FontWeight.w600,
           ),
-        ),
+        )),
       ],
     );
   }
@@ -839,10 +872,12 @@ Future<BugReportResult?> showBugReportDialog(
   BuildContext context,
   AppStateProvider appState,
 ) async {
-  if (ServerConfig.isAlpha) return null;
+  if (ServerConfig.isAlpha || kIsWeb) return null;
   return showModalBottomSheet<BugReportResult>(
     context: context,
     isScrollControlled: true,
+    enableDrag: false,
+    isDismissible: false,
     useSafeArea: true,
     backgroundColor: Theme.of(context).colorScheme.surface,
     shape: const RoundedRectangleBorder(
@@ -859,4 +894,71 @@ Future<BugReportResult?> showBugReportDialog(
       ),
     ),
   );
+}
+
+/// Retry state belongs to this dialog. Closing it discards the selection.
+class TicketSubmitted extends StatefulWidget {
+  const TicketSubmitted(this.result, {super.key});
+  final BugReportResult result;
+  @override
+  State<TicketSubmitted> createState() => _TicketSubmittedState();
+}
+
+class _TicketSubmittedState extends State<TicketSubmitted> {
+  late BugReportResult result = widget.result;
+  bool copied = false;
+  bool busy = false;
+  Future<void> retry() async {
+    if (busy || result.retry == null || ServerConfig.isAlpha) return;
+    setState(() => busy = true);
+    try {
+      final next = await result.retry!();
+      if (mounted) setState(() => result = next);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final number = 'MM-${result.issueNumber}';
+    return PopScope(
+        canPop: !busy,
+        child: AlertDialog(
+          title: const Text('Ticket Submitted'),
+          content: SingleChildScrollView(
+              child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                Row(children: [
+                  Expanded(
+                      child: SelectableText(number,
+                          style: Theme.of(context).textTheme.titleLarge)),
+                  TextButton.icon(
+                      icon: Icon(copied ? Icons.check : Icons.copy),
+                      label: Text(copied ? 'Copied' : 'Copy'),
+                      onPressed: () async {
+                        await Clipboard.setData(ClipboardData(text: number));
+                        if (mounted) setState(() => copied = true);
+                      }),
+                ]),
+                if (result.willReply)
+                  const Text('We’ll reply by email if follow-up is needed.'),
+                if (result.uploadedFileCount + result.failedFileCount > 0)
+                  Text(
+                      'Debug logs: ${result.uploadedFileCount} uploaded, ${result.failedFileCount} failed.'),
+                if (result.errorMessage != null) Text(result.errorMessage!),
+              ])),
+          actions: [
+            if (result.retry != null)
+              TextButton(
+                  onPressed: busy ? null : retry,
+                  child: Text(busy ? 'Uploading…' : 'Retry Upload')),
+            FilledButton(
+                onPressed: busy ? null : () => Navigator.pop(context),
+                child: const Text('Done')),
+          ],
+        ));
+  }
 }

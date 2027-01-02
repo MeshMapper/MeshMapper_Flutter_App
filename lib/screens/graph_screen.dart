@@ -8,6 +8,7 @@ import '../providers/app_state_provider.dart';
 import '../services/server_config.dart';
 import '../utils/activity_details.dart';
 import '../utils/alpha_actions.dart';
+import 'drive_results.dart';
 import '../utils/ping_symbol.dart';
 import '../widgets/alpha_empty_state.dart';
 import '../widgets/noise_floor_chart.dart';
@@ -320,6 +321,13 @@ class _SessionCard extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 10),
+            if (ServerConfig.isAlpha && session.activity != null && !isActive)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: SizedBox(width: double.infinity, child: _ActionButton(
+                    icon: Icons.sensors, label: 'Drive Results',
+                    onPressed: () => showDriveResults(context, session, history: true))),
+              ),
             // Action buttons row
             Row(
               children: [

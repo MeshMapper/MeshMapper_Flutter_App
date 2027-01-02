@@ -163,14 +163,14 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => OnboardingGuidePresenter().showManual(context),
                 ),
-              if (!ServerConfig.isAlpha)
+              if (!ServerConfig.isAlpha && !kIsWeb)
                 ListTile(
                   leading: const Icon(Icons.feedback_outlined),
-                  title: const Text('Submit Feedback'),
-                  subtitle: const Text('Report bugs or request features'),
+                  title: const Text('Contact Support'),
+                  subtitle: const Text('Send a bug, feature request or question privately'),
                   onTap: () => _showBugReportDialog(context, appState),
                 ),
-              if (ServerConfig.isAlpha && !kIsWeb)
+              if (!kIsWeb)
                 ListTile(
                   leading: const Icon(Icons.bug_report_outlined),
                   title: const Text('Debug Logs'),
@@ -185,37 +185,14 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
             ]),
           ],
           // Debug logs are mobile only. The web build keeps no log files.
-          if (!kIsWeb && (!ServerConfig.isAlpha || widget._logs))
-            SettingsSectionCard(title: widget._logs ? null : 'Debug Logs', children: [
+          if (!kIsWeb && widget._logs)
+            SettingsSectionCard(children: [
               SwitchListTile(
                 secondary: Icon(
                   Icons.bug_report,
                   color: appState.debugLogsEnabled ? Colors.orange : null,
                 ),
-                title: widget._logs ? const Text('Write logs to file') : Row(
-                  children: [
-                    const Text('Write logs to file'),
-                    if (appState.debugLogsEnabled) ...[
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: Colors.orange,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: const Text(
-                          'LOGGING',
-                          style: TextStyle(
-                            fontSize: 9,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
+                title: const Text('Write logs to file'),
                 subtitle: Text(
                   appState.debugLogsEnabled
                       ? 'Writing logs to file'
@@ -360,33 +337,10 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
 
     if (!context.mounted || result == null) return;
 
-    if (result.success) {
-      // Build success message
-      String message = 'Feedback submitted successfully';
-      if (result.uploadedFileCount > 0) {
-        message += ' with ${result.uploadedFileCount} log file(s)';
-      }
-      if (result.failedFileCount > 0) {
-        message += ' (${result.failedFileCount} failed)';
-      }
-      if (result.errorMessage != null) {
-        // The server's own words when it refused the log files.
-        message += '. ${result.errorMessage}';
-      }
-
-      AppToast.success(
-        context,
-        message,
-        duration: const Duration(seconds: 5),
-        actionLabel: result.issueUrl != null ? 'View' : null,
-        onAction:
-            result.issueUrl != null ? () => _launchUrl(result.issueUrl!) : null,
-      );
-    } else if (result.errorMessage != null) {
-      AppToast.error(
-        context,
-        'Failed: ${result.errorMessage}',
-        duration: const Duration(seconds: 4),
+    if (result.success && result.issueNumber != null) {
+      await showDialog<void>(
+        context: context, barrierDismissible: false,
+        builder: (_) => TicketSubmitted(result),
       );
     }
   }
@@ -409,10 +363,8 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
       builder: (dialogContext) => AlertDialog(
         title: const Text('Delete All Logs?'),
         content: Text(
-          ServerConfig.isAlpha
-              ? 'This will delete $count saved log ${count == 1 ? 'file' : 'files'}. '
-                '${restart ? 'Logging will continue in a new file.' : 'Logging will stay off.'}'
-              : 'Delete $count debug log files?',
+          'This will delete $count saved log ${count == 1 ? 'file' : 'files'}. '
+                '${restart ? 'Logging will continue in a new file.' : 'Logging will stay off.'}',
         ),
         actions: [
           TextButton(
@@ -423,7 +375,7 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
             onPressed: () async {
               Navigator.pop(dialogContext);
               final deleted = await appState.deleteAllDebugLogs();
-              if (!context.mounted || !ServerConfig.isAlpha) return;
+              if (!context.mounted) return;
               if (!deleted || (restart && !appState.debugLogsEnabled)) {
                 AppToast.error(context, [
                   if (!deleted) 'Some log files could not be deleted.',
@@ -435,7 +387,7 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
                 ? TextButton.styleFrom(
                     foregroundColor: Theme.of(context).colorScheme.error)
                 : null,
-            child: const Text(ServerConfig.isAlpha ? 'Delete All' : 'Delete'),
+            child: const Text('Delete All'),
           ),
         ],
       ),

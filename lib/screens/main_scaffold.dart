@@ -8,7 +8,6 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 
 import '../debug/store_capture.dart';
-import '../models/connection_state.dart';
 import '../providers/app_state_provider.dart';
 import '../services/location_consent.dart';
 import '../services/permission_disclosure_service.dart';
@@ -312,6 +311,8 @@ class _MainScaffoldState extends State<MainScaffold> {
           title: const Text('Link This Device?'),
           content: Text(
             "Link '$deviceName' to your MeshMapper account ($accountName)? "
+            'If the radio or your account is Private, your whole account and '
+            'all linked radios will be Private. '
             'Wardriving data from this device will count toward your account. '
             'Its points move onto your account the next time the leaderboard '
             'updates, which can take up to 24 hours.',
@@ -648,8 +649,7 @@ class _MainScaffoldState extends State<MainScaffold> {
         !_onboardingGuideOpen &&
         !_linkPromptDialogOpen &&
         !_preciseLocationDialogOpen &&
-        !_carpeaterPromptOpen &&
-        !appState.isAnonymousReconnectInProgress;
+        !_carpeaterPromptOpen;
     if (promptsReady &&
         !_driveNoticeOpen &&
         _selectedIndex == 0 &&
@@ -685,103 +685,14 @@ class _MainScaffoldState extends State<MainScaffold> {
         MediaQuery.of(context).orientation == Orientation.landscape;
 
     return Scaffold(
-      body: Stack(
-        children: [
-          IndexedStack(
-            index: _selectedIndex,
-            children: _screens(promptsReady && !_driveNoticeOpen &&
-                (_selectedIndex == 0 || _selectedIndex == 3)),
-          ),
-          if (appState.isAnonymousReconnectInProgress)
-            Positioned.fill(
-              child: Container(
-                color: Colors.black54,
-                child: Center(
-                  child: _buildAnonymousReconnectOverlay(appState),
-                ),
-              ),
-            ),
-        ],
+      body: IndexedStack(
+        index: _selectedIndex,
+        children: _screens(promptsReady && !_driveNoticeOpen &&
+            (_selectedIndex == 0 || _selectedIndex == 3)),
       ),
       bottomNavigationBar: isLandscape
           ? _buildCompactNavBar(appState)
           : _buildStandardNavBar(appState),
-    );
-  }
-
-  Widget _buildAnonymousReconnectOverlay(AppStateProvider appState) {
-    final enabling = appState.anonymousReconnectEnabling;
-    final step = appState.connectionStep;
-    final totalSteps = ConnectionStepExtension.totalSteps;
-    final progress = step.stepNumber > 0 ? step.stepNumber / totalSteps : 0.0;
-
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 280),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
-        decoration: BoxDecoration(
-          color: const Color(0xFF1E293B),
-          borderRadius: BorderRadius.circular(16),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.4),
-              blurRadius: 16,
-              offset: const Offset(0, 4),
-            ),
-          ],
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            CircularProgressIndicator(
-              color: Colors.orange.shade400,
-            ),
-            const SizedBox(height: 20),
-            Text(
-              ServerConfig.isAlpha
-                  ? (enabling ? 'Changing radio name…' : 'Restoring radio name…')
-                  : enabling
-                  ? 'Enabling Anonymous Mode...'
-                  : 'Disabling Anonymous Mode...',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: Colors.grey.shade100,
-                fontSize: 17,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(height: 16),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: LinearProgressIndicator(
-                value: progress,
-                backgroundColor: Colors.grey.shade800,
-                color: Colors.orange.shade400,
-                minHeight: 4,
-              ),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              step.description,
-              style: TextStyle(
-                color: Colors.grey.shade400,
-                fontSize: 13,
-              ),
-            ),
-            if (step.stepNumber > 0)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                  'Step ${step.stepNumber} of $totalSteps',
-                  style: TextStyle(
-                    color: Colors.grey.shade600,
-                    fontSize: 12,
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
     );
   }
 

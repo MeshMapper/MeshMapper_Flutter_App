@@ -378,7 +378,7 @@ class NativeKeys {
     '/wardrive-api.php/auth',
     '/wardrive-api.php/wardrive',
     '/wardrive-api.php/repeater',
-    '/debug/submitdebug.php/create-ticket',
+    if (!ServerConfig.isAlpha) '/debug/submitdebug.php/support-ticket',
     '/debug/submitdebug.php/request-upload',
     '/debug/submitdebug.php/upload/',
     '/debug/submitdebug.php/upload-complete',

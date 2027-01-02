@@ -108,8 +108,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Profile Visibility'));
       await tester.pumpAndSettle();
-      expect(find.text('Use “Anonymous” on the radio'), findsOneWidget);
-      expect(find.text('Private'), findsNothing);
+      expect(find.text('Use “Anonymous” on the radio'), findsNothing);
+      expect(find.text('Private'), findsOneWidget);
       expect(find.text('Anonymous Mode'), findsNothing);
     });
 
@@ -231,7 +231,7 @@ void main() {
         child: const MaterialApp(home: WardrivingSettingsPage())));
     if (!ServerConfig.isAlpha) {
       expect(find.text('Advanced'), findsNothing);
-      expect(find.text('Anonymous Mode'), findsOneWidget);
+      expect(find.text('Anonymous Mode'), findsNothing);
       return;
     }
     expect(find.text('How mapping works'), findsOneWidget);

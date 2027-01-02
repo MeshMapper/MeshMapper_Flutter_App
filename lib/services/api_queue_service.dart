@@ -1351,6 +1351,8 @@ class ApiQueueService {
   /// Enqueue a DISC discovery observation
   /// Each discovered node is queued separately
   Future<void> enqueueDisc({
+    String? discoveryRequestId,
+    bool? discoveryMatched,
     required double latitude,
     required double longitude,
     required String repeaterId,
@@ -1369,6 +1371,8 @@ class ApiQueueService {
   }) async {
     if (_terminal && !offlineMode) return;
     final item = ApiQueueItem.fromDisc(
+      discoveryRequestId: discoveryRequestId,
+      discoveryMatched: discoveryMatched,
       latitude: latitude,
       longitude: longitude,
       repeaterId: repeaterId,
@@ -1465,6 +1469,7 @@ class ApiQueueService {
 
   /// Enqueue a failed DISC discovery (no nodes responded)
   Future<void> enqueueDiscDrop({
+    String? discoveryRequestId,
     required double latitude,
     required double longitude,
     required int timestamp,
@@ -1477,6 +1482,7 @@ class ApiQueueService {
   }) async {
     if (_terminal && !offlineMode) return;
     final item = ApiQueueItem.fromDiscDrop(
+      discoveryRequestId: discoveryRequestId,
       latitude: latitude,
       longitude: longitude,
       timestamp: timestamp,
@@ -1551,6 +1557,7 @@ class ApiQueueService {
   }
 
   Future<bool> enqueueAdvert({
+    String? driveRef,
     required String packet,
     required double latitude,
     required double longitude,
@@ -1567,6 +1574,7 @@ class ApiQueueService {
       return false;
     }
     final item = ApiQueueItem.fromAdvert(
+      driveRef: driveRef,
       packet: packet,
       latitude: latitude,
       longitude: longitude,

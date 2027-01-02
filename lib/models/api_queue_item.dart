@@ -114,7 +114,18 @@ class ApiQueueItem extends HiveObject {
   @HiveField(23)
   final double? altitudeAccuracy;
 
+  // Per-row references survive queue moves, signing and offline replay.
+  @HiveField(24)
+  final String? discoveryRequestId;
+  @HiveField(25)
+  final String? driveRef;
+  @HiveField(26)
+  final bool? discoveryMatched;
+
   ApiQueueItem({
+    this.discoveryRequestId,
+    this.discoveryMatched,
+    this.driveRef,
     required this.type,
     required this.latitude,
     required this.longitude,
@@ -138,6 +149,9 @@ class ApiQueueItem extends HiveObject {
 
   /// A detached copy of every stored field, for a move between boxes.
   ApiQueueItem copy() => ApiQueueItem(
+        discoveryRequestId: discoveryRequestId,
+        discoveryMatched: discoveryMatched,
+        driveRef: driveRef,
         type: type,
         latitude: latitude,
         longitude: longitude,
@@ -235,6 +249,8 @@ class ApiQueueItem extends HiveObject {
   /// Create from DISC discovery observation
   /// Each discovered node is stored as a separate item
   factory ApiQueueItem.fromDisc({
+    String? discoveryRequestId,
+    bool? discoveryMatched,
     required double latitude,
     required double longitude,
     required String repeaterId,
@@ -257,6 +273,8 @@ class ApiQueueItem extends HiveObject {
     final heardRepeats =
         '$repeaterId:$nodeType:${localSnr.toStringAsFixed(2)}:$localRssi:${remoteSnr.toStringAsFixed(2)}:$pubkeyFull';
     return ApiQueueItem(
+      discoveryRequestId: discoveryRequestId,
+      discoveryMatched: discoveryMatched,
       type: 'DISC',
       latitude: latitude,
       longitude: longitude,
@@ -315,6 +333,7 @@ class ApiQueueItem extends HiveObject {
 
   /// Create from a failed DISC discovery (no nodes responded)
   factory ApiQueueItem.fromDiscDrop({
+    String? discoveryRequestId,
     required double latitude,
     required double longitude,
     required int timestamp,
@@ -328,6 +347,7 @@ class ApiQueueItem extends HiveObject {
     String? radioFreq,
   }) {
     return ApiQueueItem(
+      discoveryRequestId: discoveryRequestId,
       type: 'DISC',
       latitude: latitude,
       longitude: longitude,
@@ -410,6 +430,7 @@ class ApiQueueItem extends HiveObject {
 
   /// Store the complete on-air packet in the existing type-specific slot.
   factory ApiQueueItem.fromAdvert({
+    String? driveRef,
     required String packet,
     required double latitude,
     required double longitude,
@@ -417,6 +438,7 @@ class ApiQueueItem extends HiveObject {
     String? radioFreq,
   }) =>
       ApiQueueItem(
+      driveRef: driveRef,
         type: 'ADVERT',
         latitude: latitude,
         longitude: longitude,
@@ -449,6 +471,7 @@ class ApiQueueItem extends HiveObject {
       return {
         'type': type,
         'packet': heardRepeats,
+        if (driveRef != null) 'drive_ref': driveRef,
         'lat': latitude,
         'lon': longitude,
         'timestamp': timestamp.millisecondsSinceEpoch ~/ 1000,
@@ -521,6 +544,7 @@ class ApiQueueItem extends HiveObject {
           'lat': latitude,
           'lon': longitude,
           'noisefloor': noiseFloor,
+          if (discoveryRequestId != null) 'discovery_request_id': discoveryRequestId,
           'repeater_id': 'None',
           'timestamp': timestamp.millisecondsSinceEpoch ~/ 1000,
           'external_antenna': externalAntenna,
@@ -549,6 +573,9 @@ class ApiQueueItem extends HiveObject {
         'lon': longitude,
         'noisefloor': noiseFloor,
         'repeater_id': parts.isNotEmpty ? parts[0] : '',
+        if (discoveryRequestId != null) 'discovery_request_id': discoveryRequestId,
+        if (discoveryRequestId != null && discoveryMatched != null)
+          'discovery_matched': discoveryMatched,
         'node_type': parts.length > 1 ? parts[1] : '',
         if (local != null) 'local_snr': local,
         'local_rssi': parts.length > 3 ? int.tryParse(parts[3]) ?? 0 : 0,

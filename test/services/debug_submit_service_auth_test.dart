@@ -39,7 +39,6 @@ void main() {
 
   String routeOf(http.BaseRequest request) {
     final path = request.url.path;
-    if (path.endsWith('/create-ticket')) return 'ticket';
     if (path.endsWith('/request-upload')) return 'request';
     if (path.endsWith('/upload-complete')) return 'complete';
     if (path.contains('/upload/')) return 'upload';
@@ -73,12 +72,6 @@ void main() {
               headers: r.headers);
       if (route == refuse) return send(refusal);
       switch (route) {
-        case 'ticket':
-          return send(answer({
-            'success': true,
-            'issue_number': 7,
-            'issue_url': 'https://example.test/issues/7',
-          }));
         case 'request':
           sessions++;
           return send(answer({
@@ -139,36 +132,21 @@ void main() {
     }
   }
 
-  test('all four calls carry the key, upload and complete carry the token',
+  test('unsigned reports are blocked but standalone uploads still carry their token',
       () async {
     final h = build();
-
     final result = await report(h.service, files: [file]);
-
-    if (ServerConfig.isAlpha) {
-      expect(result.success, isFalse);
-      expect(result.errorMessage, 'Use Discord for Alpha feedback.');
-      expect(h.calls, isEmpty);
-      expect(await upload(h.service), isTrue);
-      expect(h.calls, ['request', 'upload', 'complete']);
-      expect(h.bodies.every((body) => body['key'] == apiKey), isTrue);
-      expect(h.bodies.first.containsKey('upload_token'), isFalse);
-      expect(h.bodies[1]['upload_token'], 'token-1');
-      expect(h.bodies.last['upload_token'], 'token-1');
-      expectNothingInAddress(h.urls);
-      return;
-    }
-    expect(result.success, isTrue);
-    expect(result.uploadedFileCount, 1);
-    expect(h.calls, ['ticket', 'request', 'upload', 'complete']);
-    for (final body in h.bodies) {
-      expect(body['key'], apiKey);
-    }
-    expect(h.bodies[0].containsKey('upload_token'), isFalse);
-    expect(h.bodies[1].containsKey('upload_token'), isFalse);
-    expect(h.bodies[2]['upload_token'], 'token-1');
-    expect(h.bodies[3]['upload_token'], 'token-1');
-    expect(h.bodies[3]['session_id'], 's1');
+    expect(result.success, isFalse);
+    expect(result.errorMessage, ServerConfig.isAlpha
+        ? 'Use Discord for Alpha feedback.'
+        : 'Use a verified mobile installation to contact Support.');
+    expect(h.calls, isEmpty);
+    expect(await upload(h.service), isTrue);
+    expect(h.calls, ['request', 'upload', 'complete']);
+    expect(h.bodies.every((body) => body['key'] == apiKey), isTrue);
+    expect(h.bodies.first.containsKey('upload_token'), isFalse);
+    expect(h.bodies[1]['upload_token'], 'token-1');
+    expect(h.bodies.last['upload_token'], 'token-1');
     expectNothingInAddress(h.urls);
   });
 
@@ -293,38 +271,8 @@ void main() {
     });
   });
 
-  test('a refused bug report shows what the server said', () async {
-    final service = DebugSubmitService(
-      client: MockClient((_) async => answer({
-            'success': false,
-            'message': 'The title is too long (200 characters at most).',
-          }, 400)),
-      apiKey: apiKey,
-    );
-
-    final result = await report(service);
-
-    expect(result.success, isFalse);
-    expect(
-        result.errorMessage,
-        ServerConfig.isAlpha
-            ? 'Use Discord for Alpha feedback.'
-            : 'The title is too long (200 characters at most).');
-  });
-
   group('a 401 shows the server message and is not retried', () {
     const message = 'This app build is not allowed to send reports.';
-
-    test('on create-ticket', () async {
-      final h = build(refuse: 'ticket');
-
-      final result = await report(h.service, files: [file]);
-
-      expect(result.success, isFalse);
-      expect(result.errorMessage,
-          ServerConfig.isAlpha ? 'Use Discord for Alpha feedback.' : message);
-      expect(h.calls, ServerConfig.isAlpha ? isEmpty : ['ticket']);
-    });
 
     test('on request-upload', () async {
       final h = build(refuse: 'request');
@@ -348,27 +296,6 @@ void main() {
       expect(await upload(h.service), isFalse);
       expect(h.service.refusalMessage, message);
       expect(h.calls, ['request', 'upload', 'complete']);
-    });
-
-    test('a refused log upload skips the other files of a bug report',
-        () async {
-      final second = File(
-          '${dir.path}/${ServerConfig.isAlpha ? 'dev' : 'live'}-meshmapper-debug-1700000002.txt');
-      await second.writeAsString('more\n');
-      final h = build(refuse: 'request');
-
-      final result = await report(h.service, files: [file, second]);
-
-      if (ServerConfig.isAlpha) {
-        expect(result.success, isFalse);
-        expect(result.errorMessage, 'Use Discord for Alpha feedback.');
-        expect(h.calls, isEmpty);
-        return;
-      }
-      expect(result.success, isTrue, reason: 'the ticket was created');
-      expect(result.failedFileCount, 2);
-      expect(result.errorMessage, message);
-      expect(h.calls, ['ticket', 'request']);
     });
 
     test('the next upload starts clean', () async {

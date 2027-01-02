@@ -148,7 +148,7 @@ class UserPreferences {
   /// Disable RSSI carpeater filter (allow all signal strengths)
   final bool disableRssiFilter;
 
-  /// Anonymous mode: rename companion to "Anonymous" during wardriving
+  /// Legacy migration marker only. No setting may change this flag.
   final bool anonymousMode;
 
   /// Explicit opt-in to append a publicly readable location to a tagged
@@ -562,7 +562,6 @@ class UserPreferences {
     bool? mapAlwaysNorth,
     bool? mapRotationLocked,
     bool? disableRssiFilter,
-    bool? anonymousMode,
     bool? broadcastCoords,
     bool? discDropEnabled,
     bool? floodTrafficEnabled,
@@ -634,7 +633,7 @@ class UserPreferences {
       mapAlwaysNorth: mapAlwaysNorth ?? this.mapAlwaysNorth,
       mapRotationLocked: mapRotationLocked ?? this.mapRotationLocked,
       disableRssiFilter: disableRssiFilter ?? this.disableRssiFilter,
-      anonymousMode: anonymousMode ?? this.anonymousMode,
+      anonymousMode: anonymousMode,
       broadcastCoords: broadcastCoords ?? this.broadcastCoords,
       discDropEnabled: discDropEnabled ?? this.discDropEnabled,
       floodTrafficEnabled: floodTrafficEnabled ?? this.floodTrafficEnabled,

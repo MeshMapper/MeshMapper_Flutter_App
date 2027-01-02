@@ -10,7 +10,6 @@ void main() {
   LinkFlowDecision call({
     bool loggedIn = true,
     bool offlineMode = false,
-    bool anonymousMode = false,
     bool autoPingActive = false,
     bool autoReconnecting = false,
     String? pubkey = goodPubkey,
@@ -22,7 +21,6 @@ void main() {
       decideLinkFlow(
         loggedIn: loggedIn,
         offlineMode: offlineMode,
-        anonymousMode: anonymousMode,
         autoPingActive: autoPingActive,
         autoReconnecting: autoReconnecting,
         pubkey: pubkey,
@@ -39,7 +37,6 @@ void main() {
   final skipRows = <String, LinkFlowDecision Function()>{
     'not signed in': () => call(loggedIn: false),
     'offline mode': () => call(offlineMode: true),
-    'anonymous mode': () => call(anonymousMode: true),
     'auto-ping running': () => call(autoPingActive: true),
     'auto-reconnecting': () => call(autoReconnecting: true),
     'no public key': () => call(pubkey: null),

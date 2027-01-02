@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import 'package:mesh_mapper/models/connection_state.dart';
 import 'package:mesh_mapper/models/ping_data.dart';
+import 'package:mesh_mapper/models/drive_activity.dart';
 import 'package:mesh_mapper/providers/app_state_provider.dart';
 import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/widgets/status_bar.dart';
@@ -94,6 +95,7 @@ PingStats _stats(int tx, int rx, int disc, int trace, int scope, int up) =>
     PingStats(
       txCount: tx,
       rxCount: rx,
+      discovery: DiscoveryTotals(sent: disc),
       discCount: disc,
       traceCount: trace,
       scopeCount: scope,
@@ -180,9 +182,15 @@ void main() {
     testWidgets('offline and reply chips explain what they count', (tester) async {
       await _pumpBar(tester, 320,
           _FakeAppState(pingStats: _digits(1), offlineMode: true), 1.3);
+      await tester.tap(find.byIcon(Icons.radar));
+      await tester.pumpAndSettle();
+      expect(find.text('8 requests sent this drive'), findsOneWidget);
+      expect(find.text('No completed requests yet'), findsOneWidget);
+      Navigator.of(tester.element(find.text('Discovery'))).pop();
+      await tester.pumpAndSettle();
       for (final (icon, title) in [
         (Icons.cloud_off, 'Offline'),
-        (Icons.radar, 'Discovery Replies'),
+
         (Icons.travel_explore, 'Scope Replies'),
       ]) {
         await tester.tap(find.byIcon(icon));

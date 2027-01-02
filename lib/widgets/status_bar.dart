@@ -10,12 +10,15 @@ import '../utils/distance_formatter.dart';
 import '../utils/ping_colors.dart';
 import '../utils/ping_symbol.dart';
 import 'alpha_info.dart';
+import 'radio_activity.dart';
 
-/// Both map layouts count answered checks, not individual repeaters.
+/// Both map layouts share the same live Discovery breakdown.
 void showMapStatInfo(BuildContext context, String id, String title, String message) {
+  if (id == 'disc') {
+    showDiscoveryPanel(context);
+    return;
+  }
   final (heading, body) = switch (id) {
-    'disc' => ('Discovery Replies',
-        'Each Discovery check counts once if at least one repeater replies.'),
     'scope' => ('Scope Replies',
         'Each reply to a scope request counts once. See SCP in the Log tab. '
         'A reply does not grant permission to send floods.'),
@@ -430,7 +433,7 @@ class _StatusBarState extends State<StatusBar> {
         // DISC count chip (animated)
         _AnimatedStatChip(
           icon: PingSymbol.discovery.icon,
-          value: stats.discCount,
+          value: ServerConfig.isAlpha ? stats.discovery.sent : stats.discCount,
           color: PingSymbol.discovery.accent(context),
           onTap: () => _showInfoPopup(context, 'disc'),
         ),

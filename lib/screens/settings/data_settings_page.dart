@@ -174,6 +174,9 @@ class DataSettingsPage extends StatelessWidget {
             SettingsSectionCard(
                 title: ServerConfig.isAlpha ? null : 'Current Session',
                 children: [
+                  if (appState.queueSize > 0 && appState.profileHeld)
+                    const ListTile(title: Text('Uploads on hold'),
+                        subtitle: Text('Verify Profile Visibility in Account & Access.')),
                   if (ServerConfig.isAlpha) ...[
                     if (appState.queueSize == 0 && appState.heldUploadCount == 0)
                       const AlphaEmptyState(
@@ -193,7 +196,7 @@ class DataSettingsPage extends StatelessWidget {
                         leading: Icon(Icons.cloud_upload, color: colors.secondary),
                         textColor: colors.secondary,
                         title: const Text('Force Upload'),
-                        onTap: () => appState.forceUploadQueue(),
+                        onTap: appState.profileHeld ? null : () => appState.forceUploadQueue(),
                       ),
                   ] else
                     ListTile(
@@ -205,7 +208,7 @@ class DataSettingsPage extends StatelessWidget {
                         children: [
                           IconButton(
                             icon: const Icon(Icons.cloud_upload),
-                            onPressed: appState.queueSize > 0
+                            onPressed: appState.queueSize > 0 && !appState.profileHeld
                                 ? () => appState.forceUploadQueue()
                                 : null,
                             tooltip: 'Force upload',
@@ -281,6 +284,7 @@ class DataSettingsPage extends StatelessWidget {
                     ...appState.offlineSessions
                         .map((session) => _OfflineSessionTile(
                               session: session,
+                              privacyHeld: !session.uploaded && appState.profileUploadHeld(session.devicePublicKey),
                               recording:
                                   appState.isRecordingSession(session.filename),
                               enabled: !appState.isUploadingOfflineSession &&
@@ -498,6 +502,11 @@ class DataSettingsPage extends StatelessWidget {
           message = 'Session not found: $filename';
           backgroundColor = Colors.red;
           break;
+        case OfflineUploadResult.privacyPending:
+          message = 'Drive kept on this phone. Verify the recorded radio in '
+              'Settings > Account & Access > Profile Visibility before uploading.';
+          backgroundColor = Colors.orange;
+          break;
         case OfflineUploadResult.localOnly:
           message = 'Upload needs the original recording proof. Unlock the '
               'original phone and retry, or export the saved data here.';
@@ -695,6 +704,7 @@ class _OfflineSessionTile extends StatelessWidget {
   final OfflineSession session;
   final bool enabled;
   final bool recording;
+  final bool privacyHeld;
   final VoidCallback onUpload;
   final VoidCallback onDelete;
 
@@ -705,6 +715,7 @@ class _OfflineSessionTile extends StatelessWidget {
     required this.session,
     required this.enabled,
     required this.recording,
+    required this.privacyHeld,
     required this.onUpload,
     required this.onDelete,
     required this.onDownload,
@@ -841,6 +852,8 @@ class _OfflineSessionTile extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text('${session.recordSummary} • ${session.displayDate}'),
+            if (privacyHeld)
+              const Text('Saved on this phone · Waiting for Private profile confirmation'),
             if (session.localOnly && !isUploaded)
               const Text(
                   'Recording proof unavailable. Keep this file or export its data.',

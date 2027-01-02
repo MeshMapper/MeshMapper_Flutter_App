@@ -25,6 +25,7 @@ import '../models/carpeater_report.dart';
 import '../models/connection_state.dart';
 import '../models/device_model.dart';
 import '../models/noise_floor_session.dart';
+import '../models/drive_activity.dart';
 import '../models/onboarding_guide_progress.dart';
 import '../models/ping_data.dart';
 import '../models/log_entry.dart';
@@ -76,6 +77,7 @@ import '../services/gps_simulator_service.dart';
 import '../services/idle_session.dart';
 import '../services/drive_automation.dart';
 import '../services/link_decision.dart';
+import '../services/profile_visibility.dart';
 import '../services/location_consent.dart';
 import '../services/meshcore/advert_collector.dart';
 import '../services/meshcore/channel_service.dart';
@@ -213,6 +215,7 @@ enum OverlayPingType { tx, disc, trace, rx }
 
 /// Result of uploading an offline session
 enum OfflineUploadResult {
+  privacyPending,
   /// Upload completed successfully
   success,
 
@@ -780,6 +783,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // Keep the request with the drive that sent it, even if live pins are
     // cleared while waiting. An interrupted request is never a timeout.
     final drive = _currentNoiseFloorSession;
+    final summary = drive?.activity;
+    if (summary != null) summary['scope'] = (summary['scope'] ?? 0) + 1;
     void finish() {
       marker.removeListener(finish);
       if (_isDisposed) return;
@@ -862,12 +867,226 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   // User preferences
   UserPreferences _preferences = const UserPreferences();
 
-  // Anonymous mode state
-  String? _originalDeviceName; // Real name stored before rename
-  bool _isAnonymousRenamed = false; // Device currently renamed to "Anonymous"
+  // The only durable profile data here is upload intent. Ownership proof,
+  // standings and visibility never survive account or radio changes.
+  ProfileRequests? _requests;
+  OwnerProfile? _ownerProfile;
+  int _profileEpoch = 0;
+  bool _profileBusy = false;
+  bool _profileUnavailable = false;
+  bool _loadingRequests = false;
+  Future<bool?> Function()? explainProfileMigration;
 
-  /// Per-device real name persistence: maps device public key → real device name.
-  /// Survives unexpected BLE disconnects where setAdvertName restore can't run.
+  bool get profileBusy => _profileBusy;
+  bool get profileUnavailable => _profileUnavailable;
+  String? get profileRadio =>
+      isConnected ? visibilityKey(_devicePublicKey) : null;
+  int? _linkedAccount(String? radio) =>
+      radio != null && _portalLinkedPubkeys.contains(radio)
+      ? portalAccount?.id
+      : null;
+  ProfileTarget? get profileTarget {
+    final radio = profileRadio;
+    final account = radio == null ? portalAccount?.id : _linkedAccount(radio);
+    if (account == null && radio == null) return null;
+    return (account: account, radio: radio);
+  }
+
+  OwnerProfile? get ownerProfile {
+    final profile = _ownerProfile;
+    return profile != null && profile.target == profileTarget ? profile : null;
+  }
+
+  VisibilityIntent get profilePending {
+    final target = profileTarget;
+    return target == null
+        ? VisibilityIntent.read
+        : _requests?.pending(target) ?? VisibilityIntent.read;
+  }
+
+  String? get previousRadioName {
+    if (profileRadio == null ||
+        _meshCoreConnection?.selfInfo?.name != 'Anonymous') {
+      return null;
+    }
+    return _deviceRealNames[profileRadio] ??
+        _deviceRealNames[profileRadio!.toLowerCase()] ??
+        '';
+  }
+
+  bool get profileMigrationHeld =>
+      profileRadio != null &&
+      (_requests?.needsMigration(profileRadio) ?? false);
+  bool get profileHeld =>
+      profileRadio != null && profileUploadHeld(profileRadio);
+
+  void _forgetProfile() {
+    _profileEpoch++;
+    _ownerProfile = null;
+    _profileUnavailable = false;
+  }
+
+  Future<void> _loadProfileRequests() async {
+    _forgetProfile();
+    _requests = null;
+    _loadingRequests = true;
+    final field = ServerConfig.scoped('profile_requests_v1');
+    try {
+      final box = await _openBoxSafely(_preferencesBoxName);
+      if (box == null) return;
+      final saved = box.get('preferences');
+      if (saved != null && saved is! Map) return;
+      _requests = ProfileRequests(
+        migrate: saved is Map && saved['anonymousMode'] == true,
+        saved: box.get(field),
+        persist: (value) async {
+          await box.put(field, value);
+          await box.flush();
+        },
+      );
+      _loadingRequests = false;
+    } catch (_) {
+      debugWarn(
+        '[ACCOUNT] Profile requests unavailable. Keeping recordings local.',
+      );
+    }
+  }
+
+  bool profileUploadHeld(String? key) {
+    final requests = _requests;
+    if (requests == null) return _loadingRequests;
+    return requests.held(
+      key,
+      linkedAccount: _linkedAccount(visibilityKey(key)),
+    );
+  }
+
+  Future<bool> _explainUpgrade() async {
+    final requests = _requests;
+    if (requests == null || requests.explained) return true;
+    if (await explainProfileMigration?.call() != true ||
+        _isDisposed ||
+        !identical(requests, _requests)) {
+      return false;
+    }
+    try {
+      await requests.rememberNotice();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> declineProfileMigration(String radio) async {
+    if (_profileBusy || radio != profileRadio || !profileMigrationHeld) return;
+    _profileBusy = true;
+    notifyListeners();
+    try {
+      await _requests!.declineMigration(radio);
+    } catch (_) {
+      _profileUnavailable = true;
+    } finally {
+      _profileBusy = false;
+      if (!_isDisposed) notifyListeners();
+    }
+  }
+
+  Future<void> refreshProfile({VisibilityIntent? choice}) async {
+    final target = profileTarget;
+    if (target == null || _profileBusy) return;
+    final pending = profilePending;
+    // Never replay a publication automatically. The owner may have made
+    // the profile Private again on another device.
+    await _syncProfile(
+      target,
+      choice ??
+          (pending == VisibilityIntent.publish
+              ? VisibilityIntent.read
+              : pending),
+      explicit: choice != null,
+    );
+  }
+
+  Future<void> _syncProfile(
+    ProfileTarget target,
+    VisibilityIntent intent, {
+    bool explicit = false,
+  }) async {
+    final requests = _requests;
+    if (requests == null || _profileBusy) return;
+    final connection = _meshCoreConnection;
+    final epoch = _profileEpoch;
+    final revision = ServerConfig.revision.value;
+    final account = portalAccount?.id;
+    final radio = target.radio;
+    bool current() =>
+        !_isDisposed &&
+        _profileEpoch == epoch &&
+        revision == ServerConfig.revision.value &&
+        portalAccount?.id == account &&
+        identical(requests, _requests) &&
+        (target.account != null ||
+            (identical(connection, _meshCoreConnection) &&
+                visibilityKey(connection?.devicePublicKey) == radio));
+    _profileBusy = true;
+    _profileUnavailable = false;
+    try {
+      if (explicit) {
+        await requests.request(target, intent, _portalLinkedPubkeys);
+      }
+      if (!current()) return;
+      notifyListeners();
+      final result = await _portalAccountService.visibility(
+        target: target,
+        intent: intent,
+        current: current,
+        sign: (nonce) async {
+          if (!current() || connection == null) return null;
+          return _bytesToHex(await connection.sign(hexToBytes(nonce)));
+        },
+      );
+      if (!current()) return;
+      if (result == null) {
+        _profileUnavailable = true;
+        return;
+      }
+      final published =
+          intent == VisibilityIntent.read &&
+          !result.hidden &&
+          requests.pending(target) == VisibilityIntent.publish;
+      await requests.confirmed(
+        target,
+        published ? VisibilityIntent.publish : intent,
+      );
+      if (current()) _ownerProfile = result;
+    } catch (_) {
+      if (current()) _profileUnavailable = true;
+    } finally {
+      _profileBusy = false;
+      if (!_isDisposed) notifyListeners();
+    }
+  }
+
+  /// Use the recorded key, never a substitute from the current connection.
+  Future<bool> _allowProfileUpload(String? key) async {
+    if (!profileUploadHeld(key)) return true;
+    final radio = visibilityKey(key);
+    final requests = _requests;
+    if (radio == null ||
+        requests == null ||
+        _profileBusy ||
+        !requests.explained) {
+      return false;
+    }
+    final target = (account: _linkedAccount(radio), radio: radio);
+    final intent = requests.pending(target);
+    if (intent == VisibilityIntent.migrate || intent == VisibilityIntent.hide) {
+      await _syncProfile(target, intent);
+    }
+    return identical(requests, _requests) && !profileUploadHeld(radio);
+  }
+
+  /// Read only, for users whose older firmware name was left unchanged.
   Map<String, String> _deviceRealNames = {};
 
   /// Per-device antenna preferences: maps companion name → external antenna bool
@@ -1253,8 +1472,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   int _mapNavigationTrigger = 0; // Increment to trigger navigation
   bool _requestMapTabSwitch = false; // Request switch to map tab
   bool _requestErrorLogSwitch = false; // Request switch to error log tab
-  bool _isAnonymousReconnectInProgress = false;
-  bool _anonymousReconnectEnabling = true;
 
   // Repeater markers state
   RepeaterListState _repeaterListState = const RepeaterListState();
@@ -1764,6 +1981,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     required bool connected,
     required bool recording,
     required Duration timeout,
+    ProfileRequests? profileRequests,
   })  : _bluetoothService = bluetooth,
         _serverSettings = ServerSettings.live,
         signedMappingPost = null {
@@ -1777,6 +1995,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _offlineSessionService = sessions;
     _attachRecording();
     _customApiService = CustomApiService(prefsGetter: () => _preferences);
+    _requests = profileRequests;
+    api.privacyHold = () => profileUploadHeld(api.driveRadio ?? _devicePublicKey);
     _portalAccountService = auth.portal;
     _portalAccount = auth.portal.account;
     _grants = auth..addListener(_onGrantChanged);
@@ -2430,8 +2650,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   int get mapNavigationTrigger => _mapNavigationTrigger;
   bool get requestMapTabSwitch => _requestMapTabSwitch;
   bool get requestErrorLogSwitch => _requestErrorLogSwitch;
-  bool get isAnonymousReconnectInProgress => _isAnonymousReconnectInProgress;
-  bool get anonymousReconnectEnabling => _anonymousReconnectEnabling;
   UserPreferences get preferences => _preferences;
   RememberedDevice? get rememberedDevice => _rememberedDevice;
 
@@ -2527,6 +2745,13 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       clearCoveragePatch();
       _coveragePatchContext = context;
     }
+    final session = _currentNoiseFloorSession;
+    if (ServerConfig.dynamicCoverage && context != null && session?.activity != null &&
+        session!.activity!['preset'] == context.radioKey &&
+        session.activity!['grid'] == context.gridSize &&
+        session.activity!['recentDays'] == context.recentDays) {
+      session.coverage!.apply(context.host, patched);
+    }
     final stHist = <int, int>{};
     for (final cell in patched) {
       _coveragePatchCells.remove(cell.id); // re-insert: newest-last ordering
@@ -2582,9 +2807,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   bool get isSwitchingMode => _isSwitchingMode;
   String? get modeSwitchError => _modeSwitchError;
 
-  // Anonymous mode getter
-  bool get isAnonymousRenamed => _isAnonymousRenamed;
-
   // Connection guard getter
   bool get isConnecting => _isConnecting;
 
@@ -2593,6 +2815,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// True when a MyMeshMapper portal token is held.
   bool get isPortalLoggedIn => _portalAccountService.isSignedIn;
+  String? supportProof(int account) => _portalAccountService.supportProof(account);
 
   /// A restored token needs a successful profile check before naming its owner.
   PortalAccount? get portalAccount => _portalAccountService.uploadAccount;
@@ -4834,6 +5057,13 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     );
     _portalAccountService.deviceLabelProvider = _portalDeviceLabel;
     _portalAccountService.onAccountChanged = () {
+      if (_portalAccount?.id != _portalAccountService.account?.id ||
+          (_devicePublicKey != null &&
+              _portalLinkedPubkeys.contains(_devicePublicKey!.toUpperCase()) !=
+              _portalAccountService.linkedPubkeys.any(
+                  (entry) => entry.pubkey.toUpperCase() == _devicePublicKey!.toUpperCase()))) {
+        _forgetProfile();
+      }
       _portalAccount = _portalAccountService.account;
       _portalCompanions = _portalAccountService.linkedPubkeys.toList();
       _portalLinkedPubkeys =
@@ -4845,6 +5075,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     };
     _portalAccountService.onSignedOut = (reason) {
       debugLog('[ACCOUNT] Signed out ($reason) — clearing the cached identity');
+      _forgetProfile();
       _portalAccount = null;
       _portalLinkedPubkeys = [];
       _portalCompanions = [];
@@ -4940,6 +5171,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     // its next write, not at the next sweep. Restoring it while Discovery or
     // Hybrid keeps running re-arms the periodic repeater refresh, the same
     // sequence a fresh mode start uses.
+    if (ServerConfig.isAlpha) _apiService.onDiscoveries = _saveDiscoveries;
     _apiService.onScopeDiscoveryChanged = () => _scopeLifecycle.onGateChanged(
         _scopeGateInputs,
         passiveOrHybridRunning: _isPassiveOrHybridModeRunning,
@@ -5026,6 +5258,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _apiQueueService.onStorageCleanup = (infoMessage) {
       logError(infoMessage); // Log cleanup events to error log so user is aware
     };
+    await _loadProfileRequests();
+    _apiService.privacyHold = () => profileUploadHeld(_apiService.driveRadio ?? _devicePublicKey);
     await _apiQueueService.init();
     debugLog('[INIT] API queue service initialized');
     _apiQueueService.onQueueUpdated = (size) {
@@ -5216,6 +5450,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _gpsPositionSubscription =
         _gpsService.positionStream.listen((position) async {
       _currentPosition = position;
+      if (_currentNoiseFloorSession?.activity != null) _recordDriveFix(position);
       // Do NOT bump mapRevision here. Position drives the camera/puck/coords
       // directly (MapWidget._onPositionNotify listener + a Selector on the
       // GPS-info overlay) — all real-time — WITHOUT rebuilding the map, which
@@ -5581,7 +5816,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// reporting whatever the last radio used.
   void _applyConnectingDevicePower(String? deviceName) {
     final model = _meshCoreConnection?.deviceModel;
-    final overrideKey = _isAnonymousRenamed ? _originalDeviceName : deviceName;
+    final overrideKey = deviceName;
     final saved =
         overrideKey == null ? null : _devicePowerOverrides[overrideKey];
     final resolved = resolveReportingPower(model: model, savedOverride: saved);
@@ -5650,68 +5885,17 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         };
       }
 
-      // Retain the anonymous session name and radio advertisement policy.
-      if (_preferences.anonymousMode && !_isAnonymousRenamed) {
-        final realName = _meshCoreConnection!.selfInfo?.name;
-        if (realName != null && realName.isNotEmpty) {
-          if (realName == 'Anonymous') {
-            final persisted = _deviceRealNames[publicKey];
-            _originalDeviceName = persisted ?? realName;
-            if (persisted != null) {
-              debugLog(
-                  '[CONN] Anonymous mode: recovered real name "$persisted" from Hive (firmware was stuck)');
-            }
-          } else {
-            _originalDeviceName = realName;
-          }
-          try {
-            await _meshCoreConnection!.setAdvertName('Anonymous');
-            _isAnonymousRenamed = true;
-            _displayDeviceName = 'Anonymous';
-            if (_originalDeviceName != 'Anonymous') {
-              _deviceRealNames[publicKey] = _originalDeviceName!;
-              _saveDeviceRealNames();
-            }
-            debugLog(
-                '[CONN] Anonymous mode: renamed from "$_originalDeviceName" to "Anonymous"');
-            await Future.delayed(const Duration(milliseconds: 300));
-          } catch (e) {
-            debugError('[CONN] Anonymous mode: rename failed: $e');
-          }
-        }
+      if (!await _allowProfileUpload(publicKey)) {
+        if (superseded()) return supersededResult('during profile verification');
+        connection?.onRequestAuth = null;
+        _setOfflineModeSimple(true);
+        logError('Recording locally. Check Profile Visibility in Account & Access before uploading.',
+            severity: ErrorSeverity.warning, autoSwitch: false);
+        return {'success': false, 'reason': 'record_offline'};
       }
-
-      // Resolve device name: use "Anonymous" if renamed, otherwise SelfInfo name
-      String? deviceName;
-      if (_isAnonymousRenamed) {
-        deviceName = 'Anonymous';
-      } else {
-        var selfInfoName = _meshCoreConnection!.selfInfo?.name;
-        if (selfInfoName == 'Anonymous') {
-          final persistedName = _deviceRealNames[publicKey];
-          if (persistedName != null) {
-            debugLog(
-                '[CONN] Detected stuck anonymous name, recovering to "$persistedName"');
-            try {
-              await _meshCoreConnection!.setAdvertName(persistedName);
-              await Future.delayed(const Duration(milliseconds: 300));
-              final refreshed = await _meshCoreConnection!.getSelfInfo();
-              selfInfoName = refreshed.name;
-              debugLog(
-                  '[CONN] Confirmed firmware name restored to "$selfInfoName"');
-              _clearPersistedRealName(publicKey);
-            } catch (e) {
-              debugError('[CONN] Failed to restore firmware name: $e');
-              selfInfoName = persistedName;
-            }
-          } else {
-            debugWarn(
-                '[CONN] Firmware name is "Anonymous" but no persisted real name found');
-          }
-        }
-        deviceName =
-            selfInfoName ?? connectedDeviceName?.replaceFirst('MeshCore-', '');
-      }
+      if (superseded()) return supersededResult('after profile verification');
+      final deviceName = connection?.selfInfo?.name ??
+          connectedDeviceName?.replaceFirst('MeshCore-', '');
       if (deviceName == null || deviceName.isEmpty) {
         debugError('[APP] Cannot request auth: could not retrieve device name');
         return {
@@ -6222,17 +6406,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
                 '[APP] Device public key stored: ${_devicePublicKey?.substring(0, 16) ?? 'null'}...');
 
             // Persist device info for bug reports when disconnected
-            // Use original name (not "Anonymous") for bug report identification
-            var lastDeviceName = _isAnonymousRenamed
-                ? _originalDeviceName
-                : (_meshCoreConnection!.selfInfo?.name ?? connectedDeviceName);
+            var lastDeviceName = (_meshCoreConnection!.selfInfo?.name ?? connectedDeviceName);
             if (lastDeviceName != null) {
               lastDeviceName = lastDeviceName.replaceFirst('MeshCore-', '');
-            }
-            // Cascade guard: never persist "Anonymous" as the last connected device
-            if (lastDeviceName == 'Anonymous' && _devicePublicKey != null) {
-              lastDeviceName =
-                  _deviceRealNames[_devicePublicKey!] ?? lastDeviceName;
             }
             if (lastDeviceName != null &&
                 lastDeviceName.isNotEmpty &&
@@ -6502,15 +6678,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           debugLog(
               '[APP] Device public key stored: ${_devicePublicKey?.substring(0, 16) ?? 'null'}...');
 
-          var lastDeviceName = _isAnonymousRenamed
-              ? _originalDeviceName
-              : (_meshCoreConnection!.selfInfo?.name ?? connectedDeviceName);
+          var lastDeviceName = (_meshCoreConnection!.selfInfo?.name ?? connectedDeviceName);
           if (lastDeviceName != null) {
             lastDeviceName = lastDeviceName.replaceFirst('MeshCore-', '');
-          }
-          if (lastDeviceName == 'Anonymous' && _devicePublicKey != null) {
-            lastDeviceName =
-                _deviceRealNames[_devicePublicKey!] ?? lastDeviceName;
           }
           if (lastDeviceName != null &&
               lastDeviceName.isNotEmpty &&
@@ -6687,15 +6857,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           debugLog(
               '[APP] Device public key stored: ${_devicePublicKey?.substring(0, 16) ?? 'null'}...');
 
-          var lastDeviceName = _isAnonymousRenamed
-              ? _originalDeviceName
-              : (_meshCoreConnection!.selfInfo?.name ?? connectedDeviceName);
+          var lastDeviceName = (_meshCoreConnection!.selfInfo?.name ?? connectedDeviceName);
           if (lastDeviceName != null) {
             lastDeviceName = lastDeviceName.replaceFirst('MeshCore-', '');
-          }
-          if (lastDeviceName == 'Anonymous' && _devicePublicKey != null) {
-            lastDeviceName =
-                _deviceRealNames[_devicePublicKey!] ?? lastDeviceName;
           }
           if (lastDeviceName != null &&
               lastDeviceName.isNotEmpty &&
@@ -6865,15 +7029,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           debugLog(
               '[APP] Device public key stored: ${_devicePublicKey?.substring(0, 16) ?? 'null'}...');
 
-          var lastDeviceName = _isAnonymousRenamed
-              ? _originalDeviceName
-              : (_meshCoreConnection!.selfInfo?.name ?? connectedDeviceName);
+          var lastDeviceName = (_meshCoreConnection!.selfInfo?.name ?? connectedDeviceName);
           if (lastDeviceName != null) {
             lastDeviceName = lastDeviceName.replaceFirst('MeshCore-', '');
-          }
-          if (lastDeviceName == 'Anonymous' && _devicePublicKey != null) {
-            lastDeviceName =
-                _deviceRealNames[_devicePublicKey!] ?? lastDeviceName;
           }
           if (lastDeviceName != null &&
               lastDeviceName.isNotEmpty &&
@@ -6950,9 +7108,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _portalLinkPromptPending = false;
     _portalLinkPromptPubkey = null;
 
-    final reportingName = _isAnonymousRenamed
-        ? _originalDeviceName
-        : (_meshCoreConnection?.selfInfo?.name ?? device.name);
+    final reportingName = (_meshCoreConnection?.selfInfo?.name ?? device.name);
     _preferences = prepareConnectedDevice(
       preferences: _preferences,
       connection: _meshCoreConnection!,
@@ -7108,6 +7264,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
     };
     _pingService = PingService(
+      driveResponders: _driveResponders,
+      continuingDrive: _currentNoiseFloorSession?.activity == null ? null : _pingStats,
       radioPermit: _radioPermit,
       gpsService: _gpsService,
       connection: _meshCoreConnection!,
@@ -7673,17 +7831,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     final selfInfoName = _meshCoreConnection?.selfInfo?.name;
     if (selfInfoName != null && selfInfoName.isNotEmpty) {
-      _displayDeviceName = _isAnonymousRenamed ? 'Anonymous' : selfInfoName;
-      debugLog('[APP] Display name set: "$_displayDeviceName"');
-
-      String? realName;
-      if (_isAnonymousRenamed) {
-        realName = _originalDeviceName ?? selfInfoName;
-      } else if (selfInfoName == 'Anonymous' && _devicePublicKey != null) {
-        realName = _deviceRealNames[_devicePublicKey!] ?? selfInfoName;
-      } else {
-        realName = selfInfoName;
-      }
+      _displayDeviceName = selfInfoName;
+      final realName = selfInfoName;
       if (_rememberedDevice != null && _rememberedDevice!.id == device.id) {
         final updatedName = 'MeshCore-$realName';
         if (_rememberedDevice!.name != updatedName) {
@@ -7700,7 +7849,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     final resolvedName =
-        _isAnonymousRenamed ? _originalDeviceName : displayDeviceName;
+        displayDeviceName;
     if (resolvedName != null &&
         _deviceAntennaPreferences.containsKey(resolvedName)) {
       final savedAntenna = _deviceAntennaPreferences[resolvedName]!;
@@ -7821,6 +7970,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   final _advertCollector = AdvertCollector();
+  // In-memory only. Reconnecting replaces PingService during a drive.
+  final _driveResponders = <String>{};
 
   /// Create and wire up unified RX handler
   Future<void> _createUnifiedRxHandler() async {
@@ -8115,8 +8266,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           _scopeLifecycle.modeSwitching ||
           _isZoneTransferInProgress ||
           _isAutoReconnecting ||
-          _liveSessionRecoveryInFlight != null ||
-          !_apiQueueService.canRecordAdvert) {
+          _liveSessionRecoveryInFlight != null) {
         return;
       }
       final pos = _gpsService.lastPosition;
@@ -8130,7 +8280,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           _gpsService.validatePositionForPing(pos) != null) {
         return;
       }
-      final packet = _advertCollector.collect(metadata, isCarpeater: (key) {
+      final packet = _advertCollector.collect(metadata,
+          canQueue: _apiQueueService.canRecordAdvert, isCarpeater: (key) {
         final own = _ownCarpeaterKey;
         return _ownCarpeaterKeys.contains(key.toUpperCase()) ||
             (own != null &&
@@ -8138,7 +8289,13 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
             _regionalCarpeaterFilter.matchesKey(key);
       });
       if (packet == null) return;
+      final drive = _currentNoiseFloorSession;
+      if (drive?.activity != null && zoneCode != null && zoneName != null) {
+        final names = (drive!.activity!['zoneNames'] ??= <String, String>{}) as Map;
+        names[zoneCode!.toUpperCase()] = zoneName!;
+      }
       unawaited(_apiQueueService.enqueueAdvert(
+        driveRef: drive?.driveRef,
         packet: packet,
         latitude: pos.latitude,
         longitude: pos.longitude,
@@ -8567,8 +8724,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
 
-    _isAnonymousRenamed = false;
-    _originalDeviceName = null;
+    _forgetProfile();
     _syncRecentCoverage(sessionEnded: true);
 
     _clearOverlayState();
@@ -9235,9 +9391,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         externalAntenna: false, externalAntennaSet: false);
     _savePreferences();
 
-    // Reset anonymous mode state (BLE already gone, can't restore name)
-    _isAnonymousRenamed = false;
-    _originalDeviceName = null;
+    _forgetProfile();
 
     // Do full disconnect cleanup (releases API session, etc.)
     _fullDisconnectCleanup(
@@ -9418,26 +9572,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         }
       }
 
-      // Restore original device name if anonymous mode renamed it (BLE must still be connected)
-      if (_isAnonymousRenamed && _originalDeviceName != null) {
-        try {
-          await _meshCoreConnection?.setAdvertName(_originalDeviceName!);
-          debugLog(
-              '[CONN] Anonymous mode: restored name to "$_originalDeviceName"');
-          if (_devicePublicKey != null) {
-            _clearPersistedRealName(_devicePublicKey!);
-          }
-        } catch (e) {
-          debugError('[CONN] Anonymous mode: failed to restore name: $e');
-          logError(
-              'Anonymous Mode: Failed to restore device name. Device may still show as "Anonymous".',
-              severity: ErrorSeverity.warning,
-              autoSwitch: false);
-        }
-        _isAnonymousRenamed = false;
-        _originalDeviceName = null;
-      }
-
       // Restore original path hash mode before disconnect (while BLE still connected)
       await _restorePathHashMode();
 
@@ -9486,6 +9620,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _deviceModel = null;
       _manufacturerString = null;
       _firmwareVersionString = null;
+      _forgetProfile();
       _devicePublicKey = null;
       _offlineContactUri = null;
       _displayDeviceName = null;
@@ -9822,9 +9957,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     CarpeaterReport? report,
     Position? fix,
   }) async {
-    final deviceName = _isAnonymousRenamed
-        ? 'Anonymous'
-        : (connection.selfInfo?.name ??
+    final deviceName = (connection.selfInfo?.name ??
             connectedDeviceName?.replaceFirst('MeshCore-', ''));
     if (deviceName == null || deviceName.isEmpty) {
       debugWarn('$tag Refusing $what without a device name');
@@ -10921,7 +11054,12 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       await _saveOfflineSession();
     }
 
+    final ending = _currentNoiseFloorSession;
     await _endNoiseFloorSession();
+    if (ending?.activity != null && rxTrigger != 'mode_switch' &&
+        !_modeSwitchOwnsOfflineSave) {
+      _finishedDrive = ending;
+    }
 
     if (!keepHeartbeat) _apiService.disableHeartbeat();
 
@@ -11151,7 +11289,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         }
         // Start RX wardriving for all modes
         // Reference: state.rxTracking.isWardriving = true in wardrive.js
-        _advertCollector.reset();
+        if (!ServerConfig.isAlpha || _currentNoiseFloorSession == null) {
+          _advertCollector.reset();
+        }
         _rxLogger?.startWardriving();
         _autoPingEnabled = true;
         // Crossing a border is not evidence of movement. Keep the original
@@ -11633,10 +11773,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       // A refusal used to land after wardriving had stopped and the offline
       // session had been closed, so each failed tap ended the drive and split
       // it into another file.
-      // Use "Anonymous" if renamed, otherwise real name
-      final deviceName = _isAnonymousRenamed
-          ? 'Anonymous'
-          : (_meshCoreConnection?.selfInfo?.name ??
+      final deviceName = (_meshCoreConnection?.selfInfo?.name ??
               connectedDeviceName?.replaceFirst('MeshCore-', ''));
 
       if (deviceName == null || deviceName.isEmpty) {
@@ -11653,6 +11790,10 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         return (success: false, error: _modeSwitchError);
       }
 
+      if (!await _allowProfileUpload(_devicePublicKey)) {
+        _modeSwitchError = 'Check Profile Visibility in Account & Access before going online.';
+        return (success:false, error:_modeSwitchError);
+      }
       if (_currentPosition == null) {
         debugError('[APP] Cannot switch to online mode: no GPS position');
         _modeSwitchError = 'GPS position required for online mode';
@@ -12009,12 +12150,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Device name recorded on an offline session.
   ///
-  /// Mirrors the live auth path (`who:`): a session captured while Anonymous
-  /// Mode is on uploads as "Anonymous" too. Recording the real name here
-  /// leaked it on a later sync, since the mode may well be off by then.
-  String? get _offlineDeviceName => _isAnonymousRenamed
-      ? 'Anonymous'
-      : (_meshCoreConnection?.selfInfo?.name ??
+  /// Existing recordings retain their original names, even after migration.
+  String? get _offlineDeviceName => (_meshCoreConnection?.selfInfo?.name ??
           connectedDeviceName?.replaceFirst('MeshCore-', '') ??
           // A reconnect that gave up has already dropped the connection.
           _displayDeviceName);
@@ -12225,6 +12362,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       return await uploadOfflineSessionWithAuth(filename) ==
           OfflineUploadResult.success;
     }
+    if (profileUploadHeld(session.devicePublicKey)) return false;
     if (!_serverOperations.beginUpload()) return false;
     notifyListeners();
     try {
@@ -12310,6 +12448,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     bool active() =>
         !_isDisposed &&
         _serverOperations.uploadCurrent &&
+        !profileUploadHeld(session.devicePublicKey) &&
         attempt == _verificationAttempt;
     try {
       final file = await RecordingManifest.seal(session);
@@ -12328,6 +12467,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
       final epoch = auth.authorityEpoch;
       final upload = RecordingUpload(
+          onDiscoveries: ServerConfig.isAlpha ? _saveDiscoveries : null,
           session: session,
           store: _offlineSessionService,
           auth: auth,
@@ -12406,6 +12546,12 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       return OfflineUploadResult.notFound;
     }
 
+    if (!await _allowProfileUpload(session.devicePublicKey)) {
+      return OfflineUploadResult.privacyPending;
+    }
+    if (!identical(session, _offlineSessionService.getSession(filename))) {
+      return OfflineUploadResult.sessionChanged;
+    }
     if (!kIsWeb) {
       return _uploadRecording(session, onProgress, onUpdateRequired);
     }
@@ -12418,6 +12564,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     bool sameRecording() =>
         !_isDisposed &&
         _serverOperations.uploadCurrent &&
+        !profileUploadHeld(session.devicePublicKey) &&
         identical(snapshot, _offlineSessionService.getSession(filename)) &&
         (owner == null || identical(grants, owner));
     bool valid() =>
@@ -12858,9 +13005,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _antennaRestoredFromDevice = false;
     _powerRestoredFromDevice = false;
 
-    // Persist antenna choice per device name (use original name, not "Anonymous")
-    final deviceName =
-        _isAnonymousRenamed ? _originalDeviceName : displayDeviceName;
+    final deviceName = displayDeviceName;
     if (deviceName != null && preferences.externalAntennaSet) {
       _deviceAntennaPreferences[deviceName] = preferences.externalAntenna;
       _saveDeviceAntennaPreferences();
@@ -12919,37 +13064,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _scheduleLiveActivitySync(immediate: true);
     }
     _savePreferences();
-  }
-
-  /// Set anonymous mode, disconnecting and reconnecting if currently connected
-  Future<void> setAnonymousMode(bool enabled) async {
-    if (enabled == _preferences.anonymousMode) return;
-
-    _preferences = _preferences.copyWith(anonymousMode: enabled);
-    _savePreferences();
-    notifyListeners();
-
-    // If connected, disconnect and reconnect for clean auth session
-    if (_connectionStatus == ConnectionStatus.connected &&
-        _meshCoreConnection != null) {
-      final deviceToReconnect = _bluetoothService.connectedDevice;
-      if (deviceToReconnect != null) {
-        _isAnonymousReconnectInProgress = true;
-        _anonymousReconnectEnabling = enabled;
-        _connectionStep = ConnectionStep.disconnected;
-        notifyListeners();
-        try {
-          await disconnect();
-          await Future.delayed(const Duration(milliseconds: 500));
-          await connectToDevice(deviceToReconnect);
-        } catch (e) {
-          debugError('[APP] Anonymous mode reconnect error: $e');
-        } finally {
-          _isAnonymousReconnectInProgress = false;
-          notifyListeners();
-        }
-      }
-    }
   }
 
   /// Push the user's own CARpeater and the regional list into the API
@@ -13246,6 +13360,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
     ServerConfig.use(settings.environment);
+    await _loadProfileRequests();
     await _initDebugLogs();
     debugLog(
         '[SERVER] Server changed from $from to ${ServerConfig.baseDomain}');
@@ -13462,6 +13577,13 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   @visibleForTesting
   Future<bool> authorizeConnection(int revision) async {
     if (_verifying) return false;
+    if (_requests?.explained == false) {
+      final before = _verificationAttempt;
+      if (!await _explainUpgrade() || before != _verificationAttempt ||
+          !_serverOperations.connectionCurrent(revision)) {
+        return false;
+      }
+    }
     if (kIsWeb || offlineMode) return true;
     final attempt = ++_verificationAttempt;
     final generation = _connectGeneration;
@@ -14981,9 +15103,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
       if (!owns()) return;
       // 9. Acquire new session for target zone
-      final deviceName = _isAnonymousRenamed
-          ? 'Anonymous'
-          : (_meshCoreConnection?.selfInfo?.name ??
+      final deviceName = (_meshCoreConnection?.selfInfo?.name ??
               connectedDeviceName?.replaceFirst('MeshCore-', ''));
 
       if (_devicePublicKey == null ||
@@ -15757,14 +15877,13 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       return files;
     } catch (e) {
       debugError('[DEBUG] Failed to prepare debug logs for upload: $e');
-      // Fall back to returning all files
-      return await DebugFileLogger.listLogFiles();
+      return const [];
     }
   }
 
-  /// Preserve the saved choice when Alpha starts a fresh log after deletion.
+  /// Preserve the saved choice when starting a fresh log after deletion.
   Future<bool> deleteAllDebugLogs() async {
-    final restart = ServerConfig.isAlpha && DebugFileLogger.isEnabled;
+    final restart = DebugFileLogger.isEnabled;
     var deleted = false;
     try {
       await DebugFileLogger.deleteAll();
@@ -15779,10 +15898,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         debugError('[DEBUG] Could not restart logging: $e');
       }
     }
-    if (ServerConfig.isAlpha) {
-      _debugLogsEnabled = DebugFileLogger.isEnabled;
-      DebugLogger.setEnabled(_debugLogsEnabled);
-    }
+    _debugLogsEnabled = DebugFileLogger.isEnabled;
+    DebugLogger.setEnabled(_debugLogsEnabled);
     await _refreshDebugLogFiles();
     return deleted;
   }
@@ -16876,7 +16993,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     final decision = decideLinkFlow(
       loggedIn: isPortalLoggedIn,
       offlineMode: _preferences.offlineMode,
-      anonymousMode: _preferences.anonymousMode,
       // _autoPingWasEnabled covers the reconnect path, where auto-ping is
       // restored 500ms after the connection settles.
       autoPingActive: _autoPingEnabled || _autoPingWasEnabled,
@@ -17163,26 +17279,6 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _saveDeviceRealNames() async {
-    final box = await _openBoxSafely(_preferencesBoxName);
-    if (box == null) return;
-
-    try {
-      await box.put('device_real_names', _deviceRealNames);
-      await box.flush();
-    } catch (e) {
-      debugLog('[APP] Failed to save device real names: $e');
-    }
-  }
-
-  Future<void> _clearPersistedRealName(String publicKey) async {
-    if (_deviceRealNames.remove(publicKey) != null) {
-      await _saveDeviceRealNames();
-      debugLog(
-          '[APP] Cleared persisted real name for device ${publicKey.substring(0, 16)}...');
-    }
-  }
-
   // ============================================
   // Last Connected Device Persistence
   // ============================================
@@ -17288,7 +17384,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> exitApp() async {
     // The upload before the release can take a few seconds, and a second tap
     // in that window saw isConnected false and closed the app before the
-    // session was released and the radio's name and channel restored.
+    // session was released and the radio settings restored.
     if (_exitInProgress || _connectionStep == ConnectionStep.disconnecting) {
       debugLog('[APP] Exit or disconnect already in progress');
       return;
@@ -17377,6 +17473,73 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Load stored noise floor sessions from Hive
+  NoiseFloorSession? _finishedDrive;
+  NoiseFloorSession? takeFinishedDrive() {
+    final result = _finishedDrive;
+    _finishedDrive = null;
+    return result;
+  }
+
+  Position? _lastDriveFix;
+  void _recordDriveFix(Position fix) {
+    if (!_autoPingEnabled || !_gpsService.isAccuracyAcceptableForPing(fix)) return;
+    final last = _lastDriveFix;
+    if (last != null) {
+      if (!fix.timestamp.isAfter(last.timestamp)) return;
+      final meters = Geolocator.distanceBetween(
+          last.latitude, last.longitude, fix.latitude, fix.longitude);
+      if (!meters.isFinite || meters < 10) return;
+      final data = _currentNoiseFloorSession!.activity!;
+      data['meters'] = (data['meters'] ?? 0.0) + meters;
+    }
+    _lastDriveFix = fix;
+  }
+
+  void _saveActivity(NoiseFloorSession session) {
+    final data = session.activity;
+    if (data == null) return;
+    data.addAll(_pingStats.discovery.toMap());
+    data['floods'] = _pingStats.scopedSends;
+    data['skipped'] = _pingStats.skipped;
+    data['adverts'] = _advertCollector.heard;
+  }
+
+  Future<void> _saveDiscoveries(List<RegionalDiscovery> receipts) async {
+    if (_isDisposed) return;
+    final drives = [
+      if (_currentNoiseFloorSession case final drive?) drive,
+      ..._storedNoiseFloorSessions,
+    ];
+    for (final drive in drives) {
+      var changed = false;
+      for (final receipt in receipts) {
+        if (drive.confirm(receipt)) changed = true;
+      }
+      if (!changed) continue;
+      if (drive.isActive) _saveActivity(drive);
+      if (!_isDisposed && (identical(drive, _currentNoiseFloorSession) ||
+          _storedNoiseFloorSessions.contains(drive))) {
+        await _noiseFloorSessionBox?.put(drive.id, drive);
+      }
+    }
+    if (!_isDisposed) notifyListeners();
+  }
+
+  Future<Map<int, int>?> currentDriveCoverage(
+      NoiseFloorSession session, bool Function() visible) async {
+    final coverage = session.coverage;
+    bool active() => !_isDisposed && visible() && !_preferences.offlineMode && _preferences.mapTilesEnabled &&
+        session.activity?['preset'] == radioFilterKey;
+    if (coverage == null || !active()) return null;
+    final result = await coverage.compare(
+      getGraph: fetchOverlayGraph,
+      getTile: (graph, grid, x, y) => _apiService.readDriveTile(
+          graph, grid, x, y, recentDays: session.activity?['recentDays'] as int?),
+      active: active,
+    );
+    return active() ? result : null;
+  }
+
   Future<void> _loadNoiseFloorSessions() async {
     _noiseFloorSessionBox = await _openNoiseFloorBoxSafely();
     if (_noiseFloorSessionBox == null) {
@@ -17405,10 +17568,19 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       debugLog('[GRAPH] Continuing existing $mode noise floor session');
       return;
     }
+    _lastDriveFix = null;
+    _finishedDrive = null;
     _currentNoiseFloorSession = NoiseFloorSession(
       id: const Uuid().v4(),
       startTime: startedAt ?? DateTime.now(),
       mode: mode,
+      activity: ServerConfig.isAlpha && mode != 'targeted' ? <String, dynamic>{
+        'recentDays': coverageOverlayDays,
+        'grid': _preferences.coverageGridSize,
+        'cells': <String, int>{},
+        'zone': zoneName ?? displayZoneCode,
+        'preset': radioFilterKey,
+      } : null,
       markers: List.of(_startingDeferredHistory),
     );
     _startingDeferredHistory.clear();
@@ -17424,6 +17596,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _checkpointNoiseFloorSession(String why) async {
     final session = _currentNoiseFloorSession;
     if (session == null) return;
+    _saveActivity(session);
     try {
       if (await _noiseFloorCheckpoint.write(_noiseFloorSessionBox, session)) {
         debugLog('[GRAPH] Checkpointed session ($why): '
@@ -17453,6 +17626,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     double? longitude,
     List<MarkerRepeaterInfo>? repeaters,
   }) {
+    final host = coverageHostCode;
+    if (host != null && latitude != null && longitude != null &&
+        type != PingEventType.deferred) {
+      _currentNoiseFloorSession?.coverage?.visit(host, latitude, longitude);
+    }
     // enableAutoPing can defer its first attempt before the recording session
     // opens. Keep that event until a successful start; failed starts clear it.
     final awaitingStart = _currentNoiseFloorSession == null &&
@@ -17483,6 +17661,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     _noiseFloorCheckpointTimer?.cancel();
     _noiseFloorCheckpointTimer = null;
+    _saveActivity(_currentNoiseFloorSession!);
     _currentNoiseFloorSession!.endTime = DateTime.now();
     debugLog(
         '[GRAPH] Ended session: ${_currentNoiseFloorSession!.durationDisplay}, '
@@ -17498,6 +17677,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     _currentNoiseFloorSession = null;
+    _driveResponders.clear();
+    _lastDriveFix = null;
     notifyListeners();
   }
 

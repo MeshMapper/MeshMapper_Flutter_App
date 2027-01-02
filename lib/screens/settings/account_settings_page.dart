@@ -302,6 +302,24 @@ class _AccountSettingsPageState extends State<AccountSettingsPage>
 
   Future<void> _linkPortalDevice(
       BuildContext context, AppStateProvider appState) async {
+    final radio = appState.devicePublicKey;
+    final account = appState.portalAccount?.id;
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Link this radio?'),
+        content: const Text('If the radio or your account is Private, your '
+            'whole account and all linked radios will be Private.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Link')),
+        ],
+      ),
+    );
+    if (!context.mounted || proceed != true || radio != appState.devicePublicKey ||
+        account != appState.portalAccount?.id) {
+      return;
+    }
     AppToast.info(context, 'Linking this device...');
     final outcome = await appState.startManualDeviceLink();
     if (!context.mounted) return;

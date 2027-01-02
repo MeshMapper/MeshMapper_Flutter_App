@@ -1,8 +1,8 @@
 # Custom API Endpoint - Third-Party Developer Guide
 
-**Upcoming app change.** Read `power_dbm` when present. Older versions send only `power`. Both fields describe reported output, which may differ from the firmware setting. Neither field is included on DEFER or SCOPES.
+Read `power_dbm` when present. Older versions send only `power`. Both fields describe reported output, which may differ from the firmware setting. Neither field is included on DEFER or SCOPES.
 
-**Upcoming app change.** Forwarded items do not carry `wire_tag` or `ping_counter`. Both are proof of a MeshMapper transmission and stay between the app and MeshMapper. Older versions send them on TX items, so ignore them when they arrive and do not require them.
+Forwarded items do not carry `wire_tag` or `ping_counter`. Both are proof of a MeshMapper transmission and stay between the app and MeshMapper. Older versions send them on TX items, so ignore them when they arrive and do not require them.
 
 When a user enables Custom API Endpoint in MeshMapper settings, the app forwards successful ping uploads to your endpoint. This includes offline sessions uploaded later, in batches of up to 50 rows.
 
@@ -50,14 +50,14 @@ Every ping object contains a `type` field that determines which additional field
 | `radio_freq` | `string\|absent` | The radio configuration the item was recorded under, as `freqMHz,bwKHz,SF,CR` (e.g. `"910.525,62.5,7,5"`). Absent when the radio did not report its parameters. Present on every type, `DEFER` included. |
 | `power_dbm` | `integer` | Optional nominal output in dBm for TX, RX, DISC and TRACE. Takes precedence over watts. |
 | `power` | `string\|null` | Radio TX power in watts with a `w` suffix and variable decimal precision (e.g., `"0.16w"`, `"1.0w"`, `"2.0w"`). Older apps report the ≤22 dBm category as `"0.3w"`. Null if unavailable. |
-| `contact` | `string\|absent` | First 8 hex chars of the wardriver's MeshCore device public key (e.g., `"D873B1F2"`). Only present when the user enables "Include Contact Key" in settings. Useful for cross-referencing with MQTT observer data. |
+| `contact` | `string\|absent` | First 8 hex chars of the wardriver's MeshCore device public key (e.g., `"D873B1F2"`). Only present when the user enables "Include Radio ID" in settings. Useful for cross-referencing with MQTT observer data. |
 | `iata` | `string\|absent` | MeshMapper zone code (e.g., `"RDU"`, `"MSP"`, `"YOW"`). The wardriver's current zone, or the last zone the app saved when there is no current one. On an offline session upload, it is the zone the upload was made from, for the whole chunk, not where each ping was recorded. |
 
 Earlier builds forwarded an `altitude` with no reference; those bare altitudes are no longer forwarded.
 
 ### TX Ping (type: "TX")
 
-A transmitted ping broadcast on the wardriving channel, with repeater echo results.
+A mapping flood with repeater echo results. Since 1.5.0 the app uses GRP_DATA without changing any channels on the companion. Version 1.6.0 sends only named, scoped floods.
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -141,14 +141,14 @@ A response from a discovered repeater or room node.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `repeater_id` | `string` | Upper-case hex ID of the discovered node: the first 2, 4 or 6 characters of its public key, following the user's path bytes setting (e.g., `"A3B2C1"`). `"None"` for a failed discovery. |
+| `repeater_id` | `string` | Upper-case hex ID of the discovered node: the first 2, 4 or 6 characters of its public key, following the applicable path width (e.g., `"A3B2C1"`). `"None"` for a failed discovery. |
 | `node_type` | `string` | Node type: `"REPEATER"` or `"ROOM"`. Absent on failed discovery. |
 | `local_snr` | `number` | SNR measured locally (dB). `0` if the stored value could not be read. |
 | `local_rssi` | `integer` | RSSI measured locally (dBm, negative). `0` if the stored value could not be read. |
 | `remote_snr` | `number` | SNR reported by the remote node (dB). `0` if the stored value could not be read. |
 | `public_key` | `string` | Full 32-byte public key of the node (64 upper-case hex chars). |
 
-A failed discovery (no node answered) is only sent when the user or region has **Discovery Drop** on. It carries none of `node_type`, `local_snr`, `local_rssi`, `remote_snr` or `public_key`.
+In 1.6.0 a completed Discovery check with no eligible replies produces one failed DISC item. Expect more of these from clients that used to have Discovery Drop off. Skips and unanswered scope checks do not count. It carries none of `node_type`, `local_snr`, `local_rssi`, `remote_snr` or `public_key`.
 
 **Example (successful discovery):**
 
@@ -229,13 +229,13 @@ Only traces the repeater answered are sent.
 
 ### DEFER (type: "DEFER")
 
-A square where the app's smart pinging held a TX ping or a discovery request because MeshMapper already had recent coverage there. The app reports it so MeshMapper can credit the square; you receive it because it may help a mapper keeping its own coverage. Discovery requests are only held when the user (or the region) has turned off Delay only flood pings.
+Auto Skip held an automatic flood or Discovery request because the selected square had eligible coverage in the previous seven days. Older clients call this Smart Pinging.
 
 **A deferral is unverified.** MeshMapper checks each one against its own coverage data and silently discards any it cannot confirm, but the batch answer does not say which items were kept, and the app forwards the whole batch after the upload succeeds. Treat a `DEFER` as "the app believed this square was covered", not as a confirmed observation.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `held` | `string` | Which kind of ping was held: `"tx"` (a channel ping) or `"disc"` (a discovery request). |
+| `held` | `string` | Which kind of ping was held: `"tx"` (a flood) or `"disc"` (a discovery request). |
 
 The `external_antenna`, `noisefloor`, `altitude`, `altitude_ref`, `altitude_acc` and `power` fields are not present on a `DEFER`. A `DEFER` carries `lat`, `lon`, `timestamp`, `contact`, `iata`, `held` and `radio_freq`. At most one `DEFER` is sent per 300 m square per MeshMapper session.
 
@@ -284,9 +284,7 @@ A repeater's answer to a direct scope discovery question, sent after a discovery
 
 ## Batch Examples
 
-A forwarded batch can mix all the ping types above. `DEFER` items only appear while the user has Smart Pinging on (the default) in Active or Hybrid mode, or in Discovery mode with Delay only flood pings turned off, so your endpoint must accept batches both with and without them. `SCOPES` items only appear while scope discovery is on, either enforced by the region or switched on by the user, so your endpoint must accept batches with and without them too. Dispatch on `type` and ignore any value you do not handle rather than rejecting the batch: a `4xx` is shown to the user as an error.
-
-**Batch without a DEFER** (a TX ping and a passive RX observation):
+A batch can mix types. Accept batches with or without DEFER and SCOPES. Scope Discovery runs automatically on eligible drives. Ignore unknown types so one unfamiliar item does not reject the whole batch.
 
 ```json
 {
@@ -375,7 +373,7 @@ MeshMapper does **not** retry failed custom API requests. Each batch is sent exa
 
 ## Configuration Link for End Users
 
-As an endpoint operator, you can generate a configuration link that your users copy to their clipboard. In MeshMapper Settings > API Endpoints, they switch on **Custom API Endpoint** (and accept the "Third-Party Data Sharing" notice), then tap **Import from Clipboard**, which only appears once the switch is on, to auto-fill the URL and API key.
+As an endpoint operator, you can generate a configuration link that your users copy to their clipboard. In MeshMapper Settings > Data > API Endpoints, they switch on **Custom API Endpoint** (and accept the "Third-Party Data Sharing" notice), then tap **Import from Clipboard**, which only appears once the switch is on, to auto-fill the URL and API key.
 
 **Format:**
 
@@ -394,14 +392,19 @@ The link is read as an ordinary URL query, so percent-encode any `&`, `+`, `#` o
 meshmapper://custom-api?url=data.myproject.org/ingest/wardrive&key=sk_live_abc123def456
 ```
 
-The user copies this link, opens MeshMapper Settings > API Endpoints, and taps "Import from Clipboard." Both fields are populated instantly. The endpoint settings can't be changed while an auto mode is running.
+The user copies this link, opens MeshMapper Settings > Data > API Endpoints, and taps "Import from Clipboard." Both fields are populated instantly. The endpoint settings can't be changed while wardriving.
 
 ## Security Notes
 
 - **HTTPS required**: MeshMapper validates that the configured URL uses HTTPS. HTTP endpoints are rejected at the settings level.
 - **API key in header**: The user-configured API key is sent as `X-API-Key` header, not in the request body.
-- **No MeshMapper credentials**: The MeshMapper API key and session ID are never included in forwarded requests. You receive only the raw ping data.
-- **Contact key is opt-in**: The `contact` field (device public key prefix) is controlled by the user via "Include Contact Key" toggle. It defaults to ON but can be disabled.
+- **Private fields**. Never require or store MeshMapper credentials, proofs, session references or analytics. Current apps strip these fields before forwarding, including on offline uploads.
+    - Credentials and proof material include `key`, `access_token`, `token`, `grant`, `proof`, `dpop`, `signature`, `jwk`, `key_alias`, `alias`, `upload_token`, `manifest_hash`, `binding`, `receipt` and `refill`.
+    - Upload identifiers include `session_id`, `batch_id`, `op_id`, `operation_id`, `install_id`, `transfer_id`, `transfer`, `recording_id`, `drive_ref`, `discovery_request_id` and `chunk`.
+    - Transmission and internal fields include `wire_tag`, `ping_counter`, `wire_key`, `tags`, `tag_format`, `ping_transport`, `grp_data_tx`, `grp_data_app_id`, `rx_only`, `scope_token` and `auto_mode`.
+- **Include Radio ID**. In 1.6.0 this starts off for each new destination, including imports. Existing preferences survive an upgrade or API key change. When enabled and available, `contact` is the first eight hex characters of the recording radio's public key. The responding repeater's `public_key` is a separate field. Profile Visibility does not control forwarding.
+- **Location**. Even without a radio ID the endpoint receives the location and time of each forwarded observation. Dev builds suspend forwarding while using the development server.
+
 - **Fire-and-forget**: Custom API errors never affect MeshMapper's primary data submission. A broken custom endpoint cannot disrupt wardriving.
 
 ## Rate and Volume

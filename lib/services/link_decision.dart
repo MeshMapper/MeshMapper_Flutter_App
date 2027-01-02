@@ -12,8 +12,7 @@ enum LinkFlowDecision { skip, prompt }
 /// [LinkFlowDecision.skip].
 ///
 /// * [loggedIn] — a portal token is held.
-/// * [offlineMode] / [anonymousMode] — user has opted out of identifying the
-///   session; do not attach it to an account.
+/// * [offlineMode] keeps linking independent from local recordings.
 /// * [autoPingActive] — a wardrive is running (or is about to be restored after
 ///   a reconnect); never interrupt a drive with a modal.
 /// * [autoReconnecting] — a BLE flap mid-drive must not re-prompt.
@@ -27,7 +26,6 @@ enum LinkFlowDecision { skip, prompt }
 LinkFlowDecision decideLinkFlow({
   required bool loggedIn,
   required bool offlineMode,
-  required bool anonymousMode,
   required bool autoPingActive,
   required bool autoReconnecting,
   required String? pubkey,
@@ -38,7 +36,6 @@ LinkFlowDecision decideLinkFlow({
 }) {
   if (!loggedIn) return LinkFlowDecision.skip;
   if (offlineMode) return LinkFlowDecision.skip;
-  if (anonymousMode) return LinkFlowDecision.skip;
   if (autoPingActive) return LinkFlowDecision.skip;
   if (autoReconnecting) return LinkFlowDecision.skip;
   if (pubkey == null || pubkey.isEmpty) return LinkFlowDecision.skip;

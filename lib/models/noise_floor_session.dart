@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:hive/hive.dart';
 import '../utils/ping_colors.dart';
 import 'scope_marker.dart';
+import 'drive_activity.dart';
+import '../utils/drive_coverage.dart';
 
 part 'noise_floor_session.g.dart';
 
@@ -166,6 +168,29 @@ class NoiseFloorSession extends HiveObject {
   @HiveField(6, defaultValue: [])
   final List<Map<String, dynamic>> scopeRecords;
 
+  // Absent for older sessions. Store only aggregate counts and the grid
+  // actually used by this drive. No keys or advert contents go into History.
+  @HiveField(7)
+  final Map<String, dynamic>? activity;
+
+  DriveCoverage? get coverage => activity == null
+      ? null : DriveCoverage(activity!['grid'] as int, activity!['cells'] as Map);
+
+  String? get driveRef => activity == null ? null : id.replaceAll('-', '');
+
+  bool confirm(RegionalDiscovery item) {
+    if (driveRef != item.drive || item.count <= 0) return false;
+    final regions = (activity!['regions'] ??= <String, dynamic>{}) as Map;
+    final previous = regions[item.region];
+    if (previous != null && previous['count'] >= item.count) return false;
+    final localName = activity!['zoneNames']?[item.region];
+    regions[item.region] = {
+      'name': item.name == item.region && localName is String ? localName : item.name,
+      'count': item.count,
+    };
+    return true;
+  }
+
   void recordScope(ScopeMarker request) {
     if (!isActive || request.pending || !request.visible) return;
     scopeRecords.add(request.toHistory());
@@ -173,6 +198,7 @@ class NoiseFloorSession extends HiveObject {
 
   NoiseFloorSession({
     required this.id,
+    this.activity,
     required this.startTime,
     this.endTime,
     required this.mode,

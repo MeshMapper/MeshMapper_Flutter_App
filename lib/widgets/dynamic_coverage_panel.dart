@@ -64,7 +64,12 @@ class CoverageResult extends StatelessWidget {
         if (raw == 1)
           const Text('Two-way traffic · Observed')
         else ...[
-          if (source != null)
+          if (raw == 5) ...[
+            const Text('Recorded as · Flood echo'),
+            Text(st == 1
+                ? 'Inferred · The repeater belongs to a qualifying mesh. No observer confirmed this flood.'
+                : 'The repeater replied directly. Onward connectivity is unconfirmed.'),
+          ] else if (source != null)
             Text(st == 1
                 ? '$source · Inferred'
                 : raw == 6 && source == 'Discovery'
@@ -72,12 +77,12 @@ class CoverageResult extends StatelessWidget {
                     : source),
           if (explanation is String && explanation.trim().isNotEmpty)
             Text(explanation)
-          else if (st == 2)
-            const Text('Mesh connection unconfirmed')
-          else if (st == 1)
-            const Text('Connected through a mesh of 5+ repeaters')
-          else
-            Text(coverageDescriptions[st]!),
+          else if (raw != 5)
+            Text(switch (st) {
+              2 => 'Mesh connection unconfirmed',
+              1 => 'Connected through a mesh of 5+ repeaters',
+              _ => coverageDescriptions[st]!,
+            }),
         ],
       ]),
     );

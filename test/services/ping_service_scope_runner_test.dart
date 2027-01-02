@@ -174,9 +174,18 @@ class _FakeApiQueue implements ApiQueueService {
   Completer<void>? discGate;
   int discWrites = 0;
   int drops = 0;
+  final ids = <String?>[];
+  final matched = <bool?>[];
+  final times = <int>[];
 
   @override
   dynamic noSuchMethod(Invocation invocation) {
+    if (invocation.memberName == #enqueueDiscDrop ||
+        invocation.memberName == #enqueueDisc) {
+      ids.add(invocation.namedArguments[#discoveryRequestId] as String?);
+      matched.add(invocation.namedArguments[#discoveryMatched] as bool?);
+      times.add(invocation.namedArguments[#timestamp] as int);
+    }
     if (invocation.memberName == #enqueueDiscDrop) drops++;
     if (invocation.memberName == #enqueueDisc) {
       discWrites++;
@@ -434,6 +443,86 @@ void main() {
       return s;
     }
 
+    if (ServerConfig.isAlpha) {
+      test('a room reply preserves the original row without repeater credit', () {
+        fakeAsync((time) {
+          final s = start(time);
+          s.conn.replies = [(keyFill: 1, type: DiscoveryConstants.nodeTypeRoom,
+              own: true, rssi: -80)];
+          time.elapse(const Duration(seconds: 8));
+          expect(s.queue.discWrites, 1);
+          expect(s.queue.drops, 0);
+          expect(s.queue.ids.single, isNotNull);
+          expect(s.ping.stats.discovery.percent, 0);
+          expect(s.ping.stats.discovery.replies, 0);
+          s.ping.dispose();
+        });
+      });
+
+      test('another mapper’s replies keep DISC coverage without answering us', () {
+        fakeAsync((time) {
+          final s = start(time);
+          s.conn.replies = [
+            (keyFill: 1, type: DiscoveryConstants.nodeTypeRepeater,
+                own: false, rssi: -80),
+          ];
+          time.elapse(const Duration(seconds: 8));
+          expect(s.queue.discWrites, 1);
+          expect(s.queue.drops, 0);
+          expect(s.queue.matched, [false]);
+          expect(s.ping.stats.discovery.completed, 1);
+          expect(s.ping.stats.discovery.percent, 0);
+          expect(s.ping.stats.discovery.replies, 0);
+          expect(s.ping.stats.discovery.unique, 0);
+
+          // The same repeater heard first with another tag and then ours
+          // counts once. A second overheard repeater only adds coverage.
+          s.conn.replies.addAll([
+            (keyFill: 1, type: DiscoveryConstants.nodeTypeRepeater,
+                own: true, rssi: -80),
+            (keyFill: 2, type: DiscoveryConstants.nodeTypeRepeater,
+                own: false, rssi: -80),
+          ]);
+          time.elapse(const Duration(seconds: 30));
+          expect(s.queue.matched, [false, true, false]);
+          expect(s.queue.times[1], s.queue.times[2]);
+          expect(s.queue.ids[1], s.queue.ids[2]);
+          expect(s.queue.drops, 0);
+          expect(s.ping.stats.discovery.completed, 2);
+          expect(s.ping.stats.discovery.percent, 50);
+          expect(s.ping.stats.discovery.replies, 1);
+          expect(s.ping.stats.discovery.unique, 1);
+          s.ping.dispose();
+        });
+      });
+
+      test('one ID per listen, only unique repeaters count', () {
+        fakeAsync((time) {
+          final s = start(time);
+          s.conn.replies.add(s.conn.replies.first);
+          time.elapse(const Duration(seconds: 4));
+          expect(s.ping.stats.discovery.sent, 1);
+          expect(s.ping.stats.discovery.percent, isNull);
+          time.elapse(const Duration(seconds: 4));
+          expect(s.ping.stats.discovery.percent, 100);
+          expect(s.ping.stats.discovery.replies, 2);
+          expect(s.ping.stats.discovery.unique, 2);
+          expect(s.queue.ids, hasLength(2));
+          expect(s.queue.ids.toSet(), hasLength(1));
+          expect(s.queue.ids.first, matches(RegExp(r'^[0-9a-f]{32}$')));
+          s.conn.replies.clear();
+          time.elapse(const Duration(seconds: 23));
+          expect(s.ping.stats.discovery.sent, 2);
+          expect(s.ping.stats.discovery.percent, 100);
+          time.elapse(const Duration(seconds: 7));
+          expect(s.ping.stats.discovery.percent, 50);
+          expect(s.queue.ids.toSet(), hasLength(2));
+          expect(s.queue.drops, 1);
+          s.ping.dispose();
+        });
+      });
+    }
+
     test('both automatic lanes defer and a manual send keeps its cooldown', () {
       fakeAsync((time) {
         final s = start(time, minimum: 30);
@@ -549,6 +638,12 @@ void main() {
           time.elapse(const Duration(seconds: 24));
           expect(s.queue.drops, ['no reply', 'filtered'].contains(outcome) ? 1 : 0);
           expect(s.queue.discWrites, outcome == 'partial' ? 1 : 0);
+          if (ServerConfig.isAlpha) {
+            final totals = s.ping.stats.discovery;
+            expect(totals.sent, ['write failure','deferred'].contains(outcome) ? 0 : 1);
+            expect(totals.completed, s.queue.discWrites + s.queue.drops);
+            expect(totals.answered, outcome == 'partial' ? 1 : 0);
+          }
           expect(s.ping.pendingDiscovery, isNull);
           expect(aborted, outcome == 'write failure' ||
               (ServerConfig.isAlpha && outcome == 'cancelled') ? 1 : 0);

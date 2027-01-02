@@ -453,12 +453,14 @@ void main() {
         onExpanded: (_) {}));
     await tester.pumpWidget(panel());
     expect(find.text('Direct contact'), findsOneWidget);
-    expect(find.text('Mesh connection unconfirmed'), findsOneWidget);
+    expect(find.text('Recorded as · Flood echo'), findsOneWidget);
+    expect(find.textContaining('Onward connectivity is unconfirmed'), findsOneWidget);
     expect(find.byType(InkWell), findsNothing);
     square['dc'] = true;
     await tester.pumpWidget(panel());
     expect(find.text('Connected'), findsOneWidget);
-    expect(find.text('Flood echo · Inferred'), findsOneWidget);
+    expect(find.text('Recorded as · Flood echo'), findsOneWidget);
+    expect(find.textContaining('No observer confirmed this flood.'), findsOneWidget);
   });
 
   testWidgets(

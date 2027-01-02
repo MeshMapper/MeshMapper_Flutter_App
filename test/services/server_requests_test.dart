@@ -7,7 +7,6 @@ import 'package:http/testing.dart';
 import 'package:mesh_mapper/models/user_preferences.dart';
 import 'package:mesh_mapper/services/api_service.dart';
 import 'package:mesh_mapper/services/custom_api_service.dart';
-import 'package:mesh_mapper/services/debug_submit_service.dart';
 import 'package:mesh_mapper/services/repeater_admin/repeater_admin_api.dart';
 import 'package:mesh_mapper/services/server_config.dart';
 
@@ -42,8 +41,6 @@ Future<List<http.BaseRequest>> _sendEverything() async {
     appVersion: () => '1.0.0',
     radioConfig: () => null,
   ).mine();
-  await DebugSubmitService(client: client, retryDelayUnit: Duration.zero)
-      .createTicket(title: 't', body: 'b', platform: 'app', ticketType: 'bug');
   return requests;
 }
 
@@ -123,7 +120,7 @@ void main() {
 
   test('startup requests carry only the initial server key', () async {
     final requests = await _sendEverything();
-    expect(requests.length, greaterThanOrEqualTo(ServerConfig.isAlpha ? 9 : 10));
+    expect(requests.length, greaterThanOrEqualTo(9));
     if (ServerConfig.isAlpha) {
       expect(requests.map((r) => r.url.path), isNot(contains('/debug/submitdebug.php/create-ticket')));
     }
@@ -140,7 +137,7 @@ void main() {
     ServerConfig.useDev();
     ServerConfig.devKeyForTest = _devKey;
     final requests = await _sendEverything();
-    expect(requests.length, greaterThanOrEqualTo(ServerConfig.isAlpha ? 9 : 10));
+    expect(requests.length, greaterThanOrEqualTo(9));
     if (ServerConfig.isAlpha) {
       expect(requests.map((r) => r.url.path), isNot(contains('/debug/submitdebug.php/create-ticket')));
     }
@@ -167,8 +164,6 @@ void main() {
           'https://dev.meshmapper.net/wardrive-api.php/repeater',
           'https://yow.dev.meshmapper.net/get_repeaters.php',
           'https://yow.dev.meshmapper.net/app_coverage.php',
-          if (!ServerConfig.isAlpha)
-            'https://dev.meshmapper.net/debug/submitdebug.php/create-ticket',
         ]));
   });
 
@@ -180,28 +175,21 @@ void main() {
     });
     // Build the services before changing the selection.
     final api = ApiService(client: client);
-    final debug =
-        DebugSubmitService(client: client, retryDelayUnit: Duration.zero);
 
     ServerConfig.useDev();
     ServerConfig.devKeyForTest = _devKey;
     await api.checkZoneStatus(
         lat: 1, lon: 2, accuracyMeters: 3, appVersion: '1.0.0');
-    await debug.createTicket(
-        title: 't', body: 'b', platform: 'app', ticketType: 'bug');
     ServerConfig.useLive();
     await api.checkZoneStatus(
         lat: 1, lon: 2, accuracyMeters: 3, appVersion: '1.0.0');
-    await debug.createTicket(
-        title: 't', body: 'b', platform: 'app', ticketType: 'bug');
 
     expect(requests.map((r) => r.url.host).toList(), [
       'dev.meshmapper.net',
-      'dev.meshmapper.net',
-      if (!ServerConfig.isAlpha) ...['meshmapper.net', 'meshmapper.net'],
+      ServerConfig.isAlpha ? 'dev.meshmapper.net' : 'meshmapper.net',
     ]);
     expect(requests.map((r) => (json.decode(r.body) as Map)['key']).toList(),
-        [_devKey, _devKey, if (!ServerConfig.isAlpha) ...[_liveKey, _liveKey]]);
+        [_devKey, ServerConfig.isAlpha ? _devKey : _liveKey]);
   });
 
   test('the vector tile fetch uses the region host of the active server',

@@ -8,6 +8,7 @@ import '../services/server_config.dart';
 import '../utils/constants.dart';
 import 'settings/about_settings_page.dart';
 import 'settings/account_settings_page.dart';
+import 'settings/profile_visibility_page.dart';
 import 'settings/api_endpoints_settings_page.dart';
 import 'settings/close_app_tile.dart';
 import 'settings/data_settings_page.dart';
@@ -126,23 +127,12 @@ class SettingsScreen extends StatelessWidget {
                       : accountSubtitle,
                   builder: (_) => const AccountSettingsPage(),
                 ),
-              if (ServerConfig.isAlpha)
-                ExpansionTile(
-                  leading: const Icon(Icons.visibility_outlined),
-                  title: const Text('Profile Visibility'),
-                  subtitle: Text(appState.preferences.anonymousMode
-                      ? 'Unavailable in Alpha · Radio alias enabled'
-                      : 'Unavailable in this Alpha'),
-                  children: const [
-                    Padding(
-                      padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
-                      child: Text('This build cannot check or change who sees '
-                          'your profile and rankings. The radio setting below '
-                          'does not make your profile private.'),
-                    ),
-                    RadioNameSwitch(),
-                  ],
-                ),
+              _FolderTile(
+                icon: Icons.visibility_outlined,
+                title: 'Profile Visibility',
+                subtitle: profileSummary(appState),
+                builder: (_) => const ProfileVisibilityPage(),
+              ),
               if (!kIsWeb)
                 _FolderTile(
                   icon: Icons.verified_outlined,

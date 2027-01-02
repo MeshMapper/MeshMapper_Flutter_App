@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../utils/alpha_actions.dart';
+import 'drive_results.dart';
 import '../debug/store_capture.dart';
 import '../models/connection_state.dart';
 import '../providers/app_state_provider.dart';
@@ -156,6 +157,16 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final appState = context.watch<AppStateProvider>();
+    if (ServerConfig.isAlpha && ModalRoute.of(context)?.isCurrent == true) {
+      final ended = appState.takeFinishedDrive();
+      if (ended != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+            showDriveResults(context, ended);
+          }
+        });
+      }
+    }
     final isLandscape =
         MediaQuery.of(context).orientation == Orientation.landscape;
 
@@ -265,7 +276,7 @@ class _HomeScreenState extends State<HomeScreen> {
         // DISC count
         _buildAppBarStatChip(
           PingSymbol.discovery.icon,
-          appState.pingStats.discCount,
+          ServerConfig.isAlpha ? appState.pingStats.discovery.sent : appState.pingStats.discCount,
           PingSymbol.discovery.accent(context),
           onTap:
               withTapHandlers ? () => _showInfoPopup('disc', appState) : null,
@@ -496,7 +507,7 @@ class _HomeScreenState extends State<HomeScreen> {
         return (
           'Discovery Requests',
           ServerConfig.isAlpha
-              ? 'Discovery requests that received a reply this drive.'
+              ? 'Discovery requests sent this drive.'
               : 'Discovery request packets we have sent out.',
           PingSymbol.discovery.icon,
           PingSymbol.discovery.accent(context)

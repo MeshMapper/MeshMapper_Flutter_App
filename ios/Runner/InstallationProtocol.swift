@@ -228,7 +228,7 @@ extension InstallationSite {
       && header["jwk"] as? [String:String] == jwk && claims["htm"] as? String == "POST")
     let paths = ["/wardrive-api.php/devices", "/wardrive-api.php/auth",
                  "/wardrive-api.php/wardrive", "/wardrive-api.php/repeater",
-                 "/debug/submitdebug.php/create-ticket", "/debug/submitdebug.php/request-upload",
+                 "/debug/submitdebug.php/support-ticket", "/debug/submitdebug.php/request-upload",
                  "/debug/submitdebug.php/upload/", "/debug/submitdebug.php/upload-complete"]
     let target = try claims.text("htu")
     try requireInstallation(paths.contains { audience + $0 == target })

@@ -36,7 +36,8 @@ typedef BugReportProgressCallback = void Function(BugReportProgress progress);
 /// Result of a bug report submission
 class BugReportResult {
   final bool success;
-  final String? issueUrl;
+  final bool willReply;
+  final Future<BugReportResult> Function()? retry;
   final int? issueNumber;
   final String? errorMessage;
   final int uploadedFileCount;
@@ -44,7 +45,8 @@ class BugReportResult {
 
   const BugReportResult({
     required this.success,
-    this.issueUrl,
+    this.willReply = false,
+    this.retry,
     this.issueNumber,
     this.errorMessage,
     this.uploadedFileCount = 0,
@@ -55,6 +57,21 @@ class BugReportResult {
         success: false,
         errorMessage: message,
       );
+}
+
+class _TicketLogs {
+  const _TicketLogs(
+      {required this.submission,
+      required this.ticket,
+      required this.device,
+      required this.radio,
+      required this.version,
+      required this.platform,
+      required this.revision,
+      required this.reply});
+  final String submission, device, radio, version, platform;
+  final int revision, ticket;
+  final bool reply;
 }
 
 /// Upload session info from request-upload endpoint
@@ -246,13 +263,20 @@ class DebugSubmitService {
     if (_transport != null) {
       // A signed request is refused with a typed reason and no prose.
       final status = response.statusCode;
-      if (status != 401 && status != 403 && status != 409 && status != 429) {
+      if (status != 401 &&
+          status != 403 &&
+          status != 409 &&
+          status != 429 &&
+          !(_supportSubmission != null &&
+              status >= 400 &&
+              status < 500 &&
+              !_isSessionClosed(response.body))) {
         return null;
       }
       // The server answers content it will not take (a long title, a log
       // that trips its screen) with the generic reason. Verifying again
       // cannot change that, so the driver is not told to.
-      var content = status == 409;
+      var content = status == 409 || status == 400;
       if (status == 403) {
         try {
           final reply = json.decode(response.body);
@@ -350,7 +374,18 @@ class DebugSubmitService {
     return _UploadStepResult.failed;
   }
 
-  /// Main orchestration method - submits bug report with optional file uploads
+  static String newSubmission() {
+    final random = Random.secure();
+    return List.generate(
+            16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'))
+        .join();
+  }
+
+  String? _supportSubmission;
+  bool _alreadyUploaded = false;
+
+  /// A retry captures the original server and approved files only. Account
+  /// proof and contact details are used solely for the initial signed POST.
   Future<BugReportResult> submitBugReport({
     required String title,
     required String body,
@@ -360,166 +395,179 @@ class DebugSubmitService {
     required String publicKey,
     required String appVersion,
     required String devicePlatform,
+    String? submission,
+    String? companion,
+    String? email,
+    bool accountEmail = false,
+    bool attachAccount = false,
+    int? accountId,
+    String? Function(int account)? accountProof,
     List<File>? debugFiles,
-    String? userNotes,
     BugReportProgressCallback? onProgress,
   }) =>
       _during(() async {
         if (ServerConfig.isAlpha) {
           return BugReportResult.error('Use Discord for Alpha feedback.');
         }
-        if (debugFiles != null &&
-            debugFiles.any((f) => !DebugFileLogger.ownsFile(f))) {
+        if (_transport == null) {
+          return BugReportResult.error(
+              'Use a verified mobile installation to contact Support.');
+        }
+        _refusalMessage = null;
+        final category = switch (ticketType.toLowerCase()) {
+          'bug' => 'Bug',
+          'feature' || 'enhancement' => 'Feature',
+          'question' => 'Question',
+          _ => null,
+        };
+        final related = switch (platform.toLowerCase()) {
+          'app' => 'App',
+          'map' => 'Map',
+          'mymeshmapper' => 'MyMeshMapper',
+          'other' => 'Other',
+          _ => null,
+        };
+        final os = switch (devicePlatform.toLowerCase()) {
+          'ios' => 'iOS',
+          'android' => 'Android',
+          _ => null,
+        };
+        if (category == null || related == null || os == null) {
+          return BugReportResult.error(
+              'Choose a valid category and use the mobile app.');
+        }
+        final id = submission ?? newSubmission();
+        final files = category == 'Feature'
+            ? <File>[]
+            : List<File>.of(debugFiles ?? const []);
+        if (files.any((f) => !DebugFileLogger.ownsFile(f))) {
           return BugReportResult.error('Select logs from this server.');
         }
-        final totalFiles = debugFiles?.length ?? 0;
-        final hasFiles = totalFiles > 0;
-
-        // Progress calculation:
-        // - Creating ticket: 0% -> 20%
-        // - Uploading files: 20% -> 90% (divided among files)
-        // - Finalizing: 90% -> 100%
-
-        void reportProgress(String status, double progress,
-            {int? currentFile}) {
-          onProgress?.call(BugReportProgress(
-            status: status,
-            progress: progress.clamp(0.0, 1.0),
-            currentFile: currentFile,
-            totalFiles: hasFiles ? totalFiles : null,
-          ));
+        onProgress?.call(const BugReportProgress(
+            status: 'Sending to Support…', progress: 0.05));
+        final proof = (accountEmail || attachAccount) && accountId != null
+            ? accountProof?.call(accountId)
+            : null;
+        if ((accountEmail || attachAccount) &&
+            (proof == null || proof.isEmpty)) {
+          return BugReportResult.error(
+              'Verify your account and choose the account options again.');
         }
-
-        _refusalMessage = null;
-        debugLog('[BUG REPORT] ========================================');
-        debugLog('[BUG REPORT] Starting bug report submission');
-        debugLog('[BUG REPORT] Title: $title');
-        debugLog('[BUG REPORT] Platform: $platform, Type: $ticketType');
-        debugLog('[BUG REPORT] Device ID: $deviceId');
-        debugLog('[BUG REPORT] App Version: $appVersion, OS: $devicePlatform');
-        if (hasFiles) {
-          debugLog('[BUG REPORT] Files to upload: $totalFiles');
-          for (final file in debugFiles!) {
-            final filename = file.path.split('/').last;
-            final sizeKb = (await file.length() / 1024).toStringAsFixed(1);
-            debugLog('[BUG REPORT]   - $filename ($sizeKb KB)');
-          }
+        final result = await _createTicket({
+          'submission': id,
+          'category': category,
+          'related': related,
+          'platform': os,
+          'body': body.trim(),
+          if (category != 'Question') 'title': title.trim(),
+          if (companion != null && companion.trim().isNotEmpty)
+            'companion': companion.trim(),
+          if (!accountEmail && email != null && email.trim().isNotEmpty)
+            'email': email.trim(),
+          if (proof != null) ...{
+            'account_email': accountEmail,
+            'attach_account': attachAccount,
+            'account_id': accountId,
+            'portal_token': proof,
+          },
+        });
+        final number = result['ticket_number'];
+        if (result['success'] != true || number is! int || number < 1) {
+          return BugReportResult.error(result['message'] as String? ??
+              'Support did not confirm the ticket. Try again.');
         }
-        debugLog('[BUG REPORT] ----------------------------------------');
-
-        // Step 1: Create the ticket
-        reportProgress('Creating GitHub ticket...', 0.05);
-        debugLog('[BUG REPORT] Step 1/4: Creating GitHub ticket...');
-        final ticketResult = await createTicket(
-          title: title,
-          body: body,
-          platform: platform,
-          ticketType: ticketType,
-        );
-
-        if (ticketResult == null || ticketResult['success'] != true) {
-          final error =
-              ticketResult?['message'] as String? ?? 'Failed to create ticket';
-          debugError('[BUG REPORT] FAILED: Ticket creation failed: $error');
-          debugLog('[BUG REPORT] ========================================');
-          return BugReportResult.error(error);
-        }
-
-        final issueUrl = ticketResult['issue_url'] as String?;
-        final issueNumber = ticketResult['issue_number'] as int?;
-        debugLog('[BUG REPORT] SUCCESS: Ticket created - Issue #$issueNumber');
-        debugLog('[BUG REPORT] URL: $issueUrl');
-
-        reportProgress('Ticket created: #$issueNumber', 0.20);
-
-        // Step 2-4: Upload debug files (if any)
-        int uploadedCount = 0;
-        int failedCount = 0;
-
-        if (hasFiles) {
-          debugLog('[BUG REPORT] ----------------------------------------');
-          debugLog('[BUG REPORT] Starting file uploads ($totalFiles files)...');
-
-          // Calculate progress per file (70% of progress bar divided among files)
-          final progressPerFile = 0.70 / totalFiles;
-
-          for (int i = 0; i < totalFiles; i++) {
-            final file = debugFiles![i];
-            final filename = file.path.split('/').last;
-            final fileProgress = 0.20 + (i * progressPerFile);
-
-            debugLog('[BUG REPORT] ----------------------------------------');
-            debugLog('[BUG REPORT] File ${i + 1}/$totalFiles: $filename');
-
-            reportProgress('Uploading $filename...', fileProgress,
-                currentFile: i + 1);
-
-            // Add delay before file uploads to prevent server overload
-            if (totalFiles > 1) {
-              final delayMs =
-                  i == 0 ? 500 : 1000; // 500ms before first, 1s between others
-              debugLog('[BUG REPORT] Waiting ${delayMs}ms before upload...');
-              await Future.delayed(Duration(milliseconds: delayMs));
-            }
-
-            final success = await _uploadSingleFile(
-              file: file,
-              deviceId: deviceId,
-              publicKey: publicKey,
-              appVersion: appVersion,
-              devicePlatform: devicePlatform,
-              issueNumber: issueNumber,
-            );
-
-            if (success) {
-              uploadedCount++;
-              debugLog('[BUG REPORT] File ${i + 1}/$totalFiles: SUCCESS');
-              reportProgress(
-                  'Uploaded $filename', fileProgress + progressPerFile,
-                  currentFile: i + 1);
-            } else {
-              failedCount++;
-              debugError('[BUG REPORT] File ${i + 1}/$totalFiles: FAILED');
-              reportProgress(
-                  'Failed to upload $filename', fileProgress + progressPerFile,
-                  currentFile: i + 1);
-              if (_refusalMessage != null) {
-                // The server refused this app; the other files would be refused
-                // the same way.
-                failedCount += totalFiles - i - 1;
-                debugWarn(
-                    '[BUG REPORT] Server refused the upload; skipping the '
-                    'remaining files');
-                break;
-              }
-            }
-          }
-
-          debugLog('[BUG REPORT] ----------------------------------------');
-          debugLog(
-              '[BUG REPORT] Upload summary: $uploadedCount succeeded, $failedCount failed');
-        }
-
-        reportProgress('Finalizing...', 0.95);
-
-        debugLog('[BUG REPORT] ========================================');
-        debugLog('[BUG REPORT] Bug report submission complete');
-        debugLog('[BUG REPORT] Issue: #$issueNumber');
-        debugLog(
-            '[BUG REPORT] Files: $uploadedCount uploaded, $failedCount failed');
-        debugLog('[BUG REPORT] ========================================');
-
-        reportProgress('Complete!', 1.0);
-
-        return BugReportResult(
-          success: true,
-          issueUrl: issueUrl,
-          issueNumber: issueNumber,
-          errorMessage: _refusalMessage,
-          uploadedFileCount: uploadedCount,
-          failedFileCount: failedCount,
-        );
+        final send = _TicketLogs(
+            submission: id,
+            ticket: number,
+            device: deviceId,
+            radio: publicKey,
+            version: appVersion,
+            platform: devicePlatform,
+            revision: _server.revision,
+            reply: !ServerConfig.isDev &&
+                result['has_email'] == true &&
+                result['delivery_enabled'] == true);
+        return _attachments(send, {for (final file in files) file.path: null},
+            onProgress: onProgress);
       });
+
+  Future<BugReportResult> _attachments(
+      _TicketLogs ticket, Map<String, String?> approved,
+      {int uploaded = 0,
+      int failed = 0,
+      BugReportProgressCallback? onProgress}) async {
+    final retry = <String, String>{};
+    var skipped = failed > 0;
+    var index = 0;
+    _supportSubmission = ticket.submission;
+    _refusalMessage = null;
+    try {
+      for (final entry in approved.entries) {
+        final file = File(entry.key);
+        index++;
+        if (ServerConfig.isAlpha ||
+            ticket.revision != ServerConfig.revision.value ||
+            !DebugFileLogger.ownsFile(file) ||
+            _refusalMessage != null) {
+          failed++;
+          continue;
+        }
+        String digest;
+        try {
+          digest = await computeFileHash(file);
+          if (entry.value != null && digest != entry.value) {
+            skipped = true;
+            failed++;
+            continue;
+          }
+        } on FileSystemException {
+          skipped = true;
+          failed++;
+          continue;
+        }
+        var done = false;
+        try {
+          onProgress?.call(BugReportProgress(
+              status: 'Attaching logs to MM-${ticket.ticket}…',
+              progress: 0.2 + 0.75 * (index - 1) / approved.length,
+              currentFile: index,
+              totalFiles: approved.length));
+          done = await _uploadSingleFile(
+              file: file,
+              deviceId: ticket.device,
+              publicKey: ticket.radio,
+              appVersion: ticket.version,
+              devicePlatform: ticket.platform);
+        } catch (_) {
+          // A ticket already exists. Never fall back to creating it again.
+        }
+        if (done) {
+          uploaded++;
+        } else if (_refusalMessage == null) {
+          retry[entry.key] = digest;
+        } else {
+          failed++;
+        }
+      }
+    } finally {
+      _supportSubmission = null;
+    }
+    final allowed = retry.isNotEmpty &&
+        _refusalMessage == null &&
+        ticket.revision == ServerConfig.revision.value;
+    return BugReportResult(
+        success: true,
+        issueNumber: ticket.ticket,
+        willReply: ticket.reply,
+        uploadedFileCount: uploaded,
+        failedFileCount: failed + retry.length,
+        errorMessage: _refusalMessage ??
+            (skipped ? 'Missing or changed files were skipped.' : null),
+        retry: allowed
+            ? () => _during(() =>
+                _attachments(ticket, retry, uploaded: uploaded, failed: failed))
+            : null);
+  }
 
   /// Upload a single file, splitting into chunks if it exceeds the size limit.
   ///
@@ -531,7 +579,6 @@ class DebugSubmitService {
     required String publicKey,
     required String appVersion,
     required String devicePlatform,
-    int? issueNumber,
   }) async {
     final filename = file.path.split('/').last;
     final fileSize = await file.length();
@@ -547,7 +594,6 @@ class DebugSubmitService {
         publicKey: publicKey,
         appVersion: appVersion,
         devicePlatform: devicePlatform,
-        issueNumber: issueNumber,
       );
     }
 
@@ -574,7 +620,6 @@ class DebugSubmitService {
           publicKey: publicKey,
           appVersion: appVersion,
           devicePlatform: devicePlatform,
-          issueNumber: issueNumber,
         );
 
         if (!success) {
@@ -602,7 +647,6 @@ class DebugSubmitService {
     required String publicKey,
     required String appVersion,
     required String devicePlatform,
-    int? issueNumber,
   }) async {
     final filename = file.path.split('/').last;
 
@@ -617,6 +661,7 @@ class DebugSubmitService {
 
       // Step 2: Request upload URL
       debugLog('[BUG REPORT] Step 2/4: Requesting upload URL...');
+      _alreadyUploaded = false;
       final session = await requestUpload(
         deviceId: deviceId,
         publicKey: publicKey,
@@ -626,6 +671,7 @@ class DebugSubmitService {
         platform: devicePlatform,
       );
 
+      if (_alreadyUploaded) return true;
       if (session == null) {
         debugError(
             '[BUG REPORT] FAILED: Could not get upload URL for: $filename');
@@ -648,26 +694,18 @@ class DebugSubmitService {
         return false;
       }
 
-      // Step 4: Complete the upload with GitHub issue reference
-      debugLog('[BUG REPORT] Step 4/4: Confirming upload...');
-      final userNotes =
-          issueNumber != null ? 'GitHub Issue: $issueNumber' : null;
-      if (userNotes != null) {
-        debugLog('[BUG REPORT] User notes: $userNotes');
-      }
-
+      // The signed upload request already bound this session to the ticket.
+      // Ticket attachments reject free-form notes.
       final completeSuccess = await completeUpload(
         deviceId: deviceId,
         publicKey: publicKey,
         sessionId: session.sessionId,
         uploadToken: session.uploadToken,
         success: true,
-        userNotes: userNotes,
       );
 
       if (!completeSuccess) {
-        // Without the server's confirmation the file is not hash-checked and
-        // its notes are not stored, so the upload did not succeed.
+        // The server must confirm the file hash.
         debugError('[BUG REPORT] FAILED: Server did not confirm $filename');
         return false;
       }
@@ -681,65 +719,20 @@ class DebugSubmitService {
     }
   }
 
-  /// Step 1: Create a ticket (GitHub issue)
-  Future<Map<String, dynamic>?> createTicket({
-    required String title,
-    required String body,
-    required String platform,
-    required String ticketType,
-  }) async {
-    if (ServerConfig.isAlpha) return null;
+  Future<Map<String, dynamic>> _createTicket(
+      Map<String, dynamic> fields) async {
     try {
-      final payload = <String, dynamic>{
-        'title': title,
-        'body': body,
-        'platform': platform,
-        'ticket_type': ticketType,
-      };
-
-      final url = '$_base/create-ticket';
-      debugLog('[BUG REPORT] POST $url');
-      debugLog('[BUG REPORT] Request payload:');
-      debugLog('[BUG REPORT]   title: $title');
-      debugLog('[BUG REPORT]   platform: $platform');
-      debugLog('[BUG REPORT]   ticket_type: $ticketType');
-      debugLog('[BUG REPORT]   body: ${body.length} chars');
-
-      final stopwatch = Stopwatch()..start();
-      final response = await _postJson('create-ticket', payload, _operation());
-      stopwatch.stop();
-
-      debugLog(
-          '[BUG REPORT] Response received in ${stopwatch.elapsedMilliseconds}ms');
-      debugLog('[BUG REPORT] HTTP Status: ${response.statusCode}');
-
+      final response = await _postJson('support-ticket', fields, _operation());
       final refusal = _noteRefusal(response);
-      if (refusal != null) {
-        return {'success': false, 'message': refusal};
-      }
-      if (response.statusCode != 200) {
-        debugError('[BUG REPORT] HTTP error: ${response.statusCode}');
-        debugError('[BUG REPORT] Server message: '
-            '${_serverMessage(response.body) ?? '(none)'}');
-        // The server says why in `message` (a title that is too long, too
-        // many reports); show that when it is there.
-        return {
-          'success': false,
-          'message': _serverMessage(response.body) ??
-              'Server error: ${response.statusCode}'
-        };
-      }
-
+      if (refusal != null) return {'success': false, 'message': refusal};
+      if (response.statusCode != 200) return {'success': false};
       final data = json.decode(response.body) as Map<String, dynamic>;
-      debugLog('[BUG REPORT] Response JSON:');
-      debugLog('[BUG REPORT]   success: ${data['success']}');
-      debugLog('[BUG REPORT]   issue_number: ${data['issue_number']}');
-      debugLog('[BUG REPORT]   issue_url: ${data['issue_url']}');
-      if (data['message'] != null) {
-        debugLog('[BUG REPORT]   message: ${data['message']}');
-      }
-
-      return data;
+      return {
+        'success': data['success'],
+        'ticket_number': data['ticket_number'],
+        'has_email': data['has_email'],
+        'delivery_enabled': data['delivery_enabled'],
+      };
     } on GrantFailure catch (failure) {
       debugWarn('[BUG REPORT] Ticket access check: ${failure.status.name}');
       const settings = 'Settings → Account & Access → Installation Status';
@@ -754,10 +747,9 @@ class DebugSubmitService {
         _ => 'Check your upload access in $settings before sending feedback.',
       };
       return {'success': false, 'message': message};
-    } catch (e, stackTrace) {
-      debugError('[BUG REPORT] Create ticket exception: ${_describe(e)}');
-      debugError('[BUG REPORT] Stack trace: $stackTrace');
-      return {'success': false, 'message': 'Network error: ${_describe(e)}'};
+    } catch (_) {
+      // Do not log exceptions that could carry account or contact fields.
+      return {'success': false};
     }
   }
 
@@ -780,6 +772,8 @@ class DebugSubmitService {
         'timestamp': timestamp,
         'file_size_bytes': fileSizeBytes,
         'file_hash': fileHash,
+        if (_supportSubmission != null)
+          'support_submission': _supportSubmission,
         'app_version': appVersion,
         'platform': platform,
       };
@@ -790,7 +784,7 @@ class DebugSubmitService {
       debugLog('[BUG REPORT] Request payload:');
       debugLog('[BUG REPORT]   device_id: $deviceId');
       debugLog(
-          '[BUG REPORT]   public_key: ${publicKey.length > 20 ? '${publicKey.substring(0, 20)}...' : publicKey}');
+          '[BUG REPORT]   public_key: ${publicKey.length > 8 ? '${publicKey.substring(0, 8)}...' : publicKey}');
       debugLog(
           '[BUG REPORT]   file_size_bytes: $fileSizeBytes ($fileSizeKb KB)');
       debugLog('[BUG REPORT]   file_hash: ${fileHash.substring(0, 16)}...');
@@ -836,6 +830,12 @@ class DebugSubmitService {
           '[BUG REPORT]   upload_url: ${data['upload_url'] != null ? '(present)' : '(missing)'}');
       debugLog('[BUG REPORT]   expires_at: ${data['expires_at']}');
 
+      if (_supportSubmission != null &&
+          data['success'] == true &&
+          data['already_uploaded'] == true) {
+        _alreadyUploaded = true;
+        return null;
+      }
       if (data['upload_url'] == null || data['session_id'] == null) {
         debugError('[BUG REPORT] Missing required fields in response');
         // Field names only: the answer can hold the session's upload token.
@@ -1286,9 +1286,7 @@ class DebugSubmitService {
 
   /// Compute SHA-256 hash of a file
   Future<String> computeFileHash(File file) async {
-    final bytes = await file.readAsBytes();
-    final digest = sha256.convert(bytes);
-    return digest.toString();
+    return (await sha256.bind(file.openRead()).first).toString();
   }
 
   /// Get the current device platform string

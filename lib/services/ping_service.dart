@@ -4,6 +4,9 @@ import 'dart:typed_data';
 import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:geolocator/geolocator.dart';
+import 'package:uuid/uuid.dart';
+
+import '../models/drive_activity.dart';
 
 import '../utils/reporting_watts.dart';
 import '../models/connection_state.dart';
@@ -152,6 +155,7 @@ class PingService {
   UnifiedRxHandler? unifiedRxHandler;
 
   PingStats _stats = const PingStats();
+  final Set<String> _driveResponders;
   DateTime? _lastTxTime;
   Timer? _rxWindowTimer;
 
@@ -493,6 +497,8 @@ class PingService {
 
   PingService({
     required this.radioPermit,
+    Set<String>? driveResponders,
+    PingStats? continuingDrive,
     this.wardrivingClock = elapsedMilliseconds,
     required GpsService gpsService,
     required MeshCoreConnection connection,
@@ -510,7 +516,8 @@ class PingService {
     this.disableRssiFilter = false,
     int hopBytes = 1,
     int traceHopBytes = 1,
-  })  : _gpsService = gpsService,
+  })  : _driveResponders = driveResponders ?? <String>{},
+        _gpsService = gpsService,
         _connection = connection,
         _apiQueue = apiQueue,
         _wakelockService = wakelockService,
@@ -522,7 +529,9 @@ class PingService {
         _txTracker = txTracker,
         _audioService = audioService,
         _hopBytes = hopBytes,
-        _traceHopBytes = traceHopBytes;
+        _traceHopBytes = traceHopBytes {
+    if (continuingDrive != null) _stats = continuingDrive;
+  }
 
   /// Get current ping statistics
   PingStats get stats => _stats;
@@ -1206,6 +1215,7 @@ class PingService {
               debugLog('[PING] TX ping deferred, banked for a clear square');
               final held = _gpsService.lastPosition;
               if (held != null) {
+                _recordSkip();
                 onPingDeferred?.call(
                     held.latitude, held.longitude, BankedPingType.tx);
               }
@@ -1410,6 +1420,7 @@ class PingService {
         _audioService?.playTransmitSound();
       }
 
+      var confirmed = false;
       int? submittedAt;
       final guarded = permit
           .requiring(() =>
@@ -1437,6 +1448,7 @@ class PingService {
       try {
         await dispatch.wait(guarded
             .dispatch(() => _connection.sendPing(packet, hopBytes: width)));
+        confirmed = true;
       } on TransmissionPaused {
         rethrow;
       } catch (_) {
@@ -1495,7 +1507,8 @@ class PingService {
       // The 15-second batch timer in ApiQueueService handles regular uploads
 
       // Update stats
-      _stats = _stats.copyWith(txCount: _stats.txCount + 1);
+      _stats = _stats.copyWith(txCount: _stats.txCount + 1,
+          scopedSends: _stats.scopedSends + (ServerConfig.isAlpha && confirmed && attempt != null ? 1 : 0));
       onStatsUpdated?.call(_stats);
 
       debugLog('[PING] Ping sent successfully');
@@ -1902,6 +1915,11 @@ class PingService {
     _bankedPing = null;
     _transmitAbortedByDeadline = false;
 
+    if (ServerConfig.isAlpha && !restore) {
+      _driveResponders.clear();
+      _stats = _stats.copyWith(discovery: const DiscoveryTotals(), scopedSends: 0, skipped: 0);
+      onStatsUpdated?.call(_stats);
+    }
     _autoPingEnabled = true;
     _passiveModeEnabled = passiveMode;
     _hybridModeEnabled = hybridMode;
@@ -2212,8 +2230,15 @@ class PingService {
     onStatsUpdated?.call(_stats);
   }
 
+  void _recordSkip() {
+    if (!ServerConfig.isAlpha) return;
+    _stats = _stats.copyWith(skipped: _stats.skipped + 1);
+    onStatsUpdated?.call(_stats);
+  }
+
   /// Reset statistics
   void resetStats() {
+    _driveResponders.clear();
     _stats = const PingStats();
     onStatsUpdated?.call(_stats);
   }
@@ -2499,6 +2524,7 @@ class PingService {
         _pingInProgress = false;
         // Names what is actually held, so a square first entered on this leg
         // while a TX is held reports the TX.
+        _recordSkip();
         onPingDeferred?.call(position.latitude, position.longitude,
             _bankedPing ?? BankedPingType.discovery);
         _scheduleNextDiscovery();
@@ -2613,6 +2639,11 @@ class PingService {
         if (attempt != null) _schedule.sent(attempt);
         if (_disposed || epoch != _sendEpoch) return;
 
+        if (ServerConfig.isAlpha) {
+          _stats = _stats.copyWith(discovery: _stats.discovery.transmitted());
+          onStatsUpdated?.call(_stats);
+        }
+
         // Start tracking with the tag, timing own replies from the send
         _discTracker?.startTracking(
           tag: sent.tag,
@@ -2721,6 +2752,19 @@ class PingService {
         : (_lastDiscPing?.discoveredNodes.isNotEmpty ?? false);
     // The sweep's DISC writes. Nothing waits on them unless a scope runner
     // starts, which must not ask before they are safely queued.
+    final completedAt = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final requestId =
+        ServerConfig.isAlpha ? const Uuid().v4().replaceAll('-', '') : null;
+    if (requestId != null) {
+      // DiscTracker times only replies to our own tag. Other replies
+      // remain coverage observations even if none answered this sweep.
+      final keys = nodes
+          .where((n) => n.nodeTypeName == 'REPEATER' && n.discoveryReplyAfter != null)
+          .map((n) => n.pubkeyFull);
+      _stats = _stats.copyWith(
+          discovery: _stats.discovery.finish(keys, _driveResponders));
+      if (!discoverySuccess) onStatsUpdated?.call(_stats);
+    }
     final discWrites = <Future<void>>[];
     final fixAltitude = _gpsService.fixAltitudeOf(position);
 
@@ -2730,6 +2774,9 @@ class PingService {
       // Queue API payloads for each discovered node (uses nodes for pubkeyFull)
       for (final node in nodes) {
         discWrites.add(_apiQueue.enqueueDisc(
+          discoveryRequestId: requestId,
+          discoveryMatched:
+              requestId == null ? null : node.discoveryReplyAfter != null,
           latitude: position.latitude,
           longitude: position.longitude,
           repeaterId: node.repeaterId,
@@ -2738,7 +2785,7 @@ class PingService {
           localRssi: node.localRssi,
           remoteSnr: node.remoteSnr,
           pubkeyFull: node.pubkeyFull,
-          timestamp: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          timestamp: completedAt,
           externalAntenna: getExternalAntenna?.call() ?? false,
           noiseFloor: _pendingTxNoiseFloor,
           power: getPowerLevel?.call(),
@@ -2757,9 +2804,10 @@ class PingService {
       // Queue failed discovery to API if disc drop is enabled
       if (getDiscDropEnabled?.call() == true) {
         _apiQueue.enqueueDiscDrop(
+          discoveryRequestId: requestId,
           latitude: position.latitude,
           longitude: position.longitude,
-          timestamp: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          timestamp: completedAt,
           externalAntenna: getExternalAntenna?.call() ?? false,
           noiseFloor: _pendingTxNoiseFloor,
           power: getPowerLevel?.call(),

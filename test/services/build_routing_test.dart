@@ -139,10 +139,6 @@ void main() {
           isFalse);
     }
     expect(calls, isEmpty);
-    final ticket = await service.createTicket(
-        title: 'test', body: 'test', platform: 'test', ticketType: 'test');
-    if (alpha) {
-      expect(ticket, isNull);
       final report = await service.submitBugReport(
           title: 'test',
           body: 'test',
@@ -155,10 +151,6 @@ void main() {
           debugFiles: [local]);
       expect(report.success, isFalse);
       expect(calls, isEmpty);
-    } else {
-      expect(ticket, isNotNull);
-      expect(calls.single.path, endsWith('/create-ticket'));
-    }
     calls.clear();
     expect(await upload(local), isTrue);
     expect(calls.map((url) => url.origin), everyElement(own.audience));

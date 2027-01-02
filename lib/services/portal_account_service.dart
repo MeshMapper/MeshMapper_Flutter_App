@@ -14,6 +14,7 @@ import 'app_auth/models.dart';
 import 'app_auth/enrollment_client.dart';
 import 'portal_token_store.dart';
 import 'server_config.dart';
+import 'profile_visibility.dart';
 
 /// The MyMeshMapper portal wire contract.
 ///
@@ -444,6 +445,10 @@ class PortalAccountService {
       launchUrl(uri, mode: LaunchMode.externalApplication);
 
   bool get isSignedIn => _token != null;
+
+  /// Only called for explicit account choices on a signed support submission.
+  String? supportProof(int account) =>
+      !ServerConfig.isAlpha && uploadAccount?.id == account ? _token : null;
   PortalAccount? get account => _account;
   List<LinkedPubkey> get linkedPubkeys => List.unmodifiable(_linkedPubkeys);
 
@@ -1044,6 +1049,79 @@ class PortalAccountService {
         : backoff;
   }
 
+  /// A bearer identifies only an account. A guest signs a short-lived
+  /// challenge bound to this full radio key and this exact intent.
+  Future<OwnerProfile?> visibility({
+    required ProfileTarget target,
+    required VisibilityIntent intent,
+    required Future<String?> Function(String nonce) sign,
+    required bool Function() current,
+  }) async {
+    final radio = visibilityKey(target.radio);
+    final account = target.account;
+    final authenticated = account != null;
+    if ((target.radio != null && radio == null) ||
+        (radio == null &&
+            (!authenticated || intent == VisibilityIntent.migrate)) ||
+        (authenticated && account != uploadAccount?.id) ||
+        !current()) {
+      return null;
+    }
+    final fields = {'intent': intent.wire, if (radio != null) 'pubkey': radio};
+    if (!authenticated) {
+      final challenge = await _post(
+        'visibility_nonce',
+        fields,
+        authenticated: false,
+      );
+      final nonce = challenge.json['nonce'];
+      if (!current() ||
+          challenge.status != 200 ||
+          nonce is! String ||
+          !RegExp(r'^[0-9a-f]{64}$').hasMatch(nonce)) {
+        return null;
+      }
+      final signature = await sign(nonce);
+      if (!current() ||
+          signature == null ||
+          !RegExp(r'^[0-9a-fA-F]{128}$').hasMatch(signature)) {
+        return null;
+      }
+      fields.addAll({'nonce': nonce, 'signature': signature});
+    }
+    final result = await _post(
+      'visibility',
+      fields,
+      authenticated: authenticated,
+    );
+    if (!current()) return null;
+    if (authenticated && _isTokenInvalid(result)) {
+      await _forceSignOut('token_invalid');
+      return null;
+    }
+    final data = result.json;
+    if (!result.ok ||
+        data['scope'] != (authenticated ? 'account' : 'radio') ||
+        data['account_id'] != account ||
+        (radio != null &&
+            (data['pubkey'] is! String ||
+                visibilityKey(data['pubkey']) != radio))) {
+      return null;
+    }
+    final value = data['visibility'];
+    if ((value != 'private' && value != 'public') ||
+        (intent == VisibilityIntent.hide && value != 'private') ||
+        (intent == VisibilityIntent.publish && value != 'public')) {
+      return null;
+    }
+    return OwnerProfile(
+      target,
+      value == 'private',
+      PortalOverview.fromJson(data['overview']),
+      OwnerRanking.parseAll(data['rankings']),
+    );
+  }
+
   /// Ask the portal for a fresh 32-byte challenge bound to [pubkeyHex].
   /// Returns the 64-hex nonce, or null on any failure (never throws).
   Future<String?> requestNonce(String pubkeyHex) async {
@@ -1443,5 +1521,39 @@ class PortalAccountService {
     _linkSub?.cancel();
     _linkSub = null;
     _client.close();
+  }
+}
+
+/// Memory only. This response is never part of the portal account cache.
+class OwnerProfile {
+  const OwnerProfile(this.target, this.hidden, this.overview, this.rankings);
+  final ProfileTarget target;
+  final bool hidden;
+  final PortalOverview? overview;
+  final List<OwnerRanking>? rankings;
+}
+
+class OwnerRanking {
+  const OwnerRanking(this.board, this.period, this.points, this.rank, this.asOf);
+  final String board;
+  final String period;
+  final num points;
+  final int? rank;
+  final int asOf;
+
+  static List<OwnerRanking>? parseAll(Object? data) {
+    if (data is! List) return null;
+    final rows = <OwnerRanking>[];
+    for (final item in data) {
+      if (item case {'board': final String board,'period': final String period,
+          'points': final num points,'eligible':final bool eligible, 'rank':final rank,
+          'as_of':final int asOf}) {
+        if (eligible && (rank is! int || rank <= 0)) return null;
+        rows.add(OwnerRanking(board, period, points, eligible ? rank as int : null, asOf));
+      } else {
+        return null;
+      }
+    }
+    return rows;
   }
 }

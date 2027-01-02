@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../../models/connection_state.dart';
 import '../../models/flood_scope.dart';
 import '../../services/server_config.dart';
 import '../../models/user_preferences.dart';
@@ -258,12 +257,11 @@ class WardrivingSettingsPage extends StatelessWidget {
           // Privacy
           if (legacy)
           SettingsSectionCard(title: 'Privacy', children: [
-            const RadioNameSwitch(),
             SwitchListTile(
               secondary: const Icon(Icons.my_location),
               title: const Text('Broadcast My Coordinates'),
               subtitle: Text(prefs.broadcastCoords
-                  ? 'Anyone with a compatible decoder and the public group key can read your location, even in Anonymous Mode. Text chat apps won’t show it.'
+                  ? 'Anyone with a compatible decoder and the public group key can read your location. Text chat apps won’t show it.'
                   : 'Only the coverage upload includes GPS. Turn on to share your location with anyone who has a compatible decoder and the public group key.'),
               value: prefs.broadcastCoords,
               onChanged: (value) => appState.setBroadcastCoords(value),
@@ -1837,114 +1835,4 @@ void openWardrivingSettings(BuildContext context, {bool advanced = false}) {
       builder: (_) => ServerConfig.isAlpha && advanced
           ? const WardrivingSettingsPage._(_Page.advanced)
           : const WardrivingSettingsPage()));
-}
-
-
-/// The legacy companion setting cannot determine profile visibility.
-class RadioNameSwitch extends StatelessWidget {
-  const RadioNameSwitch({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    final appState = context.watch<AppStateProvider>();
-    final prefs = appState.preferences;
-    final isAutoMode = appState.autoPingEnabled;
-    return SwitchListTile(
-      secondary: const Icon(Icons.visibility_off),
-      title: const Text(ServerConfig.isAlpha
-          ? 'Use “Anonymous” on the radio'
-          : 'Anonymous Mode'),
-      subtitle: ServerConfig.isAlpha
-          ? const Text(
-              'Asks the radio to change its advertised name. Check your radio to confirm.')
-          : Text(prefs.anonymousMode
-              ? 'Device broadcasts as "Anonymous"'
-              : 'Device uses its real name'),
-      value: prefs.anonymousMode,
-      onChanged: isAutoMode
-          ? null
-          : (value) {
-              if (value) {
-                _showEnableAnonymousConfirmation(context, appState);
-              } else {
-                if (appState.connectionStatus == ConnectionStatus.connected) {
-                  _showDisableAnonymousConfirmation(context, appState);
-                } else {
-                  appState.setAnonymousMode(false);
-                }
-              }
-            },
-    );
-  }
-
-  void _showEnableAnonymousConfirmation(
-      BuildContext context, AppStateProvider appState) {
-    final isConnected = appState.connectionStatus == ConnectionStatus.connected;
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text(ServerConfig.isAlpha
-            ? 'Use “Anonymous” on the radio?'
-            : 'Enable Anonymous Mode?'),
-        content: Text(
-          ServerConfig.isAlpha
-              ? 'This changes your session name and radio advertisements to “Anonymous”. It does not make your profile private. MeshMapper still receives the radio key and location. '
-                  '${isConnected ? 'Your radio will disconnect and reconnect. ' : ''}'
-                  'Use Disconnect to restore its name. An unexpected disconnect can leave the radio named “Anonymous”.'
-              : 'Your session and radio advertisements will use "Anonymous". '
-                  'Other mesh users will not see your companion name, and you will '
-                  'not appear on the public leaderboard.\n\n'
-                  'Your public key is still sent to authenticate your session, and '
-                  'your sessions and pings are still recorded against it. Anonymous '
-                  'Mode does not hide radio paths or a location you choose to broadcast. Mapping pings never include a name.\n\n'
-                  '${isConnected ? 'Your device will disconnect and reconnect automatically.\n\n' : ''}'
-                  'If the app crashes or BLE disconnects unexpectedly, your device '
-                  'may remain named "Anonymous" until you reconnect and properly disconnect. '
-                  'Always use the Disconnect button to restore your device name.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () {
-              Navigator.pop(context);
-              appState.setAnonymousMode(true);
-            },
-            style: TextButton.styleFrom(foregroundColor: Colors.orange),
-            child: const Text('Enable'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _showDisableAnonymousConfirmation(
-      BuildContext context, AppStateProvider appState) {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text(ServerConfig.isAlpha
-            ? 'Restore the radio name?'
-            : 'Disable Anonymous Mode?'),
-        content: const Text(
-          'This will disconnect and reconnect your device to restore your companion name. Continue?',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () {
-              Navigator.pop(context);
-              appState.setAnonymousMode(false);
-            },
-            child: const Text('Continue'),
-          ),
-        ],
-      ),
-    );
-  }
 }

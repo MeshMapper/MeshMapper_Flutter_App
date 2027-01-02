@@ -308,7 +308,7 @@ void main() {
       await tester.pumpWidget(host());
       await goToPage(tester, 3);
       expect(find.textContaining('leaves GPS coordinates out'), findsOneWidget);
-      expect(find.textContaining('Profile Visibility is unavailable'), findsOneWidget);
+      expect(find.textContaining('Choose Public or Private'), findsOneWidget);
       expect(find.text('Broadcast My Coordinates'), findsNothing);
       await goToPage(tester, 7);
       for (final label in ['Start Wardriving', 'Discovery', 'Include Scoped Floods',
@@ -782,7 +782,7 @@ void main() {
 
     await goToPage(tester, 3);
     expect(
-      find.textContaining(alpha ? 'It does not make your profile private' : 'It does not make the device anonymous'),
+      find.textContaining('Choose Public or Private'),
       findsOneWidget,
     );
   });
@@ -822,7 +822,7 @@ void main() {
     await openDetails(tester, 'Including debug logs');
     expect(
       find.textContaining(
-        'Settings > About & Support > Submit Feedback',
+        'Settings > About & Support > Contact Support',
       ),
       alpha ? findsNothing : findsOneWidget,
     );
