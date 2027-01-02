@@ -2984,6 +2984,10 @@ class ApiService {
     required int days,
   }) async {
     const z = 13;
+    final graph = overlayGraph;
+    final excludeSightings = ServerConfig.dynamicCoverage &&
+        graph != null && graph.supportsSightings &&
+        graph.host.toLowerCase() == zone.toLowerCase();
     final filter = _radioFilterParams();
     final url = Uri.https(ServerConfig.regionHost(zone), '/vector_tile.php', {
       'z': '$z',
@@ -2993,11 +2997,14 @@ class ApiService {
       'cf': '$kCoverageTileFormat',
       'f_days': '$days',
       'f_types': 'green,cyan',
+      // Match the map's exclusion of sightings without a site. The filter
+      // still selects recorded results, so an inferred echo cannot skip a ping.
+      if (excludeSightings) 'dc': '1',
       ...filter,
     });
     final sw = Stopwatch()..start();
     debugLog(
-        '[COVERAGE] GET /vector_tile.php?z=$z&x=$x&y=$y&gsize=$gsize&cf=$kCoverageTileFormat&f_days=$days&f_types=green,cyan${_radioFilterSuffix()} (zone ${zone.toLowerCase()})');
+        '[COVERAGE] GET /vector_tile.php?z=$z&x=$x&y=$y&gsize=$gsize&cf=$kCoverageTileFormat&f_days=$days&f_types=green,cyan${excludeSightings ? '&dc=1' : ''}${_radioFilterSuffix()} (zone ${zone.toLowerCase()})');
     try {
       final response = await _send(
         'GET /vector_tile.php?z=$z&x=$x&y=$y (recent coverage)',

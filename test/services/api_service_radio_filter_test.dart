@@ -51,6 +51,22 @@ void main() {
     client.dispose();
   });
 
+  test('Auto Skip excludes unlocated sightings only on a supporting host', () async {
+    final client = api(answer: filter);
+    client.overlayGraph = (host: 'YOW', revision: 'r3', asOf: null,
+        previous: false, supportsSightings: true);
+    for (final zone in ['yow', 'yyz']) {
+      await client.fetchRecentCoverageTile(
+          zone: zone, x: 1, y: 2, gsize: 100, days: 7);
+      final q = seen!.url.queryParameters;
+      expect(q['dc'], ServerConfig.dynamicCoverage && zone == 'yow' ? '1' : null);
+      expect(q, isNot(contains('dcr')));
+      expect(q['f_types'], 'green,cyan');
+      expect(q['f_days'], '7');
+    }
+    client.dispose();
+  });
+
   group('overlay fresh refetch', () {
     test('recent overlay refresh includes every status within the window',
         () async {
