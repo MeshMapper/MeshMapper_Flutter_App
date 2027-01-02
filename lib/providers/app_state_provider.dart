@@ -7602,12 +7602,19 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       _checkAirborne();
     };
 
+    // A mapper can clear the visible log during the listening window.
+    // Keep the original request until it completes or is cancelled.
+    DiscLogEntry? recordingDiscovery;
     _pingService!.onDiscPing = (entry) {
+      recordingDiscovery = entry;
       _markLiveActivityOperation(SessionOperation.discovering);
       _addDiscLogEntry(entry);
     };
 
-    _pingService!.onDiscPingAborted = _removeDiscLogEntry;
+    _pingService!.onDiscPingAborted = (entry) {
+      if (identical(entry, recordingDiscovery)) recordingDiscovery = null;
+      _removeDiscLogEntry(entry);
+    };
 
     _pingService!.onDiscNodeDiscovered = (discPing, nodeEntry, isNew) {
       _recentCoverage.markCovered(
@@ -7679,6 +7686,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
 
       recordPingEvent(
         eventType,
+        observedAt: _txLogEntries.isEmpty ? null : _txLogEntries.last.timestamp,
         latitude: lat,
         longitude: lon,
         repeaters: allRepeaters,
@@ -7690,44 +7698,23 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       if (ServerConfig.isAlpha && !success) _notifyMapNow();
       _liveActivityOperation = null;
       _commitLiveActivityCycleStart();
-      double? lat;
-      double? lon;
-      List<MarkerRepeaterInfo>? repeaters;
-
-      if (_discLogEntries.isNotEmpty) {
-        final lastDisc = _discLogEntries.first;
-        lat = lastDisc.latitude;
-        lon = lastDisc.longitude;
-        if (lastDisc.discoveredNodes.isNotEmpty) {
-          repeaters = lastDisc.discoveredNodes
-              .map((n) => MarkerRepeaterInfo(
-                    repeaterId: n.repeaterId,
-                    snr: n.localSnr,
-                    rssi: n.localRssi,
-                    pubkeyHex: n.pubkeyHex,
-                  ))
-              .toList();
-        }
-      }
-
-      PingEventType eventType;
-      if (success) {
-        eventType = PingEventType.discSuccess;
-      } else if (discDropEnabled) {
-        eventType = PingEventType.txFail;
-      } else {
-        eventType = PingEventType.discFail;
-      }
-
+      final request = recordingDiscovery;
+      recordingDiscovery = null;
+      final nodes = request?.discoveredNodes;
       recordPingEvent(
-        eventType,
-        latitude: lat,
-        longitude: lon,
-        repeaters: repeaters,
+        discoveryHistoryType(success: success, reportDrop: discDropEnabled),
+        observedAt: request?.timestamp,
+        latitude: request?.latitude,
+        longitude: request?.longitude,
+        repeaters: nodes == null || nodes.isEmpty
+            ? null
+            : nodes.map(MarkerRepeaterInfo.fromDiscovery).toList(),
       );
     };
 
+    TraceLogEntry? recordingTrace;
     _pingService!.onTracePing = (entry) {
+      recordingTrace = entry;
       _markLiveActivityOperation(SessionOperation.tracing);
       _addTraceLogEntry(entry);
     };
@@ -7739,8 +7726,9 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       double? lon;
       List<MarkerRepeaterInfo>? repeaters;
 
-      if (_traceLogEntries.isNotEmpty) {
-        final lastTrace = _traceLogEntries.first;
+      final lastTrace = recordingTrace;
+      recordingTrace = null;
+      if (lastTrace != null) {
         lat = lastTrace.latitude;
         lon = lastTrace.longitude;
         if (result != null && result.success) {
@@ -7749,19 +7737,23 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
               repeaterId: result.targetRepeaterId,
               snr: result.localSnr,
               rssi: result.localRssi,
+              remoteSnr: result.remoteSnr,
             )
           ];
-          _traceLogEntries[0] = TraceLogEntry(
-            timestamp: lastTrace.timestamp,
-            latitude: lastTrace.latitude,
-            longitude: lastTrace.longitude,
-            targetRepeaterId: lastTrace.targetRepeaterId,
-            noiseFloor: lastTrace.noiseFloor,
-            localSnr: result.localSnr,
-            remoteSnr: result.remoteSnr,
-            localRssi: result.localRssi,
-            success: true,
-          );
+          if (_traceLogEntries.isNotEmpty &&
+              identical(_traceLogEntries.first, lastTrace)) {
+            _traceLogEntries[0] = TraceLogEntry(
+              timestamp: lastTrace.timestamp,
+              latitude: lastTrace.latitude,
+              longitude: lastTrace.longitude,
+              targetRepeaterId: lastTrace.targetRepeaterId,
+              noiseFloor: lastTrace.noiseFloor,
+              localSnr: result.localSnr,
+              remoteSnr: result.remoteSnr,
+              localRssi: result.localRssi,
+              success: true,
+            );
+          }
           _siriObservationRevision++;
           // The Top Heard box learns the target here, at the window's close.
           // The entry handed to _addTraceLogEntry at send time is not yet a
@@ -7775,6 +7767,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         result != null && result.success
             ? PingEventType.traceSuccess
             : PingEventType.traceFail,
+        observedAt: lastTrace?.timestamp,
+        traceTarget: lastTrace?.targetRepeaterId,
         latitude: lat,
         longitude: lon,
         repeaters: repeaters,
@@ -17623,6 +17617,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// Record a ping event to the current session
   void recordPingEvent(
     PingEventType type, {
+    DateTime? observedAt,
+    String? traceTarget,
     double? latitude,
     double? longitude,
     List<MarkerRepeaterInfo>? repeaters,
@@ -17643,7 +17639,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
           ? _startingDeferredHistory
           : _currentNoiseFloorSession!.markers;
       markers.add(PingEventMarker(
-        timestamp: DateTime.now(),
+        timestamp: observedAt ?? DateTime.now(),
+        traceTarget: traceTarget,
         type: type,
         noiseFloor: _currentNoiseFloor!,
         latitude: latitude,

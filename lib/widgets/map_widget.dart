@@ -10052,16 +10052,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
           latitude: lat,
           longitude: lon,
           noiseFloor: marker.noiseFloor,
-          discoveredNodes: repeaters
-              .map((r) => DiscoveredNodeEntry(
-                    repeaterId: r.repeaterId,
-                    nodeType: 'REPEATER',
-                    localSnr: r.snr,
-                    localRssi: r.rssi,
-                    remoteSnr: 0,
-                    pubkeyHex: r.pubkeyHex,
-                  ))
-              .toList(),
+          discoveredNodes: repeaters.map((r) => r.asDiscovery).toList(),
         ));
       case PingEventType.traceSuccess:
       case PingEventType.traceFail:
@@ -10070,9 +10061,10 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
           timestamp: marker.timestamp,
           latitude: lat,
           longitude: lon,
-          targetRepeaterId: r?.repeaterId ?? '',
+          targetRepeaterId: marker.traceTarget ?? r?.repeaterId ?? '',
           noiseFloor: marker.noiseFloor,
           localSnr: r?.snr,
+          remoteSnr: r?.remoteSnr,
           localRssi: r?.rssi,
           success: marker.type == PingEventType.traceSuccess,
         ));
@@ -11153,10 +11145,6 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                   // discovered node has no GPS on file, so the RX/RSSI/TX
                   // columns stay aligned row-to-row.
                   Builder(builder: (context) {
-                    // History stores the local signal only. The adapter's zero
-                    // for remote SNR is not an observation.
-                    final missingRemoteSnr = ServerConfig.isAlpha &&
-                        context.read<AppStateProvider>().viewingHistorySession;
                     final anyLacksLocation = entry.discoveredNodes
                         .any((n) => _hexIdLacksLocation(n.repeaterId));
                     final nodeExtra = 20.0 + (anyLacksLocation ? 18.0 : 0.0);
@@ -11312,7 +11300,7 @@ class _MapWidgetState extends State<MapWidget> with WidgetsBindingObserver {
                                     Expanded(
                                       child: Center(
                                         child: _buildStatChip(
-                                          value: missingRemoteSnr
+                                          value: !node.hasRemoteSnr
                                               ? '-'
                                               : node.remoteSnr.toStringAsFixed(1),
                                           color: txSnrColor,

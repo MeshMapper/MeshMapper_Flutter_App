@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:hive/hive.dart';
 import '../utils/ping_colors.dart';
+import '../services/server_config.dart';
+import 'log_entry.dart';
 import 'scope_marker.dart';
 import 'drive_activity.dart';
 import '../utils/drive_coverage.dart';
@@ -53,6 +55,18 @@ enum PingEventType {
   deferred, // Hollow yellow: Smart Pinging held a ping on recent coverage
 }
 
+/// Reporting a DROP affects the upload. A missed Discovery is still a
+/// Discovery in History, even when scoped floods are disabled.
+PingEventType discoveryHistoryType({
+  required bool success,
+  required bool reportDrop,
+}) {
+  if (success) return PingEventType.discSuccess;
+  return !ServerConfig.isAlpha && reportDrop
+      ? PingEventType.txFail
+      : PingEventType.discFail;
+}
+
 /// Repeater info for graph markers
 @HiveType(typeId: 14)
 class MarkerRepeaterInfo extends HiveObject {
@@ -74,13 +88,42 @@ class MarkerRepeaterInfo extends HiveObject {
   @HiveField(4)
   final List<String>? pathHops;
 
+  // Absent in older History records. Zero is a real SNR reading.
+  @HiveField(5)
+  final double? remoteSnr;
+
+  @HiveField(6)
+  final String? nodeType;
+
   MarkerRepeaterInfo({
     required this.repeaterId,
     required this.snr,
     required this.rssi,
     this.pubkeyHex,
     this.pathHops,
+    this.remoteSnr,
+    this.nodeType,
   });
+
+  factory MarkerRepeaterInfo.fromDiscovery(DiscoveredNodeEntry node) =>
+      MarkerRepeaterInfo(
+        repeaterId: node.repeaterId,
+        snr: node.localSnr,
+        rssi: node.localRssi,
+        pubkeyHex: node.pubkeyHex,
+        remoteSnr: node.hasRemoteSnr ? node.remoteSnr : null,
+        nodeType: node.nodeType,
+      );
+
+  DiscoveredNodeEntry get asDiscovery => DiscoveredNodeEntry(
+        repeaterId: repeaterId,
+        nodeType: nodeType ?? '',
+        localSnr: snr,
+        localRssi: rssi,
+        remoteSnr: remoteSnr ?? 0,
+        hasRemoteSnr: remoteSnr != null,
+        pubkeyHex: pubkeyHex,
+      );
 }
 
 /// A ping event marker with timestamp, type, and noise floor at time of event
@@ -104,6 +147,10 @@ class PingEventMarker extends HiveObject {
   @HiveField(5)
   final List<MarkerRepeaterInfo>? repeaters;
 
+  // A target is known even when no repeater replied.
+  @HiveField(6)
+  final String? traceTarget;
+
   PingEventMarker({
     required this.timestamp,
     required this.type,
@@ -111,6 +158,7 @@ class PingEventMarker extends HiveObject {
     this.latitude,
     this.longitude,
     this.repeaters,
+    this.traceTarget,
   });
 
   /// Get the color for this event type

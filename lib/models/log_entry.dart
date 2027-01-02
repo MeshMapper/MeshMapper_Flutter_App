@@ -378,7 +378,8 @@ class DiscLogEntry {
 class DiscoveredNodeEntry {
   final String
       repeaterId; // First N hex chars of pubkey based on hopBytes (e.g., "4E", "4E7A", "4E7A3B")
-  final String nodeType; // "REPEATER" or "ROOM"
+  final String nodeType; // Empty for older History records.
+  final bool hasRemoteSnr;
   final double localSnr; // SNR as seen by local device (dB)
   final int localRssi; // RSSI as seen by local device (dBm)
   final double remoteSnr; // SNR as seen by remote node (dB)
@@ -391,6 +392,7 @@ class DiscoveredNodeEntry {
     required this.localSnr,
     required this.localRssi,
     required this.remoteSnr,
+    this.hasRemoteSnr = true,
     this.pubkeyHex,
   }) : repeaterId = displayId(repeaterId, pubkeyHex);
 
@@ -400,7 +402,11 @@ class DiscoveredNodeEntry {
           : recorded;
 
   /// Get short display label: "(R)" for REPEATER, "(RM)" for ROOM
-  String get nodeTypeLabel => nodeType == 'REPEATER' ? '(R)' : '(RM)';
+  String get nodeTypeLabel => switch (nodeType) {
+        'REPEATER' => '(R)',
+        'ROOM' => '(RM)',
+        _ => '',
+      };
 
   /// Get SNR color severity based on local SNR
   SnrSeverity get severity {

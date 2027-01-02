@@ -3,6 +3,9 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
 import 'package:mesh_mapper/models/noise_floor_session.dart';
+import 'package:mesh_mapper/models/log_entry.dart';
+import 'package:mesh_mapper/services/server_config.dart';
+import 'package:mesh_mapper/utils/activity_details.dart';
 import 'package:mesh_mapper/models/scope_log_entry.dart';
 import 'package:mesh_mapper/models/scope_marker.dart';
 import 'package:mesh_mapper/services/noise_floor_session_store.dart';
@@ -36,6 +39,46 @@ void main() {
   });
 
   final t0 = DateTime(2026, 11, 8, 9);
+
+  test('Discovery misses stay Discovery in Alpha, even with DROP enabled',
+      () {
+    final missed = discoveryHistoryType(success: false, reportDrop: true);
+    expect(historyActivityLabel(missed), ServerConfig.isAlpha ? 'Discovery' : 'Flood');
+    expect(discoveryHistoryType(success: false, reportDrop: false),
+        PingEventType.discFail);
+    expect(discoveryHistoryType(success: true, reportDrop: true),
+        PingEventType.discSuccess);
+  });
+
+  test('History preserves room replies and missed Trace targets after restart',
+      () async {
+    final box = await Hive.openBox<NoiseFloorSession>(boxName);
+    final room = DiscoveredNodeEntry(
+        repeaterId: 'AB', nodeType: 'ROOM', localSnr: -2, localRssi: -95,
+        remoteSnr: 0, pubkeyHex: 'AB' * 32);
+    final drive = NoiseFloorSession(
+        id: 'fixture', mode: 'passive', startTime: t0, endTime: t0,
+        markers: [
+          PingEventMarker(timestamp: t0, noiseFloor: -112, latitude: 45,
+              longitude: -75, type: PingEventType.discSuccess,
+              repeaters: [MarkerRepeaterInfo.fromDiscovery(room),
+                MarkerRepeaterInfo(repeaterId: 'CC', snr: 8, rssi: -80)]),
+          PingEventMarker(timestamp: t0, noiseFloor: -112, latitude: 45,
+              longitude: -75, type: PingEventType.traceFail, traceTarget: 'BE'),
+        ]);
+    await box.put(drive.id, drive);
+    await box.close();
+    final reopened = await Hive.openBox<NoiseFloorSession>(boxName);
+    final markers = reopened.values.single.markers;
+    final nodes = markers.first.repeaters!;
+    expect(nodes.first.asDiscovery.nodeTypeLabel, '(RM)');
+    expect(nodes.first.asDiscovery.hasRemoteSnr, isTrue);
+    expect(nodes.first.asDiscovery.remoteSnr, 0);
+    expect(nodes.last.asDiscovery.hasRemoteSnr, isFalse);
+    expect(nodes.last.asDiscovery.nodeTypeLabel, isEmpty);
+    expect(markers.last.traceTarget, 'BE');
+    expect(markers.last.repeaters, isNull);
+  });
 
   test('a later receipt after a restart updates only its retained drive', () async {
     final box = await Hive.openBox<NoiseFloorSession>(boxName);
