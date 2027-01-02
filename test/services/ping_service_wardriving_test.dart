@@ -102,7 +102,10 @@ class _Queue extends Fake implements ApiQueueService {}
 
 void main() {
   void drive(void Function(FakeAsync, _Radio, PingService) body,
-      {int? minimum = 60, Duration? reconnectAt}) {
+      {int? minimum = 60,
+      Duration? reconnectAt,
+      Duration? manualAt,
+      String destination = 'YOW'}) {
     fakeAsync((time) {
       final radio = _Radio(time);
       final timing = WardrivingTiming();
@@ -121,6 +124,7 @@ void main() {
           discoveryWindowTimer: DiscoveryWindowTimer(),
           deviceId: 'TEST',
         );
+        ping.wardrivingMember = () => restore ? destination : 'YOW';
         ping.wardrivingMinimumSeconds = () => minimum;
         ping.getPowerLevel = () => 1;
         ping.getSessionId = () => 'AAA-20261228-0001';
@@ -134,7 +138,11 @@ void main() {
 
       var ping = connect();
       if (reconnectAt != null) {
-        time.elapse(reconnectAt);
+        if (manualAt != null) {
+          time.elapse(manualAt);
+          ping.sendTxPing();
+        }
+        time.elapse(reconnectAt - time.elapsed);
         ping.dispose();
         time.flushMicrotasks();
         ping = connect(restore: true);
@@ -156,6 +164,27 @@ void main() {
       expect(radio.sweeps, [0, 30, 60]);
       expect(radio.floods, [15, 75]);
     }, reconnectAt: const Duration(seconds: 20));
+  });
+
+  test('a reconnect keeps the slot replaced by a manual send', () {
+    drive((time, radio, ping) {
+      time.elapse(const Duration(seconds: 92));
+      expect(radio.sweeps, [0, 30, 60, 90, 120]);
+      expect(radio.floods, [15, 40, 135]);
+    },
+        manualAt: const Duration(seconds: 40),
+        reconnectAt: const Duration(seconds: 47));
+  });
+
+  test('a different member gets its own slots after a reconnect', () {
+    drive((time, radio, ping) {
+      time.elapse(const Duration(seconds: 92));
+      expect(radio.sweeps, [0, 30, 60, 90, 120]);
+      expect(radio.floods, [15, 40, 75, 135]);
+    },
+        manualAt: const Duration(seconds: 40),
+        reconnectAt: const Duration(seconds: 47),
+        destination: 'YGK');
   });
 
   test('Discovery is independent of a flood slot', () {

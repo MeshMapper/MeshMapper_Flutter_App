@@ -365,6 +365,18 @@ void main() {
     sendAt(75000, flood);
   });
 
+  test('a new drive may use the exact slot replaced on the old drive', () {
+    schedule.start(minimumFloodSeconds: 60, member: 'YOW');
+    sendAt(0, discovery);
+    sendAt(15000, flood);
+    sendAt(30000, discovery);
+    sendAt(40000, manual);
+    now = 60000;
+    schedule.start(minimumFloodSeconds: 60, member: 'YOW');
+    sendAt(60000, discovery);
+    sendAt(75000, flood);
+  });
+
   test('a transport change retains only timing, never permission', () {
     final timing = WardrivingTiming();
     WardrivingSchedule reconnect() => WardrivingSchedule(

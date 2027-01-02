@@ -1446,12 +1446,15 @@ random `discovery_request_id` on every DISC row, including the single
 no-reply row when the sweep heard nothing. A ROOM row is kept but cannot count
 as a repeater reply. Only a completed sweep with at least one eligible repeater
 counts as answered. Repeater replies count distinct full keys per sweep and
-unique responders count them across the drive. Only the counts reach History.
+unique responders count them across the drive. History keeps the counts and
+the recorded replies. Older replies may lack a node type or remote SNR.
 
 Radio spacing belongs to the radio's full key for the life of the process.
-A replacement connection retains only elapsed deadlines and the drive's
-Discovery phase. It requires fresh permission before transmitting. Neither
-a link interruption nor a repeated GPS sample resets the idle clock.
+A replacement connection retains the deadlines and the drive's Discovery
+phase. A manual flood replaces one scheduled slot, even if the radio
+reconnects before that slot. A new drive or region clears that replacement.
+Transmission still requires fresh permission. A link interruption or a
+repeated GPS sample does not reset the idle clock.
 
 The existing History session stores the actual scoped sends, Auto Skip holds,
 distinct eligible adverts, distance, and shared map winners known during the
@@ -3049,6 +3052,8 @@ vector-only — every region server must serve `vector_tile.php` (the legacy ras
   When that host advertises `no_location_pings: true` in `dynamic_status`,
   signed `map_data` and `repeater_coverage` send `dc=1`
   and the overlay time filter so sightings stay out of the chart and connection lines.
+  Auto Skip also sends `dc=1` to exclude sightings on that host. It checks
+  recorded coverage types independently of the hourly graph revision.
   The server groups public sightings by ping in `square.no_location_pings`. A square
   with only sightings has no `st` or fill. Press and hold to inspect it. The sheet
   lists the server's display labels under No Repeater Location without looking up

@@ -335,6 +335,7 @@ class PingService {
   /// Wired only by the Alpha drive. Null from this callback means direct
   /// requests only. The provider owns admission and confirmed radio scope.
   int? Function()? wardrivingMinimumSeconds;
+  String? Function()? wardrivingMember;
   final int Function() wardrivingClock;
   final WardrivingTiming? wardrivingTiming;
   int? _effectiveSeconds;
@@ -2306,7 +2307,11 @@ class PingService {
 
     if (_wardriving) {
       _effectiveSeconds = wardrivingMinimumSeconds!();
-      _schedule.start(minimumFloodSeconds: _effectiveSeconds, restore: restore);
+      _schedule.start(
+        minimumFloodSeconds: _effectiveSeconds,
+        restore: restore,
+        member: wardrivingMember?.call(),
+      );
       // A replacement transport has no UI countdown yet. Reuse the radio's
       // remaining time, never a new 15 seconds after a reconnect.
       if (_schedule.cooldownMs > 0 && !_manualPingCooldownTimer.isRunning) {

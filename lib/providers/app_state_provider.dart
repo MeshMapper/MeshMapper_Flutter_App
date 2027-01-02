@@ -7304,6 +7304,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     );
 
     if (ServerConfig.isAlpha) {
+      _pingService!.wardrivingMember = () => zoneCode;
       _pingService!.wardrivingMinimumSeconds = () => scopedFloodsActive
           ? math.max(_preferences.scopedFloodInterval, minimumFloodInterval)
           : null;

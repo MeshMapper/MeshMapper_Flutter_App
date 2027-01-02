@@ -13,6 +13,8 @@ class WardrivingAttempt {
 class WardrivingTiming {
   int _start = -1;
   int? _lastAutomatic;
+  int? _skipFlood;
+  String? _member;
   int _cooldownUntil = 0;
   int _listenUntil = 0;
 }
@@ -44,7 +46,6 @@ class WardrivingSchedule {
   int? _discovery;
   int? _flood;
   int _interval = 0;
-  int? _skipFlood;
   int _generation = 0;
   int? _transfer;
   bool _continueFloods = false;
@@ -85,10 +86,14 @@ class WardrivingSchedule {
 
   /// Omit the minimum for a direct drive. Supply it only after the member
   /// scope, session grant and radio configuration have all been confirmed.
-  void start({int? minimumFloodSeconds, bool restore = false}) {
+  void start({int? minimumFloodSeconds, bool restore = false, String? member}) {
     stop();
     final now = nowMs();
     if (now < 0) return;
+    // A manual ping replaces one absolute slot, even across a reconnect.
+    // A different drive or member must get its own schedule.
+    if (!restore || _timing._member != member) _timing._skipFlood = null;
+    _timing._member = member;
     if (restore && _timing._start >= 0) {
       // The same radio kept its clock while the destination was admitting
       // the drive. Discard every slot that elapsed during the transfer.
@@ -114,7 +119,6 @@ class WardrivingSchedule {
   void pauseFloods() {
     _continueFloods = false;
     _flood = null;
-    _skipFlood = null;
     _manualTarget = null;
     if (_pending?.action != RadioAction.direct) _pending = null;
     if (_held == RadioAction.autoFlood) _held = null;
@@ -132,6 +136,7 @@ class WardrivingSchedule {
   }
 
   int beginTransfer() {
+    _timing._skipFlood = null;
     final active = _continueFloods;
     pauseFloods();
     _continueFloods = active;
@@ -174,10 +179,10 @@ class WardrivingSchedule {
     _held = null;
     final sweep = now >= _discovery!;
     if (sweep) _discovery = _future(_discovery!, _discoveryMs, now);
-    final replaced = _flood == _skipFlood;
+    final replaced = _flood == _timing._skipFlood;
     if (_flood != null && now >= _flood!) {
       _flood = _future(_flood!, _interval, now);
-      _skipFlood = null;
+      if ((_timing._skipFlood ?? 0) <= now) _timing._skipFlood = null;
     }
     if (sweep) return _reserve(RadioAction.direct);
     return replaced ? null : _reserve(RadioAction.autoFlood);
@@ -267,7 +272,7 @@ class WardrivingSchedule {
     _timing._listenUntil = now + _floodListenMs;
     _timing._cooldownUntil = now + _cooldownMs;
     if (attempt.action == RadioAction.manualFlood) {
-      if (_manualTarget == _flood) _skipFlood = _manualTarget;
+      if (_manualTarget == _flood) _timing._skipFlood = _manualTarget;
       if (_held == RadioAction.autoFlood) _held = null;
     } else {
       _timing._lastAutomatic = now;
