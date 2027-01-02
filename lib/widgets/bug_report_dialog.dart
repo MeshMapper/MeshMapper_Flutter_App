@@ -56,6 +56,7 @@ class _BugReportSheetState extends State<BugReportSheet> {
     if (ServerConfig.isAlpha) return;
     _account = widget.appState.portalAccount?.id;
     widget.appState.addListener(_accountChanged);
+    _usernameController.addListener(_edit);
     _email.addListener(_edit);
     _descriptionController.addListener(_edit);
     _titleController.addListener(_edit);
@@ -133,8 +134,29 @@ class _BugReportSheetState extends State<BugReportSheet> {
   bool get _question => _ticketType == 'question';
   bool get _allowFiles => !kIsWeb && _ticketType != 'feature';
   bool get _signedIn => _account != null;
-  bool get _validEmail =>
-      RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(_email.text.trim());
+  bool get _validEmail {
+    final address = _email.text.trim();
+    if (address.length > 254 ||
+        !RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(address)) {
+      return false;
+    }
+    final parts = address.split('@');
+    final local = parts.first;
+    if (local.length > 64 ||
+        (!local.startsWith('"') &&
+            (local.startsWith('.') || local.endsWith('.') || local.contains('..')))) {
+      return false;
+    }
+    return parts.last.split('.').every((label) =>
+        label.isNotEmpty && label.length <= 63 &&
+        !label.startsWith('-') && !label.endsWith('-'));
+  }
+
+  // The support endpoint counts Unicode code points (mb_strlen). TextField's
+  // counter counts graphemes, which can contain multiple code points.
+  String? _limitError(TextEditingController field, int max) =>
+      field.text.trim().runes.length > max ? 'Shorten this entry.' : null;
+
   bool get _ready {
     final body = _descriptionController.text.trim();
     if (!_accountEmail &&
@@ -142,8 +164,14 @@ class _BugReportSheetState extends State<BugReportSheet> {
         !_validEmail) {
       return false;
     }
+    if (_limitError(_usernameController, 50) != null ||
+        _limitError(_descriptionController, 2000) != null) {
+      return false;
+    }
     if (_question) return body.isNotEmpty;
-    return body.length >= 20 && _titleController.text.trim().length >= 5;
+    return body.runes.length >= 20 &&
+        _titleController.text.trim().runes.length >= 5 &&
+        _limitError(_titleController, 100) == null;
   }
 
   void _edit() {
@@ -343,8 +371,8 @@ class _BugReportSheetState extends State<BugReportSheet> {
                       key: const ValueKey('companion'),
                       controller: _usernameController,
                       maxLength: 50,
-                      decoration:
-                          _buildInputDecoration(theme, hintText: 'Radio name')),
+                      decoration: _buildInputDecoration(theme, hintText: 'Radio name')
+                          .copyWith(errorText: _limitError(_usernameController, 50))),
                   if (!_question) ...[
                     _buildSectionLabel(theme, Icons.title, 'Title'),
                     const SizedBox(height: 8),
@@ -353,7 +381,8 @@ class _BugReportSheetState extends State<BugReportSheet> {
                         controller: _titleController,
                         maxLength: 100,
                         decoration: _buildInputDecoration(theme,
-                            hintText: 'Brief summary (at least 5 characters)')),
+                            hintText: 'Brief summary (at least 5 characters)')
+                            .copyWith(errorText: _limitError(_titleController, 100))),
                   ],
                   _buildSectionLabel(theme, Icons.description,
                       _question ? 'Your question' : 'Description'),
@@ -368,7 +397,8 @@ class _BugReportSheetState extends State<BugReportSheet> {
                           alignLabelWithHint: true,
                           hintText: _question
                               ? 'What would you like to know?'
-                              : 'Include at least 20 characters.')),
+                              : 'Include at least 20 characters.')
+                          .copyWith(errorText: _limitError(_descriptionController, 2000))),
                   if (_signedIn)
                     CheckboxListTile(
                         contentPadding: EdgeInsets.zero,

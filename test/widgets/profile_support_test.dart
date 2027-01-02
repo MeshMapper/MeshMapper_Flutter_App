@@ -131,6 +131,38 @@ void main() {
         ServerConfig.isAlpha ? findsNothing : findsOneWidget);
   });
   if (!ServerConfig.isAlpha) {
+    testWidgets('Support follows the server email and Unicode limits',
+        (tester) async {
+      final scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      await show(tester, BugReportSheet(appState: app, scrollController: scroll));
+      Future<void> enter(String key, String value) async {
+        await tester.enterText(find.byKey(ValueKey(key)), value);
+        await tester.pumpAndSettle();
+      }
+      bool enabled() => tester.widget<FilledButton>(
+          find.widgetWithText(FilledButton, 'Submit')).onPressed != null;
+
+      await enter('title', '🚗' * 3);
+      await enter('message', 'Please help with this map.');
+      expect(enabled(), isFalse);
+      await enter('title', 'Map issue');
+      await enter('message', '🚗' * 10);
+      expect(enabled(), isFalse);
+      await enter('message', '🚗' * 20);
+      expect(enabled(), isTrue);
+      await enter('companion', '🏳️‍🌈' * 14);
+      expect(enabled(), isFalse);
+      expect(find.text('Shorten this entry.'), findsOneWidget);
+      await enter('companion', '');
+      await enter('email', 'reply..to@example.org');
+      expect(enabled(), isFalse);
+      await enter('email', 'reply@example..org');
+      expect(enabled(), isFalse);
+      await enter('email', 'reply+qa@example.org');
+      expect(enabled(), isTrue);
+    });
+
     for (final signed in [false, true]) {
       testWidgets(
           'contact choices and question validation survive category changes, signed=$signed',
