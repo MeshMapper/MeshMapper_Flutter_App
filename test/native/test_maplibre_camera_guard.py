@@ -60,7 +60,12 @@ for method in ["camera#move", "camera#animate", "camera#ease"] {
         controller.onMethodCall(methodCall: FlutterMethodCall(method: method)) {
             results.append($0 as? Bool)
         }
-        pump(0.4)
+        // macOS can coalesce ten 16 ms timers to over a second for a
+        // background CLI. Bound the wait and keep watching for duplicate
+        // completions after the first callback.
+        let deadline = Date().addingTimeInterval(2.5)
+        while results.isEmpty && Date() < deadline { pump(0.02) }
+        pump(0.15)
         check(controller.operations == 0, "\(method) touched \(width)x\(height) viewport")
         check(results.count == 1 && results.first! == false,
               "\(method) must complete once with false for \(width)x\(height)")
@@ -121,7 +126,7 @@ print("Camera gate: persistent, partial, sub-pixel, recovery, disposal and immed
             compiled = subprocess.run(["xcrun", "swiftc", "-swift-version", "5", str(swift),
                                        "-o", str(executable)], capture_output=True, text=True)
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
-            result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=15)
+            result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=35)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
