@@ -76,6 +76,21 @@ void main() {
     expect(open().pending(target), VisibilityIntent.publish);
     expect(open().held(a), isFalse);
   });
+  test('a newly linked radio clears its own hold only after a private read',
+      () async {
+    final state = open(legacy: false);
+    await state.request(target, VisibilityIntent.hide, []);
+    await state.request((account: null, radio: b), VisibilityIntent.hide, []);
+    await state.confirmed(linked, VisibilityIntent.read);
+    expect(state.held(a), isTrue);
+    await state.confirmed((account: 7, radio: null), VisibilityIntent.read,
+        private: true);
+    expect(state.held(a), isTrue);
+    await state.confirmed(linked, VisibilityIntent.read, private: true);
+    expect(open(legacy: false).held(a), isFalse);
+    expect(open(legacy: false).held(b), isTrue);
+  });
+
   test('failed durable release keeps the hold', () async {
     final state = ProfileRequests(
         migrate: true, persist: (_) async => throw StateError('disk'));

@@ -1057,6 +1057,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       await requests.confirmed(
         target,
         published ? VisibilityIntent.publish : intent,
+        private: result.hidden,
       );
       if (current()) _ownerProfile = result;
     } catch (_) {

@@ -104,8 +104,19 @@ class ProfileRequests {
     await _release({..._values, 'done:$radio': 'yes'});
   }
 
-  Future<void> confirmed(ProfileTarget target, VisibilityIntent intent) async {
-    if (intent == VisibilityIntent.read) return;
+  Future<void> confirmed(ProfileTarget target, VisibilityIntent intent,
+      {bool private = false}) async {
+    // A guest can request Private, then link to an already private account.
+    // A verified response for that exact radio completes the guest request.
+    // A read must never clear another account's hold or a pending Public.
+    final guest = 'radio:${target.radio}';
+    final guestConfirmed = private &&
+        target.radio != null &&
+        _values[guest] == 'private';
+    if (intent == VisibilityIntent.read) {
+      if (guestConfirmed) await _release({..._values}..remove(guest));
+      return;
+    }
     final id = _id(target);
     final next = {..._values};
     if (intent != VisibilityIntent.migrate) {
@@ -113,7 +124,7 @@ class ProfileRequests {
       next.removeWhere(
           (key, _) => key.startsWith('hold:') && key.endsWith(':$id'));
     }
-    if (target.radio != null && intent == VisibilityIntent.hide) {
+    if (guestConfirmed || (target.radio != null && intent == VisibilityIntent.hide)) {
       // The server confirmed this same radio after a link change.
       next.remove('radio:${target.radio}');
     }
