@@ -1439,20 +1439,27 @@ Off by default until a region turns it on.
 
 ### Alpha drive results
 
-The Alpha radar counts successful Discovery sends. Its panel and Drive Results
-use completed listening windows for the response rate. Each completed sweep
-gets one random `discovery_request_id` on every DISC row, including the single
+The Alpha radar, Android notification, Live Activity, Watch and Siri count
+successful Discovery sends. The radar panel and Drive Results use completed
+listening windows for the response rate. Each completed sweep gets one
+random `discovery_request_id` on every DISC row, including the single
 no-reply row when the sweep heard nothing. A ROOM row is kept but cannot count
 as a repeater reply. Only a completed sweep with at least one eligible repeater
 counts as answered. Repeater replies count distinct full keys per sweep and
 unique responders count them across the drive. Only the counts reach History.
 
+Radio spacing belongs to the radio's full key for the life of the process.
+A replacement connection retains only elapsed deadlines and the drive's
+Discovery phase. It requires fresh permission before transmitting. Neither
+a link interruption nor a repeated GPS sample resets the idle clock.
+
 The existing History session stores the actual scoped sends, Auto Skip holds,
 distinct eligible adverts, distance, and shared map winners known during the
 drive. A missing map result never counts as a missed ping. The comparison
 reads the visited squares on demand with the recorded grid, time filter and
-matching preset. Later map changes do not replace the saved values. Legacy
-sessions without a summary keep their existing map and chart actions.
+matching preset. Later map changes do not replace the saved values. Activity
+checkpoints include changes since the last marker or noise sample.
+Legacy sessions without a summary keep their existing map and chart actions.
 
 An Alpha ADVERT row carries the originating History session's random
 `drive_ref`. Both identifiers survive queue moves and signed offline replay.

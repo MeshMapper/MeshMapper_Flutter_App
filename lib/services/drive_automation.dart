@@ -62,7 +62,8 @@ class DriveIdleClock {
     final anchor = _anchor;
     // A single Alpha opportunity can announce the next deadline both before
     // and after validation. Count each GPS sample only once.
-    if (!ServerConfig.isAlpha || _lastFix != fix.timestamp) {
+    final last = _lastFix;
+    if (!ServerConfig.isAlpha || last == null || fix.timestamp.isAfter(last)) {
       _lastFix = fix.timestamp;
       if (anchor != null &&
           Geolocator.distanceBetween(anchor.latitude, anchor.longitude,
@@ -75,7 +76,10 @@ class DriveIdleClock {
       if (anchor == null || _outside >= 3) {
         _anchor = fix;
         _outside = 0;
-        since = now;
+        // A slow first fix does not constitute movement.
+        if (anchor != null || !ServerConfig.isAlpha || since == null) {
+          since = now;
+        }
       }
     }
     return since != null && now.difference(since!) >= timeout;

@@ -1,5 +1,6 @@
 import 'package:hive/hive.dart';
 
+import '../services/server_config.dart';
 import 'drive_activity.dart';
 
 part 'ping_data.g.dart';
@@ -140,7 +141,11 @@ class PingStats {
   final DiscoveryTotals discovery;
   final int scopedSends;
   final int skipped;
-  final int discCount; // Discovery count
+  final int discCount; // Windows with at least one observation.
+
+  /// The Alpha map, watch and Live Activity all show requests sent.
+  int get displayedDiscoveryCount =>
+      ServerConfig.isAlpha ? discovery.sent : discCount;
   final int traceCount; // Trace count (Targeted Mode)
 
   /// Scope requests a repeater answered with its scope list (Discovery/Hybrid

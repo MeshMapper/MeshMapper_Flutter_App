@@ -1,5 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mesh_mapper/models/drive_activity.dart';
+import 'package:mesh_mapper/models/ping_data.dart';
 import 'package:mesh_mapper/providers/app_state_provider.dart' show AutoMode;
+import 'package:mesh_mapper/services/server_config.dart';
 import 'package:mesh_mapper/services/status/android_notification.dart';
 
 /// The Android foreground notification's title and body, one row per mode.
@@ -9,17 +12,21 @@ import 'package:mesh_mapper/services/status/android_notification.dart';
 /// produces. The strings are pinned byte for byte so the refactor cannot move
 /// them.
 void main() {
+  const stats = PingStats(
+    txCount: 3,
+    rxCount: 7,
+    traceCount: 5,
+    discovery: DiscoveryTotals(sent: 6, completed: 5, answered: 4),
+  );
   ({String title, String body}) content(AutoMode mode) =>
-      androidNotificationContent(
-          mode: mode, txCount: 3, rxCount: 7, queueSize: 2);
+      androidNotificationContent(mode: mode, stats: stats, queueSize: 2);
 
   test('the listening state replaces every driving mode', () {
     for (final mode in AutoMode.values) {
       final n = androidNotificationContent(
           listeningOnly: true,
           mode: mode,
-          txCount: 3,
-          rxCount: 7,
+          stats: stats,
           queueSize: 2);
       expect(n.title, 'MeshMapper - Listening only');
       expect(n.body, 'RX: 7 | Queue: 2');
@@ -35,8 +42,13 @@ void main() {
   test('Discovery uses its public name for the notification and server', () {
     expect(AutoMode.passive.wireName, 'discovery');
     final n = content(AutoMode.passive);
-    expect(n.title, 'MeshMapper - Discovery Mode');
-    expect(n.body, 'RX: 7 | Queue: 2');
+    if (ServerConfig.isAlpha) {
+      expect(n.title, 'MeshMapper - Wardriving');
+      expect(n.body, 'DISC: 6 | RX: 7 | Queue: 2');
+    } else {
+      expect(n.title, 'MeshMapper - Discovery Mode');
+      expect(n.body, 'RX: 7 | Queue: 2');
+    }
   });
 
   test('hybrid shows the TX line, like active', () {
@@ -48,7 +60,7 @@ void main() {
   test('targeted reads Trace, in the title and the body', () {
     final n = content(AutoMode.targeted);
     expect(n.title, 'MeshMapper - Trace Mode');
-    expect(n.body, 'Trace: 3 | RX: 7 | Queue: 2');
+    expect(n.body, 'Trace: ${stats.traceCount} | RX: 7 | Queue: 2');
   });
 
   test('connected with no mode running names the radio', () {

@@ -76,6 +76,7 @@ import '../services/gps_service.dart';
 import '../services/gps_simulator_service.dart';
 import '../services/idle_session.dart';
 import '../services/drive_automation.dart';
+import '../services/wardriving_schedule.dart';
 import '../services/link_decision.dart';
 import '../services/profile_visibility.dart';
 import '../services/location_consent.dart';
@@ -728,6 +729,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
   bool _autoPingEnabled = false;
   AutoMode _autoMode = ServerConfig.isAlpha ? AutoMode.passive : AutoMode.active;
   final _idleClock = DriveIdleClock();
+  final _radioTiming = <String, WardrivingTiming>{};
   bool _isPingSending = false; // True immediately when ping button clicked
   /// True from the moment a stop begins until the teardown behind it has
   /// finished. It covers the awaits that [isPendingDisable]'s own flag does
@@ -2097,8 +2099,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       return androidNotificationContent(
         listeningOnly: listeningOnly,
         mode: _autoMode,
-        txCount: _pingStats.txCount,
-        rxCount: _pingStats.rxCount,
+        stats: _pingStats,
         queueSize: _queueSize,
       );
     }
@@ -3687,7 +3688,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       zoneCode: shortZoneCode ?? _sessionZoneCode ?? _preferences.iataCode,
       txCount: _pingStats.txCount,
       rxCount: _pingStats.rxCount,
-      discoveryCount: _pingStats.discCount,
+      discoveryCount: _pingStats.displayedDiscoveryCount,
       traceCount: _pingStats.traceCount,
       queueSize: _queueSize,
       repeaters: repeaterState.repeaters,
@@ -3909,6 +3910,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     final discoveryWindowActive = discoveryWindowTimer.isRunning;
     final pendingDisable = isPendingDisable;
     final allowed = floodAllowed &&
+        (!ServerConfig.isAlpha || wardrivingManualReady) &&
         canPingManual &&
         !isAutoStarting &&
         !isTxModeActive &&
@@ -4002,6 +4004,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       // transient one. Leaving it out would hand the map toolbar's one corner
       // to a Ping that can never fire — and that corner is where Stop lives.
       manualPingApplicable: !listeningOnly &&
+          (!ServerConfig.isAlpha || _autoPingEnabled) &&
           isConnected &&
           txAllowed &&
           floodTrafficEnabled &&
@@ -4103,7 +4106,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         zoneCode: shortZoneCode ?? _sessionZoneCode ?? _preferences.iataCode,
         txCount: _pingStats.txCount,
         rxCount: _pingStats.rxCount,
-        discoveryCount: _pingStats.discCount,
+        discoveryCount: _pingStats.displayedDiscoveryCount,
         traceCount: _pingStats.traceCount,
         queueSize: _queueSize,
         uniqueRepeatersHeard: uniqueHeard,
@@ -4161,7 +4164,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       shortZoneCode ?? _sessionZoneCode ?? _preferences.iataCode,
       _pingStats.txCount,
       _pingStats.rxCount,
-      _pingStats.discCount,
+      _pingStats.displayedDiscoveryCount,
       _pingStats.traceCount,
       _queueSize,
       passive.allowed,
@@ -4830,7 +4833,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
       showRepeaterNames: _preferences.liveActivityShowNames,
       txCount: _pingStats.txCount,
       rxCount: _pingStats.rxCount,
-      discoveryCount: _pingStats.discCount,
+      discoveryCount: _pingStats.displayedDiscoveryCount,
       traceCount: _pingStats.traceCount,
       queueSize: _queueSize,
       repeaters: repeaterState.repeaters,
@@ -5272,8 +5275,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         final n = androidNotificationContent(
           listeningOnly: listeningOnly,
           mode: _autoMode,
-          txCount: _pingStats.txCount,
-          rxCount: _pingStats.rxCount,
+          stats: _pingStats,
           queueSize: size,
         );
         BackgroundServiceManager.updateNotification(
@@ -7264,7 +7266,11 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         }
       }
     };
+    final radioKey = mappingConnection.devicePublicKey?.toUpperCase();
     _pingService = PingService(
+      wardrivingTiming: ServerConfig.isAlpha && radioKey != null && radioKey.length == 64
+          ? _radioTiming.putIfAbsent(radioKey, WardrivingTiming.new)
+          : null,
       driveResponders: _driveResponders,
       continuingDrive: _currentNoiseFloorSession?.activity == null ? null : _pingStats,
       radioPermit: _radioPermit,
@@ -7388,8 +7394,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         final n = androidNotificationContent(
           listeningOnly: listeningOnly,
           mode: _autoMode,
-          txCount: _pingStats.txCount,
-          rxCount: _pingStats.rxCount,
+          stats: _pingStats,
           queueSize: _queueSize,
         );
         BackgroundServiceManager.updateNotification(
@@ -8878,7 +8883,8 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
     _rxWindowTimer.stop();
     _cooldownTimer.stop();
     _autoPingEnabled = false;
-    _resetIdleAutoStop();
+    // A transport failure is not evidence of movement.
+    if (!ServerConfig.isAlpha) _resetIdleAutoStop();
 
     // Stop heartbeat
     _apiService.disableHeartbeat();
@@ -11256,6 +11262,12 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         // the session's first discovery before returning, and an observation
         // the session made must not fall outside the session's own boundary.
         final sessionStartedAt = DateTime.now();
+        // The first schedule callback can set the GPS anchor before this
+        // await completes. Preserve that fix, also across zone and link changes.
+        if (ServerConfig.isAlpha && (!restore || _idleClock.since == null)) {
+          _resetIdleAutoStop();
+          _idleClock.since = sessionStartedAt;
+        }
         final started = await _pingService!.enableAutoPing(
           restore: ServerConfig.isAlpha && restore,
           passiveMode: isPassive,
@@ -11289,11 +11301,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         }
         _rxLogger?.startWardriving();
         _autoPingEnabled = true;
-        // Crossing a border is not evidence of movement. Keep the original
-        // stationary clock until three distinct fixes leave the anchor.
-        if (!ServerConfig.isAlpha || !restore || _idleClock.since == null) {
-          _idleClock.since = ServerConfig.isAlpha ? sessionStartedAt : DateTime.now();
-        }
+        if (!ServerConfig.isAlpha) _idleClock.since = DateTime.now();
         _startLiveActivitySession(startedAt: sessionStartedAt);
         if (isPassive || isHybrid) {
           _startScopeRepeaterRefreshForRunningMode();
@@ -11326,8 +11334,7 @@ class AppStateProvider extends ChangeNotifier with WidgetsBindingObserver {
         final n = androidNotificationContent(
           listeningOnly: listeningOnly,
           mode: mode,
-          txCount: _pingStats.txCount,
-          rxCount: _pingStats.rxCount,
+          stats: _pingStats,
           queueSize: _queueSize,
         );
         if (BackgroundServiceManager.followsConnection) {

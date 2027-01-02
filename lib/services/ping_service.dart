@@ -336,12 +336,14 @@ class PingService {
   /// requests only. The provider owns admission and confirmed radio scope.
   int? Function()? wardrivingMinimumSeconds;
   final int Function() wardrivingClock;
+  final WardrivingTiming? wardrivingTiming;
   int? _effectiveSeconds;
   bool get _wardriving =>
       wardrivingMinimumSeconds != null && _passiveModeEnabled;
 
   late final _schedule = WardrivingSchedule(
     nowMs: wardrivingClock,
+    timing: wardrivingTiming,
     // The provider supplies the longer of the regional and user intervals.
     preferredFloodSeconds: 30,
     allowed: (action) =>
@@ -500,6 +502,7 @@ class PingService {
     Set<String>? driveResponders,
     PingStats? continuingDrive,
     this.wardrivingClock = elapsedMilliseconds,
+    this.wardrivingTiming,
     required GpsService gpsService,
     required MeshCoreConnection connection,
     required ApiQueueService apiQueue,
@@ -2304,6 +2307,11 @@ class PingService {
     if (_wardriving) {
       _effectiveSeconds = wardrivingMinimumSeconds!();
       _schedule.start(minimumFloodSeconds: _effectiveSeconds, restore: restore);
+      // A replacement transport has no UI countdown yet. Reuse the radio's
+      // remaining time, never a new 15 seconds after a reconnect.
+      if (_schedule.cooldownMs > 0 && !_manualPingCooldownTimer.isRunning) {
+        _manualPingCooldownTimer.start(_schedule.cooldownMs);
+      }
       await _wardrivingTick(abort: shouldAbortBeforeTransmit);
       return;
     }

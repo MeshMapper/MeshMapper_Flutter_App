@@ -16,6 +16,7 @@ import 'package:mesh_mapper/services/meshcore/mapping_datagram.dart';
 import 'package:mesh_mapper/services/ping_service.dart';
 import 'package:mesh_mapper/services/recent_coverage_service.dart';
 import 'package:mesh_mapper/services/wakelock_service.dart';
+import 'package:mesh_mapper/services/wardriving_schedule.dart';
 
 class _Gps extends Fake implements GpsService {
   double lat = 45;
@@ -101,35 +102,61 @@ class _Queue extends Fake implements ApiQueueService {}
 
 void main() {
   void drive(void Function(FakeAsync, _Radio, PingService) body,
-      {int? minimum = 60}) {
+      {int? minimum = 60, Duration? reconnectAt}) {
     fakeAsync((time) {
       final radio = _Radio(time);
-      final ping = PingService(
-        wardrivingClock: () => time.elapsed.inMilliseconds,
-        radioPermit: (_) => RadioPermit(() => true),
-        gpsService: _Gps(),
-        connection: radio,
-        apiQueue: _Queue(),
-        wakelockService: _Wake(),
-        cooldownTimer: CooldownTimer(),
-        manualPingCooldownTimer: ManualPingCooldownTimer(),
-        rxWindowTimer: RxWindowTimer(),
-        discoveryWindowTimer: DiscoveryWindowTimer(),
-        deviceId: 'TEST',
-      );
-      ping.wardrivingMinimumSeconds = () => minimum;
-      ping.getPowerLevel = () => 1;
-      ping.getSessionId = () => 'AAA-20261228-0001';
-      ping.getBroadcastCoords = () => true;
-      ping.reserveTag = (_, __) async => const IssuedTag(1, '2YVNPAr5OIw');
-      ping.finishTag = (_, __, ___) async {};
-      ping.enableAutoPing(passiveMode: true);
-      time.flushMicrotasks();
+      final timing = WardrivingTiming();
+      PingService connect({bool restore = false}) {
+        final ping = PingService(
+          wardrivingTiming: timing,
+          wardrivingClock: () => time.elapsed.inMilliseconds,
+          radioPermit: (_) => RadioPermit(() => true),
+          gpsService: _Gps(),
+          connection: radio,
+          apiQueue: _Queue(),
+          wakelockService: _Wake(),
+          cooldownTimer: CooldownTimer(),
+          manualPingCooldownTimer: ManualPingCooldownTimer(),
+          rxWindowTimer: RxWindowTimer(),
+          discoveryWindowTimer: DiscoveryWindowTimer(),
+          deviceId: 'TEST',
+        );
+        ping.wardrivingMinimumSeconds = () => minimum;
+        ping.getPowerLevel = () => 1;
+        ping.getSessionId = () => 'AAA-20261228-0001';
+        ping.getBroadcastCoords = () => true;
+        ping.reserveTag = (_, __) async => const IssuedTag(1, '2YVNPAr5OIw');
+        ping.finishTag = (_, __, ___) async {};
+        ping.enableAutoPing(passiveMode: true, restore: restore);
+        time.flushMicrotasks();
+        return ping;
+      }
+
+      var ping = connect();
+      if (reconnectAt != null) {
+        time.elapse(reconnectAt);
+        ping.dispose();
+        time.flushMicrotasks();
+        ping = connect(restore: true);
+      }
       body(time, radio, ping);
       ping.dispose();
       time.flushMicrotasks();
     });
   }
+
+  test('replacing a transport keeps the radio cooldown and both offsets', () {
+    drive((time, radio, ping) {
+      expect(ping.getRemainingManualCooldownSeconds(), 10);
+      expect(radio.sweeps, [0]);
+      time.elapse(const Duration(seconds: 8));
+      expect(ping.wardrivingManualReady, isFalse);
+      ping.sendTxPing();
+      time.elapse(const Duration(seconds: 50));
+      expect(radio.sweeps, [0, 30, 60]);
+      expect(radio.floods, [15, 75]);
+    }, reconnectAt: const Duration(seconds: 20));
+  });
 
   test('Discovery is independent of a flood slot', () {
     drive((time, radio, ping) {

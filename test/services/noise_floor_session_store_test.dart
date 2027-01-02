@@ -124,6 +124,26 @@ void main() {
     return open();
   }
 
+  test('restart keeps late activity and coverage without a new noise sample', () async {
+    final box = await open();
+    final drive = NoiseFloorSession(
+      id: '1234',
+      mode: 'passive',
+      startTime: DateTime.fromMillisecondsSinceEpoch(1),
+      activity: {'grid': 100, 'sent': 1, 'cells': {'yow/1/2': 0}},
+    );
+    final checkpoint = NoiseFloorCheckpoint();
+    await checkpoint.write(box, drive);
+    drive.activity!['sent'] = 2;
+    drive.activity!['cells']['yow/1/2'] = 2;
+    await checkpoint.write(box, drive);
+    final after =
+        (await loadStoredNoiseFloorSessions(await killAndRelaunch())).single;
+    expect(after.endTime!.millisecondsSinceEpoch, drive.activity!['checkpointMs']);
+    expect(after.activity!['sent'], 2);
+    expect(after.coverage!.totals, {2: 1});
+  });
+
   ScopeMarker request(int seconds) => ScopeMarker(
       sentAt: t0.add(Duration(seconds: seconds, microseconds: 123)),
       latitude: 45.1,

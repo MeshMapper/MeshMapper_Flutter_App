@@ -91,6 +91,23 @@ void main() {
     expect(idle.expired(_fix(at(1801)), at(1801)), isFalse);
   });
 
+  test('late first fix does not move the Alpha idle deadline', () {
+    if (!alpha) return;
+    final idle = DriveIdleClock()..since = start;
+    expect(idle.expired(_fix(at(25)), at(25)), isFalse);
+    expect(idle.expired(_fix(at(1800)), at(1800)), isTrue);
+  });
+
+  test('old fixes cannot turn a pair of spikes into three', () {
+    if (!alpha) return;
+    final idle = DriveIdleClock();
+    idle.expired(_fix(start), start);
+    final first = _fix(at(1790), lat: 45.002);
+    idle.expired(first, at(1790));
+    idle.expired(_fix(at(1795), lat: 45.002), at(1795));
+    expect(idle.expired(first, at(1800)), isTrue);
+  });
+
   test('three fixes outside the anchor restart the full 30 minutes', () {
     final idle = DriveIdleClock();
     idle.expired(_fix(start), start);

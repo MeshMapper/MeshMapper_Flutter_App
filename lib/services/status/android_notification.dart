@@ -1,32 +1,42 @@
+import '../../models/ping_data.dart';
 import '../../providers/app_state_provider.dart' show AutoMode;
+import '../server_config.dart';
 
 /// The Android foreground-service notification's title and body.
 ///
 /// One source for both lines. The background isolate composes neither: it is
-/// handed the finished strings and only displays them, so the mode name comes
-/// from the [AutoMode] enum's own [AutoMode.displayName] (which already reads
-/// Trace for targeted) instead of one of four hand-written copies scattered
-/// through the provider.
+/// handed the finished strings and only displays them. This keeps the
+/// connection, queue, start and stats callbacks on the same mode and count.
 ///
 /// Pure: the same inputs always give the same strings, so it is checkable in a
 /// table the way the phase and label resolvers are.
 ({String title, String body}) androidNotificationContent({
   bool listeningOnly = false,
   required AutoMode mode,
-  required int txCount,
-  required int rxCount,
+  required PingStats stats,
   required int queueSize,
 }) {
+  final rxCount = stats.rxCount;
   if (listeningOnly) {
     return (
       title: 'MeshMapper - Listening only',
       body: 'RX: $rxCount | Queue: $queueSize'
     );
   }
+  if (ServerConfig.isAlpha && mode == AutoMode.passive) {
+    // Wardriving can also include scoped floods. Keep the stored mode and
+    // the server's Discovery label unchanged.
+    return (
+      title: 'MeshMapper - Wardriving',
+      body:
+          'DISC: ${stats.displayedDiscoveryCount} | RX: $rxCount | Queue: $queueSize',
+    );
+  }
   final body = switch (mode) {
     AutoMode.passive => 'RX: $rxCount | Queue: $queueSize',
-    AutoMode.targeted => 'Trace: $txCount | RX: $rxCount | Queue: $queueSize',
-    _ => 'TX: $txCount | RX: $rxCount | Queue: $queueSize',
+    AutoMode.targeted =>
+      'Trace: ${stats.traceCount} | RX: $rxCount | Queue: $queueSize',
+    _ => 'TX: ${stats.txCount} | RX: $rxCount | Queue: $queueSize',
   };
   return (title: 'MeshMapper - ${mode.displayName} Mode', body: body);
 }

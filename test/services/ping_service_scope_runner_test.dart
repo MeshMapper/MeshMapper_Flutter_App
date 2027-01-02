@@ -638,6 +638,8 @@ void main() {
           time.elapse(const Duration(seconds: 24));
           expect(s.queue.drops, ['no reply', 'filtered'].contains(outcome) ? 1 : 0);
           expect(s.queue.discWrites, outcome == 'partial' ? 1 : 0);
+          expect(s.ping.stats.displayedDiscoveryCount,
+              ServerConfig.isAlpha ? s.ping.stats.discovery.sent : s.ping.stats.discCount);
           if (ServerConfig.isAlpha) {
             final totals = s.ping.stats.discovery;
             expect(totals.sent, ['write failure','deferred'].contains(outcome) ? 0 : 1);

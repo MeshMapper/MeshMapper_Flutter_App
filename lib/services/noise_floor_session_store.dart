@@ -17,10 +17,14 @@ import '../utils/debug_logger_io.dart';
 const int maxStoredNoiseFloorSessions = 10;
 
 /// The end of a session that was never ended (the app was killed): its last
-/// sample or marker, whichever is later, or its start when it recorded
-/// nothing.
+/// activity checkpoint, sample or marker, whichever is latest. If it recorded
+/// nothing, the start time is also its end.
 DateTime interruptedNoiseFloorSessionEnd(NoiseFloorSession session) {
   var end = session.startTime;
+  final savedAt = session.activity?['checkpointMs'];
+  if (savedAt is int && savedAt > end.millisecondsSinceEpoch) {
+    end = DateTime.fromMillisecondsSinceEpoch(savedAt);
+  }
   if (session.samples.isNotEmpty &&
       session.samples.last.timestamp.isAfter(end)) {
     end = session.samples.last.timestamp;
@@ -83,8 +87,9 @@ Future<void> saveEndedNoiseFloorSession(
 ///
 /// Each write rewrites the whole session (a 5 hour drive is about 3600
 /// samples), so the caller writes on a timer of a few minutes and when the
-/// app leaves the screen, never per sample, and a write with nothing new
-/// since the last one is skipped.
+/// app leaves the screen, never per sample. Skip unchanged graph-only
+/// sessions. A drive's counts and shared map winners can change even while
+/// the number of markers and noise samples stays the same.
 class NoiseFloorCheckpoint {
   String? _id;
   int _samples = -1;
@@ -96,13 +101,15 @@ class NoiseFloorCheckpoint {
       Box<NoiseFloorSession>? box, NoiseFloorSession session) async {
     if (box == null || !session.isActive) return false;
     final markers = session.markers.length + session.scopeRecords.length;
-    if (_id == session.id &&
+    if (session.activity == null &&
+        _id == session.id &&
         _samples == session.samples.length &&
         _markers == markers) {
       return false;
     }
     final id = session.id;
     final samples = session.samples.length;
+    session.activity?['checkpointMs'] = DateTime.now().millisecondsSinceEpoch;
     await box.put(id, session);
     // Noted only once written, so a failed write is tried again.
     _id = id;

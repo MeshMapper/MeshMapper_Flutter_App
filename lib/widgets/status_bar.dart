@@ -433,7 +433,7 @@ class _StatusBarState extends State<StatusBar> {
         // DISC count chip (animated)
         _AnimatedStatChip(
           icon: PingSymbol.discovery.icon,
-          value: ServerConfig.isAlpha ? stats.discovery.sent : stats.discCount,
+          value: stats.displayedDiscoveryCount,
           color: PingSymbol.discovery.accent(context),
           onTap: () => _showInfoPopup(context, 'disc'),
         ),

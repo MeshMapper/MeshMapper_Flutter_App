@@ -365,6 +365,36 @@ void main() {
     sendAt(75000, flood);
   });
 
+  test('a transport change retains only timing, never permission', () {
+    final timing = WardrivingTiming();
+    WardrivingSchedule reconnect() => WardrivingSchedule(
+        timing: timing,
+        nowMs: () => now,
+        allowed: (action) => !blocked.contains(action));
+    schedule = reconnect();
+    schedule.start(minimumFloodSeconds: 60);
+    sendAt(0, discovery);
+    sendAt(15000, flood);
+    now = 21000;
+    final otherRadio = make()..start(minimumFloodSeconds: 60);
+    expect(otherRadio.cooldownMs, 0);
+    expect(otherRadio.nextDueMs, now);
+    schedule = reconnect()..start(restore: true);
+    expect(schedule.cooldownMs, 9000);
+    sendAt(30000, discovery);
+    now = 38000;
+    expect(schedule.manual(), isNull);
+    // New drive, same radio. 53s is clear of the 15s cooldown but still
+    // too soon for a second automatic flood.
+    schedule = reconnect()..start(minimumFloodSeconds: 60);
+    sendAt(38000, discovery);
+    now = 53000;
+    expect(schedule.due(), isNull);
+    sendAt(68000, discovery);
+    sendAt(98000, discovery);
+    sendAt(113000, flood);
+  });
+
   test('manual sends cannot overlap Discovery, even after a delayed GPS fix', () {
     schedule.start(minimumFloodSeconds: 60);
     sendAt(0, discovery);

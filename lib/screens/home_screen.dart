@@ -276,7 +276,7 @@ class _HomeScreenState extends State<HomeScreen> {
         // DISC count
         _buildAppBarStatChip(
           PingSymbol.discovery.icon,
-          ServerConfig.isAlpha ? appState.pingStats.discovery.sent : appState.pingStats.discCount,
+          appState.pingStats.displayedDiscoveryCount,
           PingSymbol.discovery.accent(context),
           onTap:
               withTapHandlers ? () => _showInfoPopup('disc', appState) : null,

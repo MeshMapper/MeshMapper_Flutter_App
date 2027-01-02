@@ -8,6 +8,15 @@ class WardrivingAttempt {
   final RadioAction action;
 }
 
+/// Only elapsed time survives replacement of the BLE/TCP transport.
+/// A new connection still needs fresh grants, radio setup and a new schedule.
+class WardrivingTiming {
+  int _start = -1;
+  int? _lastAutomatic;
+  int _cooldownUntil = 0;
+  int _listenUntil = 0;
+}
+
 /// One schedule per radio. Arm a single timer for [nextDueMs], including after
 /// a skipped slot. The owner supplies current authorization, radio, GPS and
 /// tracker checks. Call [beginDispatch] immediately before the radio write.
@@ -16,7 +25,8 @@ class WardrivingSchedule {
     required this.allowed,
     this.preferredFloodSeconds = 60,
     this.nowMs = elapsedMilliseconds,
-  }) {
+    WardrivingTiming? timing,
+  }) : _timing = timing ?? WardrivingTiming() {
     _validateInterval(preferredFloodSeconds);
   }
 
@@ -30,14 +40,11 @@ class WardrivingSchedule {
   static const _discoveryListenMs = 7000;
   static const _floodListenMs = 5000;
 
-  int _start = -1;
+  final WardrivingTiming _timing;
   int? _discovery;
   int? _flood;
   int _interval = 0;
-  int? _lastAutomatic;
   int? _skipFlood;
-  int _cooldownUntil = 0;
-  int _listenUntil = 0;
   int _generation = 0;
   int? _transfer;
   bool _continueFloods = false;
@@ -55,7 +62,7 @@ class WardrivingSchedule {
     return math.min(discovery, _flood ?? discovery);
   }
 
-  int get cooldownMs => math.max(0, _cooldownUntil - nowMs());
+  int get cooldownMs => math.max(0, _timing._cooldownUntil - nowMs());
 
   /// The caller must fit the whole scope lease, write and answer in this gap.
   int get scopeBudgetMs {
@@ -64,7 +71,7 @@ class WardrivingSchedule {
     if (due == null ||
         _pending != null ||
         _inFlight != null ||
-        now < _listenUntil) {
+        now < _timing._listenUntil) {
       return 0;
     }
     return math.max(0, due - now);
@@ -82,12 +89,12 @@ class WardrivingSchedule {
     stop();
     final now = nowMs();
     if (now < 0) return;
-    if (restore && _start >= 0) {
+    if (restore && _timing._start >= 0) {
       // The same radio kept its clock while the destination was admitting
       // the drive. Discard every slot that elapsed during the transfer.
-      _discovery = _future(_start, _discoveryMs, now);
+      _discovery = _future(_timing._start, _discoveryMs, now);
     } else {
-      _start = now;
+      _timing._start = now;
       _discovery = now;
     }
     if (minimumFloodSeconds != null) {
@@ -120,7 +127,7 @@ class WardrivingSchedule {
     pauseFloods();
     _validateInterval(minimumFloodSeconds);
     _interval = math.max(minimumFloodSeconds, preferredFloodSeconds) * 1000;
-    _flood = _future(_start + _firstFloodMs, _interval, nowMs());
+    _flood = _future(_timing._start + _firstFloodMs, _interval, nowMs());
     _continueFloods = true;
   }
 
@@ -192,20 +199,20 @@ class WardrivingSchedule {
 
   bool _eligible(RadioAction action) {
     final now = nowMs();
-    if (_discovery == null || now < _listenUntil || now >= nextDueMs!) {
+    if (_discovery == null || now < _timing._listenUntil || now >= nextDueMs!) {
       return false;
     }
     if (action == RadioAction.direct) {
       return now + _discoveryListenMs <= nextDueMs! && allowed(action);
     }
     if (_flood == null ||
-        now < _cooldownUntil ||
+        now < _timing._cooldownUntil ||
         now + _floodListenMs > _discovery!) {
       return false;
     }
     if (action == RadioAction.autoFlood &&
-        _lastAutomatic != null &&
-        now < _lastAutomatic! + _interval) {
+        _timing._lastAutomatic != null &&
+        now < _timing._lastAutomatic! + _interval) {
       return false;
     }
     return allowed(action);
@@ -254,16 +261,16 @@ class WardrivingSchedule {
     _inFlight = null;
     final now = submittedAtMs ?? nowMs();
     if (attempt.action == RadioAction.direct) {
-      _listenUntil = now + _discoveryListenMs;
+      _timing._listenUntil = now + _discoveryListenMs;
       return;
     }
-    _listenUntil = now + _floodListenMs;
-    _cooldownUntil = now + _cooldownMs;
+    _timing._listenUntil = now + _floodListenMs;
+    _timing._cooldownUntil = now + _cooldownMs;
     if (attempt.action == RadioAction.manualFlood) {
       if (_manualTarget == _flood) _skipFlood = _manualTarget;
       if (_held == RadioAction.autoFlood) _held = null;
     } else {
-      _lastAutomatic = now;
+      _timing._lastAutomatic = now;
     }
   }
 }
